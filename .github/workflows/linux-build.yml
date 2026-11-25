@@ -26,7 +26,6 @@ jobs:
       CC: ${{ matrix.compiler }}
       CXX: ${{ matrix.cxx_compiler }}
       BOOST_ROOT: ${{ github.workspace }}/deps/boost
-      boost_libs: regex
       RIME_PLUGINS: amzxyz/librime-evo-lua
     
     steps:
