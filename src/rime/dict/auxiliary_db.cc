@@ -267,7 +267,7 @@ bool AuxiliaryDb::Build(const map<string, vector<AuxiliaryCode>>& by_character,
   auto copy_table = [this](StringTableBuilder& source, OffsetPtr<char>* target,
                            uint32_t* size) {
     *size = static_cast<uint32_t>(source.BinarySize());
-    char* image = Allocate<char>(*size);
+    char* image = AllocateAlignedBytes(*size, StringTable::kImageAlignment);
     if (!image)
       return false;
     source.Dump(image, *size);
@@ -398,6 +398,13 @@ bool AuxiliaryDb::LookupDisplay(const string& text, string* result) const {
     result->append(record, 0, record.find(kFieldSeparator));
   }
   return !result->empty();
+}
+
+bool AuxiliaryDb::IsStringTableAligned() const {
+  return metadata_ && StringTable::IsAligned(metadata_->character_keys.get()) &&
+         StringTable::IsAligned(metadata_->character_values.get()) &&
+         StringTable::IsAligned(metadata_->code_keys.get()) &&
+         StringTable::IsAligned(metadata_->code_values.get());
 }
 
 uint32_t AuxiliaryDb::checksum() const {

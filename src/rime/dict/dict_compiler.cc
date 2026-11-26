@@ -481,7 +481,9 @@ bool DictCompiler::Compile(const path& schema_file) {
   const auto& primary_table = tables_[0];
   if (primary_table->Exists() && primary_table->Load()) {
     if (build_table_from_source) {
-      rebuild_table = primary_table->dict_file_checksum() != dict_file_checksum;
+      rebuild_table =
+          primary_table->dict_file_checksum() != dict_file_checksum ||
+          !primary_table->IsStringTableAligned();
     } else {
       dict_file_checksum = primary_table->dict_file_checksum();
       LOG(INFO) << "reuse existing table: " << primary_table->file_path();
@@ -498,7 +500,8 @@ bool DictCompiler::Compile(const path& schema_file) {
           {"reverse_db", "", ".reverse.bin"}));
   auto reverse = New<ReverseDb>(reverse_resolver->ResolvePath(dict_name_));
   const bool reverse_ready = reverse->Exists() && reverse->Load();
-  if (!reverse_ready || reverse->dict_file_checksum() != dict_file_checksum)
+  if (!reverse_ready || reverse->dict_file_checksum() != dict_file_checksum ||
+      (build_table_from_source && !reverse->IsStringTableAligned()))
     rebuild_table = true;
   if (build_table_from_source && (options_ & kRebuildTable)) {
     rebuild_table = true;
@@ -562,7 +565,8 @@ bool DictCompiler::Compile(const path& schema_file) {
     rebuild_packs =
         (options_ & kRebuildTable) || !table->Exists() || !table->Load();
     if (!rebuild_packs) {
-      rebuild_packs = table->dict_file_checksum() != packs_checksum;
+      rebuild_packs = table->dict_file_checksum() != packs_checksum ||
+                      !table->IsStringTableAligned();
     }
     if (rebuild_packs) {
       table->Close();
@@ -846,7 +850,8 @@ bool DictCompiler::CompileAuxiliary(
     const auto target = target_resolver->ResolvePath(group.first);
     AuxiliaryDb database(target);
     if (!rebuild && database.Exists() && database.Load()) {
-      const bool current = database.checksum() == checksum.checksum();
+      const bool current = database.checksum() == checksum.checksum() &&
+                           database.IsStringTableAligned();
       database.Close();
       if (current)
         continue;

@@ -53,6 +53,7 @@ class AuxiliaryDb : public MappedFile {
   // Return the space-separated spellings marked for display.
   RIME_DLL bool LookupDisplay(const string& text, string* result) const;
   uint32_t checksum() const;
+  bool IsStringTableAligned() const;
 
  private:
   struct Metadata;
