@@ -39,6 +39,14 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                                     Prism& prism,
                                     SyllableGraph* graph,
                                     const prism::SpellingView* view) {
+  return BuildSyllableGraph(input, prism, graph, view, false);
+}
+
+int Syllabifier::BuildSyllableGraph(const string& input,
+                                    Prism& prism,
+                                    SyllableGraph* graph,
+                                    const prism::SpellingView* view,
+                                    bool keep_sequence_paths) {
   if (input.empty())
     return 0;
 
@@ -207,6 +215,19 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     }
   }
 
+  if (keep_sequence_paths && enable_completion_) {
+    // A complete stroke path can share its input with a partial component.
+    // The sequence dictionary, rather than the graph, resolves that ambiguity.
+    for (const auto& vertex : graph->vertices) {
+      const size_t remaining = input.length() - vertex.first;
+      if (remaining > 0 && remaining < prism.max_key_length() &&
+          AddCompletions(input, vertex.first, prism, view, graph))
+        farthest = input.length();
+    }
+    if (farthest == input.length())
+      graph->vertices.emplace(farthest, kCompletion);
+  }
+
   DLOG(INFO) << "remove stale vertices and edges";
   set<int> good;
   good.insert(farthest);
@@ -231,7 +252,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           continue;  // Don't care correction edges
         }
         auto& props = k->second;
-        if (props.type > last_type && !props.auxiliary_chars) {
+        if (!keep_sequence_paths && props.type > last_type &&
+            !props.auxiliary_chars) {
           if (props.alternatives.empty()) {
             j->second.erase(k++);
             continue;
@@ -253,7 +275,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         ++j;
       }
     }
-    if (graph->vertices[i] > last_type || graph->edges[i].empty()) {
+    if ((!keep_sequence_paths && graph->vertices[i] > last_type) ||
+        graph->edges[i].empty()) {
       DLOG(INFO) << "remove stale vertex at " << i;
       graph->vertices.erase(i);
       graph->edges.erase(i);
@@ -263,49 +286,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     good.insert(i);
   }
 
-  if (enable_completion_ && farthest < input.length()) {
-    DLOG(INFO) << "completion enabled";
-    const size_t kExpandSearchLimit = 512;
-    vector<Prism::Match> keys;
-    prism.ExpandSearch(input.substr(farthest), &keys, kExpandSearchLimit,
-                       fuzzy_mask_, kWeakSpelling, view);
-    if (!keys.empty()) {
-      size_t current_pos = farthest;
-      size_t end_pos = input.length();
-      size_t code_length = end_pos - current_pos;
-      auto& end_vertices(graph->edges[current_pos]);
-      auto& spellings(end_vertices[end_pos]);
-      for (const auto& m : keys) {
-        if (m.length < code_length)
-          continue;
-        // when spelling algebra is enabled,
-        // a spelling evaluates to a set of syllables;
-        // otherwise, it resembles exactly the syllable itself.
-        auto accessor = prism.QuerySpelling(m.value, fuzzy_mask_, view);
-        while (!accessor.exhausted()) {
-          SyllableId syllable_id = accessor.syllable_id();
-          SpellingProperties props = accessor.properties();
-          if (props.type < kAbbreviation) {
-            props.type = kCompletion;
-            props.credibility += kCompletionPenalty;
-            props.end_pos = end_pos;
-            // add a syllable with properties to the edge's
-            // spelling-to-syllable map
-            spellings.insert({syllable_id, props});
-          }
-          accessor.Next();
-        }
-      }
-      if (spellings.empty()) {
-        DLOG(INFO) << "no completion could be made.";
-        end_vertices.erase(end_pos);
-      } else {
-        DLOG(INFO) << "added to syllable graph, completion: [" << current_pos
-                   << ", " << end_pos << ")";
-        farthest = end_pos;
-      }
-    }
-  }
+  if (!keep_sequence_paths && enable_completion_ && farthest < input.length() &&
+      AddCompletions(input, farthest, prism, view, graph))
+    farthest = input.length();
 
   graph->input_length = input.length();
   graph->interpreted_length = farthest;
@@ -315,6 +298,41 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   Transpose(graph);
 
   return farthest;
+}
+
+bool Syllabifier::AddCompletions(const string& input,
+                                 size_t start,
+                                 Prism& prism,
+                                 const prism::SpellingView* view,
+                                 SyllableGraph* graph) {
+  const size_t kExpandSearchLimit = 512;
+  const size_t remaining = input.length() - start;
+  vector<Prism::Match> keys;
+  prism.ExpandSearch(std::string_view(input).substr(start), &keys,
+                     kExpandSearchLimit, fuzzy_mask_, kWeakSpelling, view);
+  if (keys.empty())
+    return false;
+  auto& ends = graph->edges[start];
+  auto& spellings = ends[input.length()];
+  for (const auto& match : keys) {
+    if (match.length < remaining)
+      continue;
+    for (auto accessor = prism.QuerySpelling(match.value, fuzzy_mask_, view);
+         !accessor.exhausted(); accessor.Next()) {
+      auto props = accessor.properties();
+      if (props.type < kAbbreviation) {
+        props.type = kCompletion;
+        props.credibility += kCompletionPenalty;
+        props.end_pos = input.length();
+        spellings.emplace(accessor.syllable_id(), props);
+      }
+    }
+  }
+  if (spellings.empty()) {
+    ends.erase(input.length());
+    return false;
+  }
+  return true;
 }
 
 void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,

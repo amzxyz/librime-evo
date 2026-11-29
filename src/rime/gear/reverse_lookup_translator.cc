@@ -139,6 +139,7 @@ void ReverseLookupTranslator::Initialize() {
   config->GetString(name_space_ + "/prefix", &prefix_);
   config->GetString(name_space_ + "/suffix", &suffix_);
   config->GetString(name_space_ + "/tips", &tips_);
+  config->GetBool(name_space_ + "/syllable_lookup", &syllable_lookup_);
   {
     bool enabled = false;
     if (!config->GetBool(name_space_ + "/enable_completion", &enabled))
@@ -198,7 +199,20 @@ an<Translation> ReverseLookupTranslator::Query(const string& input,
   DictEntryIterator iter;
   bool quality = false;
   if (start < input.length()) {
-    if (options_ && options_->enable_completion()) {
+    if (syllable_lookup_) {
+      SyllableGraph graph;
+      const bool completion = options_->enable_completion();
+      Syllabifier syllabifier(options_->delimiters(), completion,
+                              options_->strict_spelling());
+      syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
+      size_t consumed = syllabifier.BuildSyllableGraph(
+          code, *dict_->prism(), &graph, dict_->spelling_view(), true);
+      if (consumed == code.length()) {
+        iter = DictEntryIterator(
+            dict_->LookupReverseSequences(graph, completion, 100));
+        quality = !iter.exhausted() && !iter.Peek()->remaining_code_length;
+      }
+    } else if (options_->enable_completion()) {
       dict_->LookupWords(&iter, code, true, 100, nullptr);
       quality = !iter.exhausted() && (iter.Peek()->remaining_code_length == 0);
     } else {

@@ -40,11 +40,12 @@ reverse_lookup:
 )YAML";
 
 // Types |keys| in a fresh session and returns the menu texts joined by '|'.
-std::string Candidates(const char* keys) {
+std::string Candidates(const char* keys,
+                       const char* schema = "reverse_lookup_delimiter_test") {
   RimeApi* api = rime_get_api();
   RimeSessionId session = api->create_session();
   EXPECT_NE(0, session);
-  EXPECT_TRUE(api->select_schema(session, "reverse_lookup_delimiter_test"));
+  EXPECT_TRUE(api->select_schema(session, schema));
   for (const char* p = keys; *p; ++p) {
     api->process_key(session, static_cast<unsigned char>(*p), 0);
   }
@@ -201,4 +202,59 @@ TEST(ReverseLookupTranslator, HonorsSchemaDelimiter) {
   EXPECT_NE(std::string::npos, Candidates("`xian").find("西安"));
   // Before the fix a delimiter in the input terminated the lookup.
   EXPECT_NE(std::string::npos, Candidates("`xi'an").find("西安"));
+}
+
+TEST(ReverseLookupTranslator, PredictsVariableLengthSyllableSequences) {
+  const char* name = "reverse_sequence_test";
+  std::ofstream("reverse_sequence_test.dict.yaml")
+      << "---\nname: reverse_sequence_test\nversion: '1'\n...\n"
+         "木\tmu\t1\n"
+         "本\tmu yi 0\t1\n"
+         "林\tmu mu 0\t1\n"
+         "森\tmu mu mu 0\t1\n"
+         "末\tmu yi yi yi yi 0\t1\n"
+         "杏\tm\t1\n"
+         "笨\tm yi 0\t1\n";
+  rime::Dictionary dict(
+      name, {},
+      {rime::New<rime::Table>(rime::path{"reverse_sequence_test.table.bin"})},
+      rime::New<rime::Prism>(rime::path{"reverse_sequence_test.prism.bin"}));
+  dict.Remove();
+  rime::DictCompiler compiler(&dict);
+  ASSERT_TRUE(compiler.Compile(rime::path()));
+
+  const std::string schema_yaml = R"YAML(
+schema:
+  schema_id: reverse_sequence_test
+  name: reverse sequence test
+engine:
+  processors: [recognizer, speller]
+  segmentors: [matcher, abc_segmentor]
+  translators: [reverse_lookup_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz'0"
+  delimiter: " '"
+recognizer:
+  patterns:
+    reverse_lookup: "^`[a-z'0]*$"
+reverse_lookup:
+  dictionary: reverse_sequence_test
+  prefix: "`"
+  syllable_lookup: true
+  enable_completion: )YAML";
+  std::ofstream("reverse_sequence_test.schema.yaml") << schema_yaml << "true\n";
+  EXPECT_EQ(0u, Candidates("`mu", name).find("木"));
+  EXPECT_EQ(0u, Candidates("`m", name).find("杏"));
+  EXPECT_NE(std::string::npos, Candidates("`m", name).find("木"));
+  EXPECT_NE(std::string::npos, Candidates("`mumu", name).find("林"));
+  EXPECT_NE(std::string::npos, Candidates("`mu'm", name).find("林"));
+  EXPECT_NE(std::string::npos, Candidates("`muyiyiyi", name).find("末"));
+  EXPECT_EQ("末", Candidates("`mu'yiyiyiyi0", name));
+  EXPECT_TRUE(Candidates("`mux", name).empty());
+
+  std::ofstream("reverse_sequence_test.schema.yaml")
+      << schema_yaml << "false\n";
+  EXPECT_EQ("木", Candidates("`mu", name));
+  EXPECT_EQ("末", Candidates("`muyiyiyiyi0", name));
+  EXPECT_TRUE(Candidates("`mumu", name).empty());
 }

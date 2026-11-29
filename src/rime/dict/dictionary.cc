@@ -224,6 +224,11 @@ void collect_extra_code_matches(
 DictEntryIterator::DictEntryIterator()
     : query_result_(New<dictionary::QueryResult>()) {}
 
+DictEntryIterator::DictEntryIterator(vector<an<DictEntry>> entries)
+    : entry_count_(entries.size()),
+      ordered_entries_(std::move(entries)),
+      ordered_mode_(true) {}
+
 // Chunks contain mutable cursors, so iterating a copy must own its query state.
 DictEntryIterator::DictEntryIterator(const DictEntryIterator& other)
     : DictEntryFilterBinder(other),

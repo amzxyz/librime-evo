@@ -26,6 +26,7 @@ struct QueryResult;
 class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
  public:
   DictEntryIterator();
+  explicit DictEntryIterator(vector<an<DictEntry>> entries);
   virtual ~DictEntryIterator() = default;
   DictEntryIterator(const DictEntryIterator& other);
   DictEntryIterator& operator=(const DictEntryIterator& other);
@@ -103,6 +104,9 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
                               bool predictive,
                               size_t limit = 0,
                               const hash_set<string>* blacklist = nullptr);
+  vector<an<DictEntry>> LookupReverseSequences(const SyllableGraph& graph,
+                                               bool completion,
+                                               size_t limit);
   // translate syllable id sequence to string code
   RIME_DLL bool Decode(const Code& code, vector<string>* result);
   bool Contains(const Code& code, const string& text);

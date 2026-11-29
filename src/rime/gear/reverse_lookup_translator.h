@@ -31,6 +31,7 @@ class ReverseLookupTranslator : public Translator {
 
   string tag_;
   bool initialized_ = false;
+  bool syllable_lookup_ = false;
   the<Dictionary> dict_;
   the<ReverseLookupDictionary> rev_dict_;
   the<Dictionary> rev_weight_dict_;

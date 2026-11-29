@@ -94,6 +94,11 @@ class Syllabifier {
                          Prism& prism,
                          SyllableGraph* graph,
                          const prism::SpellingView* view);
+  int BuildSyllableGraph(const string& input,
+                         Prism& prism,
+                         SyllableGraph* graph,
+                         const prism::SpellingView* view,
+                         bool keep_sequence_paths);
   RIME_DLL void EnableCorrection(Corrector* corrector);
   void SetFuzzyMask(uint32_t mask) { fuzzy_mask_ = mask; }
   void SetAuxiliaryLookup(AuxMatchProvider lookup) {
@@ -101,6 +106,11 @@ class Syllabifier {
   }
 
  protected:
+  bool AddCompletions(const string& input,
+                      size_t start,
+                      Prism& prism,
+                      const prism::SpellingView* view,
+                      SyllableGraph* graph);
   void CheckOverlappedSpellings(SyllableGraph* graph, size_t start, size_t end);
   void Transpose(SyllableGraph* graph);
 
