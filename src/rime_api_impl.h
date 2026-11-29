@@ -1897,6 +1897,7 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.get_code_choice_graph = &RimeGetCodeChoiceGraph;
     s_api.free_code_choice_graph = &RimeFreeCodeChoiceGraph;
     s_api.set_input_with_caret = &RimeSetInputWithCaret;
+    s_api.set_log_handler = &RimeSetLogHandler;
   }
   return &s_api;
 }
