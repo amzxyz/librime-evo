@@ -25,22 +25,30 @@ class SequenceMatches {
  public:
   explicit SequenceMatches(size_t limit) : limit_(limit) {}
 
-  bool MayMatch(size_t remaining) const {
-    return completed_ < limit_ ||
-           remaining <= ranked_.rbegin()->first.remaining;
+  bool MayMatch(size_t remaining) {
+    if (completed_ < limit_ || remaining <= ranked_.rbegin()->first.remaining)
+      return true;
+    pruned_ = true;
+    return false;
   }
+
+  bool NeedsRefill() const { return pruned_ && promoted_; }
 
   void Add(Table& table, const table::Entry& entry, MatchRank rank) {
     if (rank.remaining && completed_ >= limit_ &&
-        !(rank < ranked_.rbegin()->first))
+        !(rank < ranked_.rbegin()->first)) {
+      pruned_ = true;
       return;
+    }
     auto text = table.GetEntryText(entry);
     auto found = by_text_.find(text);
     if (found != by_text_.end()) {
       if (!(rank < found->second->first))
         return;
-      if (found->second->first.remaining)
+      if (found->second->first.remaining) {
         --completed_;
+        promoted_ |= !rank.remaining;
+      }
       ranked_.erase(found->second);
       found->second = ranked_.emplace(rank, std::move(text));
     } else {
@@ -48,6 +56,7 @@ class SequenceMatches {
       by_text_.emplace(inserted->second, inserted);
     }
     if (rank.remaining && ++completed_ > limit_) {
+      pruned_ = true;
       auto last = std::prev(ranked_.end());
       by_text_.erase(last->second);
       ranked_.erase(last);
@@ -71,6 +80,8 @@ class SequenceMatches {
  private:
   size_t limit_;
   size_t completed_ = 0;
+  bool pruned_ = false;
+  bool promoted_ = false;
   std::multimap<MatchRank, string> ranked_;
   hash_map<string, decltype(ranked_)::iterator> by_text_;
 };
@@ -112,10 +123,24 @@ class SequenceSearch {
   void Run() {
     if (const auto* index = table_.metadata()->index.get())
       Visit<1>(*index, 0, 0, 0.0);
+    // Different segmentations can reach the same tail page at the same
+    // input position. A previously visited path with equal or higher score
+    // and the same missing count dominates the later path.
+    hash_map<const table::TailIndex*, map<std::pair<size_t, size_t>, double>>
+        visited;
     for (const auto& page : tails_) {
-      if (page.pos == end_) {
-        if (!completion_ || !matches_.MayMatch(page.missing + 1))
+      if (page.pos == end_ &&
+          (!completion_ || !matches_.MayMatch(page.missing + 1)))
+        continue;
+      auto& paths = visited[page.index];
+      auto [it, inserted] =
+          paths.emplace(std::make_pair(page.pos, page.missing), page.score);
+      if (!inserted) {
+        if (it->second >= page.score)
           continue;
+        it->second = page.score;
+      }
+      if (page.pos == end_) {
         for (const auto& entry : *page.index) {
           const size_t missing = page.missing + entry.extra_code.size;
           if (matches_.MayMatch(missing)) {
@@ -231,11 +256,19 @@ vector<an<DictEntry>> Dictionary::LookupReverseSequences(
   if (!graph.interpreted_length || !limit || !loaded())
     return {};
   SequenceMatches matches(limit);
-  for (size_t i = 0; i < tables_.size(); ++i) {
-    if (tables_[i]->IsOpen())
-      SequenceSearch(*tables_[i], code_maps_[i], graph, completion, matches)
-          .Run();
-  }
+  auto search = [&] {
+    for (size_t i = 0; i < tables_.size(); ++i) {
+      if (tables_[i]->IsOpen())
+        SequenceSearch(*tables_[i], code_maps_[i], graph, completion, matches)
+            .Run();
+    }
+  };
+  search();
+  // An exact match can promote an earlier completion after other completions
+  // have already been pruned. Refill only in that case, with all exact matches
+  // already known, so the final completion budget is independent of traversal.
+  if (matches.NeedsRefill())
+    search();
   return matches.TakeEntries();
 }
 

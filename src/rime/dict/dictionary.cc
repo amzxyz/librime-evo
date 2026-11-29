@@ -225,7 +225,8 @@ DictEntryIterator::DictEntryIterator()
     : query_result_(New<dictionary::QueryResult>()) {}
 
 DictEntryIterator::DictEntryIterator(vector<an<DictEntry>> entries)
-    : entry_count_(entries.size()),
+    : query_result_(New<dictionary::QueryResult>()),
+      entry_count_(entries.size()),
       ordered_entries_(std::move(entries)),
       ordered_mode_(true) {}
 

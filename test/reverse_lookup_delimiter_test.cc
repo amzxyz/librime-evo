@@ -9,6 +9,7 @@
 //
 #include <gtest/gtest.h>
 #include <rime_api.h>
+#include <rime/algo/syllabifier.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
@@ -258,3 +259,34 @@ reverse_lookup:
   EXPECT_EQ("末", Candidates("`muyiyiyiyi0", name));
   EXPECT_TRUE(Candidates("`mumu", name).empty());
 }
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST(ReverseLookupDictionary, RefillsCompletionAfterExactPromotion) {
+  const char* name = "reverse_sequence_refill_test";
+  std::ofstream("reverse_sequence_refill_test.dict.yaml")
+      << "---\nname: reverse_sequence_refill_test\nversion: '1'\n...\n"
+         "甲\ta b c\t100\n"
+         "乙\ta b d\t50\n"
+         "甲\tab\t1\n";
+  rime::Dictionary dict(name, {},
+                        {rime::New<rime::Table>(rime::path{
+                            "reverse_sequence_refill_test.table.bin"})},
+                        rime::New<rime::Prism>(rime::path{
+                            "reverse_sequence_refill_test.prism.bin"}));
+  dict.Remove();
+  rime::DictCompiler compiler(&dict);
+  ASSERT_TRUE(compiler.Compile(rime::path()));
+  ASSERT_TRUE(dict.Load());
+
+  rime::Syllabifier syllabifier(" '", true);
+  rime::SyllableGraph graph;
+  ASSERT_EQ(2, syllabifier.BuildSyllableGraph("ab", *dict.prism(), &graph,
+                                              dict.spelling_view(), true));
+  const auto matches = dict.LookupReverseSequences(graph, true, 1);
+  ASSERT_EQ(2u, matches.size());
+  EXPECT_EQ("甲", matches[0]->text);
+  EXPECT_EQ(0u, matches[0]->remaining_code_length);
+  EXPECT_EQ("乙", matches[1]->text);
+  EXPECT_EQ(1u, matches[1]->remaining_code_length);
+}
+#endif
