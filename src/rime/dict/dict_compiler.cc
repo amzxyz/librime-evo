@@ -16,7 +16,6 @@
 #include <rime/algo/strings.h>
 #include <utf8.h>
 #include <rime/algo/algebra.h>
-#include <rime/algo/calculus.h>
 #include <rime/algo/utilities.h>
 #include <rime/dict/auxiliary_db.h>
 #include <rime/dict/compact_entries.h>
@@ -27,7 +26,6 @@
 #include <rime/dict/preset_vocabulary.h>
 #include <rime/dict/prism.h>
 #include <rime/config/resource_config.h>
-#include <rime/config/runtime_settings.h>
 #include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/table.h>
@@ -387,16 +385,6 @@ bool DictCompiler::ReadDictionarySpecs(Config* schema,
         definition.packs.push_back(pack->str());
       }
     }
-    SettingGroupConfig fuzzy;
-    if (auto reference = entry->GetValue("fuzzy")) {
-      string group;
-      if (!ParseSettingReference(reference->str(), &group) ||
-          !fuzzy.Load(schema, group) ||
-          fuzzy.mode != SettingGroupConfig::kMultiple ||
-          !fuzzy.resource_type.empty() ||
-          fuzzy.options.size() > kMaxFuzzyGroups)
-        return false;
-    }
     auto algebra = entry->Get("prism");
     if (!algebra || As<ConfigList>(algebra)) {
       definition.prisms.emplace_back(definition.name, As<ConfigList>(algebra));
@@ -424,30 +412,6 @@ bool DictCompiler::ReadDictionarySpecs(Config* schema,
       return false;
     }
     for (const auto& prism : definition.prisms) {
-      if (prism.second) {
-        Calculus calculus;
-        for (const auto& item : *prism.second) {
-          auto value = As<ConfigValue>(item);
-          if (!value)
-            return false;
-          const auto& rule = value->str();
-          if (rule.size() > 5 && rule.compare(0, 5, "fuzzy") == 0 &&
-              !std::isalpha(static_cast<unsigned char>(rule[5]))) {
-            the<Calculation> calculation;
-            try {
-              calculation.reset(calculus.Parse(rule));
-            } catch (const boost::regex_error&) {
-              return false;
-            }
-            auto* derivation =
-                dynamic_cast<FuzzyDerivation*>(calculation.get());
-            if (!derivation || !fuzzy.Contains(derivation->group())) {
-              LOG(ERROR) << "undeclared or invalid fuzzy group: " << rule;
-              return false;
-            }
-          }
-        }
-      }
       if (!prism_names.insert(prism.first).second) {
         LOG(ERROR) << "duplicate prism build: " << prism.first;
         return false;

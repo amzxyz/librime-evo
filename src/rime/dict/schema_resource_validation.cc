@@ -72,12 +72,9 @@ bool ValidateTranslator(Config* config,
   string fuzzy;
   if (config->GetString(ns + "/fuzzy", &fuzzy)) {
     auto setting = ReferencedSetting(settings, fuzzy);
-    auto definition = FindBuildResource(config, "dictionary", dictionary);
-    auto declared = definition ? definition->GetValue("fuzzy") : nullptr;
     if (!setting || setting->mode != SettingGroupConfig::kMultiple ||
         !setting->resource_type.empty() ||
-        setting->options.size() > kMaxFuzzyGroups || !declared ||
-        declared->str() != fuzzy)
+        setting->options.size() > kMaxFuzzyGroups)
       return false;
   }
   string mode;

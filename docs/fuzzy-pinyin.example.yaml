@@ -1,4 +1,4 @@
-# 合并 runtime_settings 到方案根节点，并在词典及翻译器中引用 fuzzy: ${fuzzy_types}；将 fuzzy_rules 通过 __include 或 __patch
+# 合并 runtime_settings 到方案根节点，仅在翻译器中引用 fuzzy: ${fuzzy_types}；将 fuzzy_rules 通过 __include 或 __patch
 # 加入拼写转写链，在去声调及双拼/九键编码变换前执行。
 # 示例同时匹配带声调和不带声调的拼音，韵母规则只匹配音节末尾。
 runtime_settings:

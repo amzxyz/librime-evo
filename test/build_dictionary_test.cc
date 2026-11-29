@@ -1345,7 +1345,6 @@ TEST_F(RimeBuildDictionaryTest, FuzzyGroupsSwitchAllTranslators) {
 build:
   $build_dict_test:
     type: dictionary
-    fuzzy: ${fuzzy_types}
     prism:
       - fuzzy/^h/f/initial
       - fuzzy/ao$/ou/final

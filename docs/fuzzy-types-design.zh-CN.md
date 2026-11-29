@@ -28,7 +28,6 @@ runtime_settings:
 build:
   $example:
     type: dictionary
-    fuzzy: ${fuzzy_types}
     prism:
       - fuzzy/^zh/z/z_zh
       - fuzzy/^z(?!h)/zh/z_zh
@@ -37,7 +36,7 @@ translator:
   fuzzy: ${fuzzy_types}
 ```
 
-最多 16 组；ID 唯一，规则引用的组必须已声明。label 只用于显示。具体规则由各方案自行声明，可参考 [拼音示例](fuzzy-pinyin.example.yaml)。
+每个 Prism 最多 16 个模糊组，由转写规则自动提取。翻译器引用普通多选变量（最多 16 个选项）；只有与当前 Prism 分组 ID 匹配的已选值才生效。label 只用于显示。具体规则由各方案自行声明，可参考 [拼音示例](fuzzy-pinyin.example.yaml)。
 
 变量名由方案自由选择；本例使用 `fuzzy_types` 作为多选变量，默认全部关闭。普通 `switches` 的配置形式不变。自定义布尔、单选、多选可使用 `runtime_settings`；统一 API 参见 [前端接口](frontend-api.zh-CN.md)。
 
