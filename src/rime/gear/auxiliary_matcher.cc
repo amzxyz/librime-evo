@@ -41,21 +41,33 @@ AuxiliaryMatcher::AuxiliaryMatcher(Dictionary* primary, an<AuxiliaryDb> db)
 
 void AuxiliaryMatcher::Lookup(const string& input,
                               vector<AuxGraphMatch>* result) {
-  if (!primary_ || !primary_->loaded() || !database_ || !result ||
-      input.empty())
+  if (!primary_ || !primary_->loaded() || input.empty())
     return;
   vector<Prism::Match> matches;
+  primary_->prism()->CommonPrefixSearch(input, &matches);
+  Lookup(input, matches, result);
+}
+
+void AuxiliaryMatcher::Lookup(std::string_view input,
+                              const vector<Prism::Match>& prefixes,
+                              vector<AuxGraphMatch>* result) {
+  if (!primary_ || !primary_->loaded() || !database_ || !result)
+    return;
   auto& prism = *primary_->prism();
   const auto* view = primary_->spelling_view();
-  prism.CommonPrefixSearch(input, &matches);
-  for (const auto& match : matches) {
-    if (match.length == input.size() ||
+  struct BaseSpelling {
+    SyllableId id;
+    SpellingType type;
+    double credibility;
+    const std::set<string>* characters;
+  };
+  vector<BaseSpelling> bases;
+  vector<pair<size_t, vector<AuxiliaryCharacter>>> suffixes;
+  for (const auto& match : prefixes) {
+    if (!match.length || match.length >= input.size() ||
         (view && !view->HasSpelling(match.value, kWeakSpelling)))
       continue;
-    vector<pair<size_t, vector<AuxiliaryCharacter>>> suffixes;
-    database_->CommonPrefixLookup(input.substr(match.length), &suffixes);
-    if (suffixes.empty())
-      continue;
+    bases.clear();
     for (auto accessor =
              prism.QuerySpelling(match.value, primary_->fuzzy_mask(), view);
          !accessor.exhausted(); accessor.Next()) {
@@ -70,18 +82,32 @@ void AuxiliaryMatcher::Lookup(const string& input,
         cached =
             characters_by_syllable_.emplace(id, std::move(characters)).first;
       }
+      if (!cached->second.empty())
+        bases.push_back({id, base.type, base.credibility, &cached->second});
+    }
+    if (bases.empty())
+      continue;
+    database_->CommonPrefixLookup(string(input.substr(match.length)), &suffixes,
+                                  [&bases](const string& text) {
+                                    return std::any_of(
+                                        bases.begin(), bases.end(),
+                                        [&text](const BaseSpelling& base) {
+                                          return base.characters->count(text);
+                                        });
+                                  });
+    for (const auto& base : bases) {
       for (const auto& suffix : suffixes) {
         // Character membership and spelling metadata belong to the same edge.
         // Combining metadata across groups would promote abbreviated AUX hits.
         map<pair<SpellingType, double>, std::set<string>> groups;
         for (const auto& item : suffix.second) {
-          if (!cached->second.count(item.text))
+          if (bases.size() > 1 && !base.characters->count(item.text))
             continue;
           const auto type = (std::max)(base.type, item.type);
           groups[{type, base.credibility + item.credibility}].insert(item.text);
         }
         for (auto& group : groups) {
-          result->push_back({match.length + suffix.first, id,
+          result->push_back({match.length + suffix.first, base.id,
                              std::make_shared<const std::set<string>>(
                                  std::move(group.second)),
                              group.first.first, group.first.second});

@@ -157,8 +157,10 @@ sort: by_weight
     Syllabifier syllabifier(" '", completion);
     if (enable_aux) {
       syllabifier.SetAuxiliaryLookup(
-          [&matcher](const string& code, vector<AuxGraphMatch>* matches) {
-            matcher.Lookup(code, matches);
+          [&matcher](std::string_view code,
+                     const vector<Prism::Match>& prefixes,
+                     vector<AuxGraphMatch>* matches) {
+            matcher.Lookup(code, prefixes, matches);
           });
     }
     SyllableGraph graph;
@@ -413,8 +415,9 @@ TEST_F(RimeAuxiliaryLookupTest,
   AuxiliaryMatcher matcher(dict.get(), database_.get());
   Syllabifier syllabifier(" '", false);
   syllabifier.SetAuxiliaryLookup(
-      [&matcher](const string& code, vector<AuxGraphMatch>* matches) {
-        matcher.Lookup(code, matches);
+      [&matcher](std::string_view code, const vector<Prism::Match>& prefixes,
+                 vector<AuxGraphMatch>* matches) {
+        matcher.Lookup(code, prefixes, matches);
       });
   SyllableGraph graph;
   syllabifier.BuildSyllableGraph("abcdde", *dict->prism(), &graph);
@@ -516,8 +519,9 @@ TEST_F(RimeAuxiliaryLookupTest, UserDictionaryFiltersTheChosenAuxiliaryPath) {
     AuxiliaryMatcher matcher(dict.get(), database_.get());
     Syllabifier syllabifier;
     syllabifier.SetAuxiliaryLookup(
-        [&matcher](const string& code, vector<AuxGraphMatch>* matches) {
-          matcher.Lookup(code, matches);
+        [&matcher](std::string_view code, const vector<Prism::Match>& prefixes,
+                   vector<AuxGraphMatch>* matches) {
+          matcher.Lookup(code, prefixes, matches);
         });
     SyllableGraph graph;
     ASSERT_EQ(5,
@@ -720,8 +724,9 @@ TEST_F(RimeAuxiliaryLookupTest,
     SCOPED_TRACE(input);
     Syllabifier syllabifier(" '", false);
     syllabifier.SetAuxiliaryLookup(
-        [&matcher](const string& code, vector<AuxGraphMatch>* matches) {
-          matcher.Lookup(code, matches);
+        [&matcher](std::string_view code, const vector<Prism::Match>& prefixes,
+                   vector<AuxGraphMatch>* matches) {
+          matcher.Lookup(code, prefixes, matches);
         });
     SyllableGraph graph;
     syllabifier.BuildSyllableGraph(input, *dictionary->prism(), &graph);

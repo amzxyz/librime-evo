@@ -230,8 +230,10 @@ class ScriptSyllabifier : public PhraseSyllabifier {
     }
     if (auxiliary) {
       syllabifier_.SetAuxiliaryLookup(
-          [auxiliary](const string& input, vector<AuxGraphMatch>* out) {
-            auxiliary->Lookup(input, out);
+          [auxiliary](std::string_view input,
+                      const vector<Prism::Match>& prefixes,
+                      vector<AuxGraphMatch>* out) {
+            auxiliary->Lookup(input, prefixes, out);
           });
     }
   }

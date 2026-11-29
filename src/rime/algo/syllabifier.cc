@@ -102,6 +102,18 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     } else {
       prism.CommonPrefixSearch(current_input, &matches);
     }
+    vector<AuxGraphMatch> aux_matches;
+    if (auxiliary_lookup_) {
+      // AUX suffixes follow literal prefixes. Canonicalized and corrected
+      // spellings can take part in ordinary syllabification.
+      if (canonicalizer_) {
+        vector<Prism::Match> raw_matches;
+        prism.CommonPrefixSearch(current_input, &raw_matches);
+        auxiliary_lookup_(current_input, raw_matches, &aux_matches);
+      } else {
+        auxiliary_lookup_(current_input, matches, &aux_matches);
+      }
+    }
     if (corrector_) {
       for (auto& m : matches) {
         exact_match_syllables.insert(m.value);
@@ -187,9 +199,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                    << end_pos << ")";
       }
     }
-    if (auxiliary_lookup_) {
-      vector<AuxGraphMatch> aux_matches;
-      auxiliary_lookup_(string(current_input), &aux_matches);
+    if (!aux_matches.empty()) {
       for (const auto& match : aux_matches) {
         if (!match.length || match.length > current_input.size() ||
             match.syllable_id < 0 || !match.allowed_chars ||

@@ -2,6 +2,7 @@
 // Distributed under the BSD License
 //
 #include <cfloat>
+#include <charconv>
 #include <cstring>
 #include <sstream>
 #include <mutex>
@@ -77,6 +78,42 @@ static vector<string> SplitFields(const string& value) {
     start = end + 1;
   }
   return result;
+}
+
+static void DecodeCharacters(
+    std::string_view value,
+    const std::function<bool(const string&)>& accepts_character,
+    vector<AuxiliaryCharacter>* result) {
+  while (!value.empty()) {
+    const auto record_end = value.find(kRecordSeparator);
+    auto record = value.substr(0, record_end);
+    value.remove_prefix(record_end == string::npos ? value.size()
+                                                   : record_end + 1);
+    const auto text_end = record.find(kFieldSeparator);
+    if (text_end == string::npos)
+      continue;
+    string text(record.substr(0, text_end));
+    if (accepts_character && !accepts_character(text))
+      continue;
+    record.remove_prefix(text_end + 1);
+    const auto type_end = record.find(kFieldSeparator);
+    if (type_end == string::npos)
+      continue;
+    int type;
+    const char* type_limit = record.data() + type_end;
+    const auto parsed = std::from_chars(record.data(), type_limit, type);
+    if (parsed.ec != std::errc() || parsed.ptr != type_limit ||
+        type < kNormalSpelling || type > kInvalidSpelling)
+      continue;
+    record.remove_prefix(type_end + 1);
+    if (record.find(kFieldSeparator) != string::npos)
+      continue;
+    double credibility;
+    if (Decode(string(record), &credibility)) {
+      result->push_back(
+          {std::move(text), static_cast<SpellingType>(type), credibility});
+    }
+  }
 }
 
 }  // namespace
@@ -288,23 +325,20 @@ bool AuxiliaryDb::Lookup(const string& code,
   if (id == kInvalidStringId)
     return false;
   const auto value_id = metadata_->code_index[id];
-  for (const auto& record : SplitRecords(code_values_->GetString(value_id))) {
-    const auto fields = SplitFields(record);
-    if (fields.size() != 3)
-      continue;
-    double credibility = 0.0;
-    if (!Decode(fields[2], &credibility))
-      continue;
-    result->push_back({fields[0],
-                       static_cast<SpellingType>(std::stoi(fields[1])),
-                       credibility});
-  }
+  DecodeCharacters(code_values_->GetString(value_id), {}, result);
   return !result->empty();
 }
 
 void AuxiliaryDb::CommonPrefixLookup(
     const string& input,
     vector<pair<size_t, vector<AuxiliaryCharacter>>>* result) const {
+  CommonPrefixLookup(input, result, {});
+}
+
+void AuxiliaryDb::CommonPrefixLookup(
+    const string& input,
+    vector<pair<size_t, vector<AuxiliaryCharacter>>>* result,
+    const std::function<bool(const string&)>& accepts_character) const {
   if (!result || !code_keys_ || !code_values_ || !metadata_)
     return;
   result->clear();
@@ -314,17 +348,8 @@ void AuxiliaryDb::CommonPrefixLookup(
     const string code = code_keys_->GetString(id);
     vector<AuxiliaryCharacter> matches;
     const auto value_id = metadata_->code_index[id];
-    for (const auto& record : SplitRecords(code_values_->GetString(value_id))) {
-      const auto fields = SplitFields(record);
-      if (fields.size() != 3)
-        continue;
-      double credibility = 0.0;
-      if (!Decode(fields[2], &credibility))
-        continue;
-      matches.push_back({fields[0],
-                         static_cast<SpellingType>(std::stoi(fields[1])),
-                         credibility});
-    }
+    DecodeCharacters(code_values_->GetString(value_id), accepts_character,
+                     &matches);
     if (!matches.empty())
       result->push_back({code.size(), std::move(matches)});
   }

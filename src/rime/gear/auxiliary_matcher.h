@@ -21,6 +21,9 @@ class AuxiliaryMatcher {
   AuxiliaryMatcher(Dictionary* primary, an<AuxiliaryDb> database);
 
   void Lookup(const string& input, vector<AuxGraphMatch>* result);
+  void Lookup(std::string_view input,
+              const vector<Prism::Match>& prefixes,
+              vector<AuxGraphMatch>* result);
   bool LookupAuxiliary(const string& text, vector<string>* result);
   bool Match(const string& text, const string& input);
   bool MatchWord(const string& text, std::string_view code);

@@ -23,9 +23,10 @@ TEST(AuxiliaryDbTest, SavesForwardAndReverseIndexes) {
   by_character["你"] = {{"r", kNormalSpelling, 0.0},
                         {"rx", kAbbreviation, -1.0},
                         {"rx/", kNormalSpelling, 0.0}};
+  by_character["他"] = {{"rx", kNormalSpelling, 0.0}};
   std::map<string, std::vector<AuxiliaryCharacter>> by_code;
   by_code["r"] = {{"你", kNormalSpelling, 0.0}};
-  by_code["rx"] = {{"你", kAbbreviation, -1.0}};
+  by_code["rx"] = {{"你", kAbbreviation, -1.0}, {"他", kNormalSpelling, 0.0}};
   by_code["rx/"] = {{"你", kNormalSpelling, 0.0}};
 
   AuxiliaryDb database(path{kAuxiliaryFile});
@@ -53,9 +54,17 @@ TEST(AuxiliaryDbTest, SavesForwardAndReverseIndexes) {
   EXPECT_EQ(1u, prefixes[0].first);
   EXPECT_EQ(2u, prefixes[1].first);
   EXPECT_EQ(3u, prefixes[2].first);
-  ASSERT_EQ(1u, prefixes[1].second.size());
+  ASSERT_EQ(2u, prefixes[1].second.size());
   EXPECT_EQ("你", prefixes[1].second[0].text);
   EXPECT_EQ(kAbbreviation, prefixes[1].second[0].type);
+
+  loaded.CommonPrefixLookup("rx/", &prefixes,
+                            [](const string& text) { return text == "他"; });
+  ASSERT_EQ(1u, prefixes.size());
+  EXPECT_EQ(2u, prefixes.front().first);
+  ASSERT_EQ(1u, prefixes.front().second.size());
+  EXPECT_EQ("他", prefixes.front().second.front().text);
+  EXPECT_EQ(kNormalSpelling, prefixes.front().second.front().type);
 
   loaded.Close();
   EXPECT_TRUE(loaded.Remove());

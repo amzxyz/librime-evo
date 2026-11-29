@@ -436,8 +436,9 @@ TEST_F(RimePacksTest,
   AuxiliaryMatcher matcher(dictionary.get(), &auxiliary);
   Syllabifier syllabifier(" '", false);
   syllabifier.SetAuxiliaryLookup(
-      [&matcher](const string& input, vector<AuxGraphMatch>* matches) {
-        matcher.Lookup(input, matches);
+      [&matcher](std::string_view input, const vector<Prism::Match>& prefixes,
+                 vector<AuxGraphMatch>* matches) {
+        matcher.Lookup(input, prefixes, matches);
       });
   SyllableGraph graph;
   ASSERT_EQ(6, syllabifier.BuildSyllableGraph("haodek", *dictionary->prism(),

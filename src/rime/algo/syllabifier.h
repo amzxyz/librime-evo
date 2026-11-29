@@ -13,6 +13,7 @@
 #include <set>
 #include <rime_api.h>
 #include <rime/common.h>
+#include <rime/dict/prism.h>
 #include "spelling.h"
 
 namespace rime {
@@ -63,8 +64,9 @@ struct AuxiliaryPath {
   bool Matches(const string& text) const;
 };
 
-using AuxMatchProvider =
-    std::function<void(const string&, vector<AuxGraphMatch>*)>;
+using AuxMatchProvider = std::function<void(std::string_view,
+                                            const vector<Prism::Match>&,
+                                            vector<AuxGraphMatch>*)>;
 
 struct SyllableGraph {
   bool has_auxiliary = false;

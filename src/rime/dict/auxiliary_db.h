@@ -4,6 +4,7 @@
 #ifndef RIME_AUXILIARY_DB_H_
 #define RIME_AUXILIARY_DB_H_
 
+#include <functional>
 #include <rime/algo/spelling.h>
 #include <rime/common.h>
 #include <rime/dict/mapped_file.h>
@@ -44,6 +45,10 @@ class AuxiliaryDb : public MappedFile {
   void CommonPrefixLookup(
       const string& input,
       vector<pair<size_t, vector<AuxiliaryCharacter>>>* result) const;
+  void CommonPrefixLookup(
+      const string& input,
+      vector<pair<size_t, vector<AuxiliaryCharacter>>>* result,
+      const std::function<bool(const string&)>& accepts_character) const;
   bool ReverseLookup(const string& text, vector<AuxiliaryCode>* result) const;
   // Return the space-separated spellings marked for display.
   RIME_DLL bool LookupDisplay(const string& text, string* result) const;
