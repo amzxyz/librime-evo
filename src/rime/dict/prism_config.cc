@@ -46,11 +46,10 @@ bool PrismConfig::Load(Config* schema,
         const auto& choice = types->options[i];
         string resource = "$" + choice.value;
         if (!ResolvePrismReference(schema, dictionary, &resource)) {
-          LOG(ERROR) << "invalid binding " << name_space << "/prism: "
-                     << name << " -> runtime_settings/" << setting
-                     << "/values/@" << i << "/value ($" << choice.value
-                     << "); missing build/$" << dictionary << "/prism/$"
-                     << choice.value
+          LOG(ERROR) << "invalid binding " << name_space << "/prism: " << name
+                     << " -> runtime_settings/" << setting << "/values/@" << i
+                     << "/value ($" << choice.value << "); missing build/$"
+                     << dictionary << "/prism/$" << choice.value
                      << ". Declare the resource or remove the choice.";
           return false;
         }

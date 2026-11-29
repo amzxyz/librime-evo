@@ -864,8 +864,8 @@ TEST_F(RimeWorkspacePrismTest, InvalidPrismBindingDoesNotBlockOtherSchemas) {
   ASSERT_TRUE(result);
   EXPECT_EQ((set<string>{"workspace_prism_main"}), result->successful_schemas);
   EXPECT_EQ((set<string>{"workspace_prism_sub"}), result->failed_schemas);
-  EXPECT_TRUE(fs::exists(deployer_.staging_dir /
-                         "workspace_prism.shared.prism.bin"));
+  EXPECT_TRUE(
+      fs::exists(deployer_.staging_dir / "workspace_prism.shared.prism.bin"));
   auto api = rime_get_api();
   RimeSchemaList list{};
   ASSERT_TRUE(api->get_schema_list(&list));
