@@ -120,6 +120,12 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   bool SetPrism(const string& name);
   void SetFuzzyTypes(const vector<string>& groups);
   uint32_t fuzzy_mask() const { return fuzzy_mask_; }
+  const prism::SpellingView* spelling_view() const {
+    return spelling_view_ && fuzzy_prism_ == prism_.get() &&
+                   fuzzy_prism_generation_ == prism_->spelling_generation()
+               ? spelling_view_.get()
+               : nullptr;
+  }
 
  private:
   struct TableBindings {
@@ -139,8 +145,10 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   TableBindings prepared_bindings_;
   bool bindings_valid_ = false;
   const Prism* fuzzy_prism_ = nullptr;
+  size_t fuzzy_prism_generation_ = 0;
   vector<string> fuzzy_types_;
   uint32_t fuzzy_mask_ = 0;
+  an<const prism::SpellingView> spelling_view_;
 };
 
 class ResourceResolver;

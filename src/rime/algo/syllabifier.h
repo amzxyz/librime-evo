@@ -21,6 +21,10 @@ class Corrector;
 class Prism;
 class Projection;
 
+namespace prism {
+class SpellingView;
+}  // namespace prism
+
 using SyllableId = int32_t;
 
 struct EdgeProperties : SpellingProperties {
@@ -86,6 +90,10 @@ class Syllabifier {
   RIME_DLL int BuildSyllableGraph(const string& input,
                                   Prism& prism,
                                   SyllableGraph* graph);
+  int BuildSyllableGraph(const string& input,
+                         Prism& prism,
+                         SyllableGraph* graph,
+                         const prism::SpellingView* view);
   RIME_DLL void EnableCorrection(Corrector* corrector);
   void SetFuzzyMask(uint32_t mask) { fuzzy_mask_ = mask; }
   void SetAuxiliaryLookup(AuxMatchProvider lookup) {

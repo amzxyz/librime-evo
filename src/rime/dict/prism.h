@@ -9,6 +9,7 @@
 #ifndef RIME_PRISM_H_
 #define RIME_PRISM_H_
 
+#include <mutex>
 #include <string_view>
 #include <darts.h>
 #include <rime/common.h>
@@ -17,6 +18,8 @@
 #include <rime/dict/vocabulary.h>
 
 namespace rime {
+
+class Prism;
 
 namespace prism {
 
@@ -73,6 +76,30 @@ class CodeChoiceView {
   size_t size_ = 0;
 };
 
+// A read-only selection of descriptors in a particular Prism mapping.
+class SpellingView {
+ public:
+  bool HasSpelling(SyllableId id, SpellingType max_type) const {
+    return id >= 0 && static_cast<size_t>(id) < keys_.size() &&
+           keys_[id].min_type <= max_type;
+  }
+
+ private:
+  friend class rime::Prism;
+  static constexpr uint32_t kDirect = uint32_t(-1);
+  struct Key {
+    uint32_t begin = kDirect;
+    uint32_t end = 0;
+    uint8_t min_type = uint8_t(-1);
+  };
+
+  const Prism* owner_ = nullptr;
+  size_t generation_ = 0;
+  uint32_t enabled_fuzzy_ = 0;
+  vector<Key> keys_;
+  vector<uint32_t> descriptors_;
+};
+
 }  // namespace prism
 
 class SpellingAccessor {
@@ -95,6 +122,13 @@ class SpellingAccessor {
   uint32_t enabled_fuzzy_ = 0;
   bool conditional_ = true;
   void SelectNext();
+
+ private:
+  friend class Prism;
+  void SelectDescriptors(const uint32_t* begin, const uint32_t* end);
+  prism::SpellingDescriptor* selection_base_ = nullptr;
+  const uint32_t* selection_ = nullptr;
+  const uint32_t* selection_end_ = nullptr;
 };
 
 class Script;
@@ -122,6 +156,12 @@ class Prism : public MappedFile {
                              size_t limit,
                              uint32_t enabled_fuzzy = 0,
                              SpellingType max_type = kInvalidSpelling);
+  RIME_DLL void ExpandSearch(std::string_view key,
+                             vector<Match>* result,
+                             size_t limit,
+                             uint32_t enabled_fuzzy,
+                             SpellingType max_type,
+                             const prism::SpellingView* view);
   // Strict refinements of compiled spelling sets; no keyboard configuration.
   RIME_DLL bool HasCodeChoices() const;
   RIME_DLL prism::CodeChoiceView QueryCodeChoices(int spelling_id) const;
@@ -133,6 +173,12 @@ class Prism : public MappedFile {
   }
   RIME_DLL SpellingAccessor QuerySpelling(SyllableId spelling_id,
                                           uint32_t enabled_fuzzy = 0);
+  RIME_DLL SpellingAccessor QuerySpelling(SyllableId spelling_id,
+                                          uint32_t enabled_fuzzy,
+                                          const prism::SpellingView* view);
+  RIME_DLL an<const prism::SpellingView> PrepareSpellingView(
+      uint32_t enabled_fuzzy);
+  size_t spelling_generation() const { return spelling_generation_; }
 
   bool has_syllabary() const { return format_ >= 6.0; }
   bool has_code_choice_format() const { return format_ >= 7.0; }
@@ -152,6 +198,14 @@ class Prism : public MappedFile {
   prism::Metadata* metadata_ = nullptr;
   prism::SpellingMap* spelling_map_ = nullptr;
   double format_ = 0.0;
+
+ private:
+  void ResetSpellingViews();
+  bool MatchesSpellingView(const prism::SpellingView* view,
+                           uint32_t enabled_fuzzy) const;
+  size_t spelling_generation_ = 0;
+  std::mutex spelling_views_mutex_;
+  map<uint32_t, weak<const prism::SpellingView>> spelling_views_;
 };
 
 }  // namespace rime

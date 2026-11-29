@@ -219,6 +219,18 @@ TEST_F(RimePrismTest, ConditionalMappingsRoundTripWithoutChangingCodeChoices) {
   script["D"] = {Spelling("d")};
   script["only"] = {Spelling("b")};
   script["only"].front().properties.fuzzy_mask = 1;
+  script["ranked"] = {Spelling("b"), Spelling("b"), Spelling("b"),
+                      Spelling("c")};
+  auto& ranked = script["ranked"];
+  ranked[0].properties.type = kWeakSpelling;
+  ranked[1].properties.fuzzy_mask = 1;
+  ranked[1].properties.is_correction = true;
+  ranked[1].properties.tips = "correction";
+  ranked[2].properties.fuzzy_mask = 3;
+  ranked[2].properties.tips = "combined";
+  ranked[3].properties.fuzzy_mask = 3;
+  script["native"] = {Spelling("a"), Spelling("a")};
+  script["native"][0].properties.credibility = -1;
   ASSERT_TRUE(prism.Build(syllables, &script, 0, 0, false, {"z_zh", "an_ang"}));
   ASSERT_TRUE(prism.Save());
   ASSERT_TRUE(prism.Load());
@@ -248,5 +260,41 @@ TEST_F(RimePrismTest, ConditionalMappingsRoundTripWithoutChangingCodeChoices) {
   EXPECT_TRUE(matches.empty());
   prism.ExpandSearch("on", &matches, 1, 1, kNormalSpelling);
   EXPECT_EQ(1u, matches.size());
+  for (uint32_t mask : {0u, 1u, 2u, 3u}) {
+    SCOPED_TRACE(mask);
+    const auto view = prism.PrepareSpellingView(mask);
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view, prism.PrepareSpellingView(mask));
+    for (const auto& entry : script) {
+      ASSERT_TRUE(prism.GetValue(entry.first, &id));
+      auto expected = prism.QuerySpelling(id, mask);
+      auto selected = prism.QuerySpelling(id, mask, view.get());
+      for (; !expected.exhausted(); expected.Next(), selected.Next()) {
+        ASSERT_FALSE(selected.exhausted());
+        EXPECT_EQ(expected.syllable_id(), selected.syllable_id());
+        const auto a = expected.properties();
+        const auto b = selected.properties();
+        EXPECT_EQ(a.type, b.type);
+        EXPECT_DOUBLE_EQ(a.credibility, b.credibility);
+        EXPECT_EQ(a.is_correction, b.is_correction);
+        EXPECT_EQ(a.tips, b.tips);
+        EXPECT_EQ(a.fuzzy_mask, b.fuzzy_mask);
+      }
+      EXPECT_TRUE(selected.exhausted());
+    }
+    for (auto max_type : {kNormalSpelling, kWeakSpelling, kInvalidSpelling}) {
+      vector<Prism::Match> expected;
+      prism.ExpandSearch("", &expected, 4, mask, max_type);
+      prism.ExpandSearch("", &matches, 4, mask, max_type, view.get());
+      ASSERT_EQ(expected.size(), matches.size());
+      for (size_t i = 0; i < matches.size(); ++i) {
+        EXPECT_EQ(expected[i].value, matches[i].value);
+        EXPECT_EQ(expected[i].length, matches[i].length);
+      }
+    }
+  }
+  const auto previous_mapping = prism.PrepareSpellingView(1);
+  ASSERT_TRUE(prism.Load());
+  EXPECT_NE(previous_mapping, prism.PrepareSpellingView(1));
   prism.Remove();
 }

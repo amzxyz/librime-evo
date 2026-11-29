@@ -45,16 +45,19 @@ void AuxiliaryMatcher::Lookup(const string& input,
       input.empty())
     return;
   vector<Prism::Match> matches;
-  primary_->prism()->CommonPrefixSearch(input, &matches);
+  auto& prism = *primary_->prism();
+  const auto* view = primary_->spelling_view();
+  prism.CommonPrefixSearch(input, &matches);
   for (const auto& match : matches) {
-    if (match.length == input.size())
+    if (match.length == input.size() ||
+        (view && !view->HasSpelling(match.value, kWeakSpelling)))
       continue;
     vector<pair<size_t, vector<AuxiliaryCharacter>>> suffixes;
     database_->CommonPrefixLookup(input.substr(match.length), &suffixes);
     if (suffixes.empty())
       continue;
-    for (auto accessor = primary_->prism()->QuerySpelling(
-             match.value, primary_->fuzzy_mask());
+    for (auto accessor =
+             prism.QuerySpelling(match.value, primary_->fuzzy_mask(), view);
          !accessor.exhausted(); accessor.Next()) {
       const auto base = accessor.properties();
       if (base.type >= kAbbreviation || base.is_correction)

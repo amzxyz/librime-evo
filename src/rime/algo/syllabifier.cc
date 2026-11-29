@@ -32,6 +32,13 @@ const double kCorrectionCredibility = -4.605170185988091;  // log(0.01)
 int Syllabifier::BuildSyllableGraph(const string& input,
                                     Prism& prism,
                                     SyllableGraph* graph) {
+  return BuildSyllableGraph(input, prism, graph, nullptr);
+}
+
+int Syllabifier::BuildSyllableGraph(const string& input,
+                                    Prism& prism,
+                                    SyllableGraph* graph,
+                                    const prism::SpellingView* view) {
   if (input.empty())
     return 0;
 
@@ -95,7 +102,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       corrector_->ToleranceSearch(prism, string{current_input}, &corrections,
                                   5);
       for (const auto& m : corrections) {
-        for (auto accessor = prism.QuerySpelling(m.first, fuzzy_mask_);
+        for (auto accessor = prism.QuerySpelling(m.first, fuzzy_mask_, view);
              !accessor.exhausted(); accessor.Next()) {
           auto props = accessor.properties();
           if (props.type == kNormalSpelling && !props.is_correction) {
@@ -112,6 +119,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       for (const auto& m : matches) {
         if (m.length == 0)
           continue;
+        auto accessor = prism.QuerySpelling(m.value, fuzzy_mask_, view);
+        if (accessor.exhausted())
+          continue;
         size_t end_pos = current_pos + leading_gap + m.length;
         // consume trailing delimiters
         while (end_pos < input.length() &&
@@ -124,7 +134,6 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         // when spelling algebra is enabled,
         // a spelling evaluates to a set of syllables;
         // otherwise, it resembles exactly the syllable itself.
-        SpellingAccessor accessor(prism.QuerySpelling(m.value, fuzzy_mask_));
         while (!accessor.exhausted()) {
           SyllableId syllable_id = accessor.syllable_id();
           EdgeProperties props(accessor.properties());
@@ -259,7 +268,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     const size_t kExpandSearchLimit = 512;
     vector<Prism::Match> keys;
     prism.ExpandSearch(input.substr(farthest), &keys, kExpandSearchLimit,
-                       fuzzy_mask_, kWeakSpelling);
+                       fuzzy_mask_, kWeakSpelling, view);
     if (!keys.empty()) {
       size_t current_pos = farthest;
       size_t end_pos = input.length();
@@ -272,7 +281,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         // when spelling algebra is enabled,
         // a spelling evaluates to a set of syllables;
         // otherwise, it resembles exactly the syllable itself.
-        SpellingAccessor accessor(prism.QuerySpelling(m.value, fuzzy_mask_));
+        auto accessor = prism.QuerySpelling(m.value, fuzzy_mask_, view);
         while (!accessor.exhausted()) {
           SyllableId syllable_id = accessor.syllable_id();
           SpellingProperties props = accessor.properties();

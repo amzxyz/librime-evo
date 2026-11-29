@@ -236,12 +236,30 @@ bool SpellingAccessor::Next() {
   if (exhausted())
     return false;
   if (conditional_) {
-    iter_ = next_;
-    SelectNext();
+    if (selection_) {
+      if (selection_ == selection_end_) {
+        iter_ = end_;
+        spelling_id_ = -1;
+      } else {
+        iter_ = selection_base_ + *selection_++;
+      }
+    } else {
+      iter_ = next_;
+      SelectNext();
+    }
   } else if (!iter_ || ++iter_ >= end_) {
     spelling_id_ = -1;
   }
   return exhausted();
+}
+
+void SpellingAccessor::SelectDescriptors(const uint32_t* begin,
+                                         const uint32_t* end) {
+  conditional_ = true;
+  selection_base_ = iter_;
+  iter_ = selection_base_ + *begin;
+  selection_ = begin + 1;
+  selection_end_ = end;
 }
 
 bool SpellingAccessor::exhausted() const {
@@ -281,6 +299,7 @@ Prism::Prism(const path& file_path)
     : MappedFile(file_path), trie_(new Darts::DoubleArray) {}
 
 bool Prism::Load() {
+  ResetSpellingViews();
   metadata_ = nullptr;
   spelling_map_ = nullptr;
   format_ = 0.0;
@@ -346,6 +365,7 @@ bool Prism::Build(const Syllabary& syllabary,
                   uint32_t schema_file_checksum,
                   bool has_packs,
                   const vector<string>& fuzzy_groups) {
+  ResetSpellingViews();
   metadata_ = nullptr;
   spelling_map_ = nullptr;
   format_ = 0.0;
@@ -606,13 +626,25 @@ void Prism::ExpandSearch(std::string_view key,
                          size_t limit,
                          uint32_t enabled_fuzzy,
                          SpellingType max_type) {
+  ExpandSearch(key, result, limit, enabled_fuzzy, max_type, nullptr);
+}
+
+void Prism::ExpandSearch(std::string_view key,
+                         vector<Match>* result,
+                         size_t limit,
+                         uint32_t enabled_fuzzy,
+                         SpellingType max_type,
+                         const prism::SpellingView* view) {
   if (!result)
     return;
   result->clear();
   const bool conditional = HasConditionalSpellings();
+  const bool prepared = MatchesSpellingView(view, enabled_fuzzy);
   auto eligible = [&](int id) {
     if (!conditional)
       return true;
+    if (prepared)
+      return view->HasSpelling(id, max_type);
     for (SpellingAccessor accessor(spelling_map_, id, enabled_fuzzy, true);
          !accessor.exhausted(); accessor.Next()) {
       if (accessor.type() <= max_type)
@@ -702,6 +734,87 @@ SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id,
                                       uint32_t enabled_fuzzy) {
   return SpellingAccessor(spelling_map_, spelling_id, enabled_fuzzy,
                           HasConditionalSpellings());
+}
+
+SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id,
+                                      uint32_t enabled_fuzzy,
+                                      const prism::SpellingView* view) {
+  if (!MatchesSpellingView(view, enabled_fuzzy) || spelling_id < 0 ||
+      static_cast<size_t>(spelling_id) >= view->keys_.size())
+    return SpellingAccessor(spelling_map_, spelling_id, enabled_fuzzy,
+                            HasConditionalSpellings());
+  const auto& key = view->keys_[spelling_id];
+  if (key.begin == key.end)
+    return SpellingAccessor(nullptr, -1, 0, false);
+  SpellingAccessor accessor(spelling_map_, spelling_id, 0, false);
+  if (key.begin != prism::SpellingView::kDirect) {
+    const auto* selections = view->descriptors_.data();
+    accessor.SelectDescriptors(selections + key.begin, selections + key.end);
+  }
+  return accessor;
+}
+
+void Prism::ResetSpellingViews() {
+  std::lock_guard<std::mutex> lock(spelling_views_mutex_);
+  ++spelling_generation_;
+  spelling_views_.clear();
+}
+
+bool Prism::MatchesSpellingView(const prism::SpellingView* view,
+                                uint32_t enabled_fuzzy) const {
+  return view && view->owner_ == this &&
+         view->generation_ == spelling_generation_ &&
+         view->enabled_fuzzy_ == enabled_fuzzy && IsOpen();
+}
+
+an<const prism::SpellingView> Prism::PrepareSpellingView(
+    uint32_t enabled_fuzzy) {
+  if (!HasConditionalSpellings() || !spelling_map_)
+    return nullptr;
+  std::lock_guard<std::mutex> lock(spelling_views_mutex_);
+  for (auto it = spelling_views_.begin(); it != spelling_views_.end();) {
+    if (auto existing = it->second.lock()) {
+      if (it->first == enabled_fuzzy)
+        return existing;
+      ++it;
+    } else {
+      it = spelling_views_.erase(it);
+    }
+  }
+
+  auto view = New<prism::SpellingView>();
+  view->owner_ = this;
+  view->generation_ = spelling_generation_;
+  view->enabled_fuzzy_ = enabled_fuzzy;
+  view->keys_.resize(spelling_map_->size);
+  for (size_t id = 0; id < view->keys_.size(); ++id) {
+    const auto& descriptors = spelling_map_->at[id];
+    auto& key = view->keys_[id];
+    bool requires_selection = false;
+    const prism::SpellingDescriptor* previous = nullptr;
+    for (const auto& descriptor : descriptors) {
+      key.min_type = (std::min)(key.min_type,
+                                uint8_t(descriptor.flags & kSpellingTypeMask));
+      requires_selection |=
+          !Enabled(descriptor.flags, enabled_fuzzy) ||
+          (previous && previous->syllable_id == descriptor.syllable_id);
+      previous = &descriptor;
+    }
+    if (!requires_selection)
+      continue;
+
+    key.min_type = uint8_t(-1);
+    key.begin = view->descriptors_.size();
+    // Resolve alternatives with the same ranking and tie-breaking as lookup.
+    for (auto accessor = QuerySpelling(id, enabled_fuzzy);
+         !accessor.exhausted(); accessor.Next()) {
+      view->descriptors_.push_back(accessor.iter_ - descriptors.begin());
+      key.min_type = (std::min)(key.min_type, uint8_t(accessor.type()));
+    }
+    key.end = view->descriptors_.size();
+  }
+  spelling_views_[enabled_fuzzy] = view;
+  return view;
 }
 
 size_t Prism::array_size() const {

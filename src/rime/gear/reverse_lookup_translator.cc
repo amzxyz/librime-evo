@@ -207,8 +207,8 @@ an<Translation> ReverseLookupTranslator::Query(const string& input,
       Syllabifier syllabifier(options_->delimiters(), true,
                               options_->strict_spelling());
       syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
-      size_t consumed =
-          syllabifier.BuildSyllableGraph(code, *dict_->prism(), &graph);
+      size_t consumed = syllabifier.BuildSyllableGraph(
+          code, *dict_->prism(), &graph, dict_->spelling_view());
       if (consumed == code.length()) {
         auto collector = dict_->Lookup(graph, 0);
         if (collector && !collector->empty() &&

@@ -345,6 +345,41 @@ TEST_F(RimeAuxiliaryLookupTest,
   EXPECT_FALSE(matcher.Match("你", "rz"));
 }
 
+TEST_F(RimeAuxiliaryLookupTest, DirectAuxiliaryRespectsFuzzySelection) {
+  const path schema("aux_path_test.schema.yaml");
+  Config config;
+  ASSERT_TRUE(config.LoadFromFile(schema));
+  std::istringstream yaml(R"YAML(settings:
+  spellings:
+    mode: multiple
+    values: [{value: initial}]
+algebra: [fuzzy/^ni$/vi/initial]
+)YAML");
+  Config additions;
+  ASSERT_TRUE(additions.LoadFromStream(yaml));
+  ASSERT_TRUE(config.SetItem("runtime_settings", additions.GetMap("settings")));
+  ASSERT_TRUE(config.SetString("build/$aux_path_test/fuzzy", "${spellings}"));
+  ASSERT_TRUE(config.SetItem("build/$aux_path_test/prism/$pinyin",
+                             additions.GetList("algebra")));
+  ASSERT_TRUE(config.SaveToFile(schema));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema));
+  auto dictionary = OpenDictionary("pinyin");
+  AuxiliaryMatcher matcher(dictionary.get(), database_.get());
+  vector<AuxGraphMatch> matches;
+  dictionary->SetFuzzyTypes({});
+  matcher.Lookup("vir", &matches);
+  EXPECT_TRUE(matches.empty());
+  dictionary->SetFuzzyTypes({"initial"});
+  matcher.Lookup("vir", &matches);
+  ASSERT_EQ(1u, matches.size());
+  EXPECT_EQ(3u, matches.front().length);
+  EXPECT_EQ((set<string>{"你"}), *matches.front().allowed_chars);
+  dictionary->SetFuzzyTypes({});
+  matches.clear();
+  matcher.Lookup("vir", &matches);
+  EXPECT_TRUE(matches.empty());
+}
+
 TEST_F(RimeAuxiliaryLookupTest, PinyinUsesMatchedSpellingLength) {
   const auto ordinary = Lookup("nizai", "pinyin");
   EXPECT_LT(Position(ordinary, "你在"), ordinary.size());

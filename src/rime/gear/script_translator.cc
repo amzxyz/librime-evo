@@ -237,7 +237,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   }
 
   virtual Spans Syllabify(const Phrase* phrase);
-  size_t BuildSyllableGraph(Prism& prism);
+  size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
   string GetPreeditString(const Phrase& cand) const;
   string GetOriginalSpelling(const Phrase& cand) const;
   bool IsCorrection(const Code& code, size_t code_length) const;
@@ -423,7 +423,9 @@ void ScriptTranslator::GetCodeChoices(const string& input,
   // Only complete edges on a viable native syllable path are selectable.
   Syllabifier syllabifier(delimiters_, enable_completion_, strict_spelling_);
   SyllableGraph graph;
-  syllabifier.BuildSyllableGraph(input, prism, &graph);
+  const auto* native_view =
+      dict_->fuzzy_mask() == 0 ? dict_->spelling_view() : nullptr;
+  syllabifier.BuildSyllableGraph(input, prism, &graph, native_view);
   const char delimiter =
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
   for (const auto& start : graph.edges) {
@@ -792,12 +794,14 @@ Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
   return result;
 }
 
-size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
+size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism,
+                                             const prism::SpellingView* view) {
   if (!word_auxiliary_length_)
-    return syllabifier_.BuildSyllableGraph(input_, prism, &syllable_graph_);
+    return syllabifier_.BuildSyllableGraph(input_, prism, &syllable_graph_,
+                                           view);
   return syllabifier_.BuildSyllableGraph(
       input_.substr(0, input_.size() - word_auxiliary_length_), prism,
-      &syllable_graph_);
+      &syllable_graph_, view);
 }
 
 bool ScriptSyllabifier::CanHaveCompleteTail() const {
@@ -996,7 +1000,8 @@ static void RankUserPhrases(Dictionary& dictionary,
 // ScriptTranslation implementation
 
 bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
-  size_t consumed = syllabifier_->BuildSyllableGraph(*dict->prism());
+  size_t consumed =
+      syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
   const auto& syllable_graph = syllabifier_->syllable_graph();
   if (word_auxiliary_ &&
       start_ + consumed + word_auxiliary_length() != end_of_input_) {
