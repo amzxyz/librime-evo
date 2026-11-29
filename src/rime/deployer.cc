@@ -84,6 +84,12 @@ std::optional<DeploymentResult> Deployer::LastDeploymentResult() {
   return deployment_result_;
 }
 
+bool Deployer::SchemaDeploymentFailed(const string& schema_id) {
+  std::lock_guard<std::mutex> lock(deployment_result_mutex_);
+  return deployment_result_ &&
+         deployment_result_->failed_schemas.count(schema_id);
+}
+
 void Deployer::ResetDeploymentResult() {
   std::lock_guard<std::mutex> lock(deployment_result_mutex_);
   deployment_result_.reset();

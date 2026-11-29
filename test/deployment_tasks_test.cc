@@ -843,6 +843,37 @@ TEST_F(RimeWorkspacePrismTest, RejectsConflictingAuxiliaryGroups) {
   EXPECT_FALSE(fs::exists(deployer_.staging_dir / "test.aux.bin"));
 }
 
+TEST_F(RimeWorkspacePrismTest, InvalidPrismBindingDoesNotBlockOtherSchemas) {
+  WriteSecondSchema("ab");
+  std::ofstream(root_ / "default.custom.yaml") << R"YAML(patch:
+  schema_list:
+    - schema: workspace_prism_sub
+    - schema: workspace_prism_main
+)YAML";
+  std::ofstream(root_ / "workspace_prism_sub.custom.yaml") << R"YAML(patch:
+  runtime_settings/input_types:
+    type: prism
+    mode: single
+    values: [{value: $missing}]
+  translator:
+    dictionary: $workspace_prism
+    prism: ${input_types}
+)YAML";
+  EXPECT_FALSE(WorkspaceUpdate().Run(&deployer_));
+  auto result = deployer_.LastDeploymentResult();
+  ASSERT_TRUE(result);
+  EXPECT_EQ((set<string>{"workspace_prism_main"}), result->successful_schemas);
+  EXPECT_EQ((set<string>{"workspace_prism_sub"}), result->failed_schemas);
+  EXPECT_TRUE(fs::exists(deployer_.staging_dir /
+                         "workspace_prism.shared.prism.bin"));
+  auto api = rime_get_api();
+  RimeSchemaList list{};
+  ASSERT_TRUE(api->get_schema_list(&list));
+  ASSERT_EQ(1u, list.size);
+  EXPECT_STREQ("workspace_prism_main", list.list[0].schema_id);
+  api->free_schema_list(&list);
+}
+
 TEST_F(RimeWorkspacePrismTest, FailedConfigBuildIsReported) {
   std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
   build/$workspace_prism:

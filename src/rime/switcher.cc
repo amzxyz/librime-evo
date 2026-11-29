@@ -15,6 +15,7 @@
 #include <rime/menu.h>
 #include <rime/processor.h>
 #include <rime/schema.h>
+#include <rime/service.h>
 #include <rime/switcher.h>
 #include <rime/ticket.h>
 #include <rime/translation.h>
@@ -237,6 +238,8 @@ int Switcher::ForEachSchemaListEntry(
     if (!entry)
       continue;
     const string& schema_id = entry->str();
+    if (Service::instance().deployer().SchemaDeploymentFailed(schema_id))
+      continue;
     ++num_processed_entries;
     if (!process_entry(schema_id))
       break;

@@ -502,6 +502,8 @@ RIME_DEPRECATED Bool RimeGetSchemaList(RimeSchemaList* output) {
     if (!schema_property)
       continue;
     const string& schema_id(schema_property->str());
+    if (Service::instance().deployer().SchemaDeploymentFailed(schema_id))
+      continue;
     RimeSchemaListItem& x(output->list[output->size]);
     x.schema_id = new char[schema_id.length() + 1];
     strcpy(x.schema_id, schema_id.c_str());
@@ -548,7 +550,8 @@ RIME_DEPRECATED Bool RimeGetCurrentSchema(RimeSessionId session_id,
 
 RIME_DEPRECATED Bool RimeSelectSchema(RimeSessionId session_id,
                                       const char* schema_id) {
-  if (!schema_id)
+  if (!schema_id ||
+      Service::instance().deployer().SchemaDeploymentFailed(schema_id))
     return False;
   an<Session> session(Service::instance().GetSession(session_id));
   if (!session)
@@ -1104,7 +1107,8 @@ static const SettingGroupConfig* FindRuntimeSetting(
     const char* group,
     SettingGroupConfig* fallback,
     const an<Session>& session = nullptr) {
-  if (!schema_id || !group)
+  if (!schema_id || !group ||
+      Service::instance().deployer().SchemaDeploymentFailed(schema_id))
     return nullptr;
   if (session)
     return SettingGroupConfig::Find(
@@ -1457,7 +1461,8 @@ static Bool RimeGetSettings(const char* schema_id, RimeStringList* groups) {
   if (!groups)
     return False;
   *groups = {};
-  if (!schema_id || !safe_path::ValidRelativeName(schema_id))
+  if (!schema_id || !safe_path::ValidRelativeName(schema_id) ||
+      Service::instance().deployer().SchemaDeploymentFailed(schema_id))
     return False;
   Schema schema(schema_id);
   map<string, SettingGroupConfig> settings;

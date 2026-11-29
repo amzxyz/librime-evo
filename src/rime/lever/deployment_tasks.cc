@@ -20,6 +20,8 @@
 #include <rime/setup.h>
 #include <rime/algo/fs.h>
 #include <rime/algo/utilities.h>
+#include <rime/config/resource_config.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/lever/build_compiler.h>
 #include <rime/lever/deployment_tasks.h>
 #include <rime/lever/user_dict_manager.h>
@@ -207,6 +209,14 @@ static bool DeploySchemas(Deployer* deployer,
         compiled_id != schema_id) {
       LOG(ERROR) << "invalid compiled schema '" << schema_id << "' at "
                  << compiled;
+      continue;
+    }
+    // Reject invalid bindings before they can invalidate the shared plan.
+    vector<BuildResource> resources;
+    if (!ReadBuildResources(&config, &resources) ||
+        !ValidateSchemaResources(&config)) {
+      LOG(ERROR) << "schema '" << schema_id
+                 << "': invalid resource declarations; skipping schema.";
       continue;
     }
     if (!plan.Collect(schema_id, &config, compiled)) {

@@ -85,6 +85,7 @@ class Deployer : public Messenger {
 
   // Snapshot of the latest schema deployment, not a runtime load result.
   RIME_DLL std::optional<DeploymentResult> LastDeploymentResult();
+  bool SchemaDeploymentFailed(const string& schema_id);
   void ResetDeploymentResult();
   bool IsDeployingSchemas() const { return deploying_schemas_.load(); }
 
