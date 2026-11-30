@@ -82,6 +82,7 @@ if(BUILD_SHARED_LIBS)
   if(MSVC)
     install(FILES $<TARGET_PDB_FILE:rime>
       DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      CONFIGURATIONS Debug RelWithDebInfo
       OPTIONAL)
   endif()
 
@@ -127,6 +128,7 @@ if(DEFINED RIME_SETUP_EXTRA_MODULES)
     "RIME_EXTRA_MODULES=${RIME_SETUP_EXTRA_MODULES}")
 endif()
 
+# Tests link private C++ symbols. Distribution builds use BUILD_TEST=OFF.
 if(WIN32 AND BUILD_SHARED_LIBS AND BUILD_TEST)
   set_target_properties(${rime_library}
     PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

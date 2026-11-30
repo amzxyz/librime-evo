@@ -68,12 +68,9 @@ if(MSVC)
   target_compile_options(rime-build-options INTERFACE
     /wd4244
     /wd4996
-    /Zc:__cplusplus
-    $<$<CONFIG:Release>:/Zi>)
-  # https://stackoverflow.com/a/31264946
+    /Zc:__cplusplus)
   target_link_options(rime-build-options INTERFACE
     /LARGEADDRESSAWARE
-    $<$<CONFIG:Release>:/DEBUG>
     $<$<CONFIG:Release>:/OPT:REF>
     $<$<CONFIG:Release>:/OPT:ICF>)
 elseif(NOT WIN32)

@@ -30,7 +30,19 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
-          submodules: recursive
+
+      - name: Checkout dependency submodules
+        run: |
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --depth 1; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Submodule checkout failed on attempt $attempt, retrying"
+              sleep "$((attempt * 10))"
+            fi
+          done
+          exit 1
 
       - name: Configure build environment
         run: |

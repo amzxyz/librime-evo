@@ -95,10 +95,22 @@ jobs:
         run: .\action-install-plugins-windows.bat
 
       - name: Build and test
+        env:
+          rime_install_prefix: ${{ github.workspace }}\test-dist
         run: .\build.bat test
+
+      - name: Build distributable DLL
+        run: .\build.bat release
 
       - name: Create distributable
         run: |
+          Get-ChildItem dist -File -Recurse |
+            Sort-Object Length -Descending |
+            ForEach-Object { '{0,12} bytes {1}' -f $_.Length, $_.FullName }
+          $exports = dumpbin /nologo /exports dist\lib\rime.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $count = ($exports | Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+').Count
+          Write-Host "rime.dll exported symbols = $count"
           7z a rime-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.compiler }}-${{ matrix.arch }}.7z `
           dist version-info.txt
           7z a -x'!*/.placeholder' rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.compiler }}-${{ matrix.arch }}.7z `
@@ -157,19 +169,24 @@ jobs:
       - name: Build with mingw-w64
         run: |
           cmake -B build -G Ninja \
-            -DCMAKE_INSTALL_PREFIX:PATH=`pwd`/dist \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             -DENABLE_LOGGING:BOOL=ON \
             -DBUILD_TEST:BOOL=ON \
             -DBUILD_STATIC:BOOL=ON \
             -DBUILD_SHARED_LIBS:BOOL=ON
           cmake --build build
+          cp build/bin/librime.dll build/test/
+          ctest --test-dir build --output-on-failure
+
+      - name: Build distributable DLL
+        run: |
+          cmake -B build -DBUILD_TEST:BOOL=OFF -DCMAKE_INSTALL_PREFIX:PATH="$(pwd)/dist"
+          cmake --build build
           cmake --install build
-          cd build && cp ./bin/librime.dll ./test
-          ctest --output-on-failure
 
       - name: Create distributable
         run: |
+          find dist -type f -printf '%s %p\n' | sort -nr
           tar -cjvf rime-${{ env.git_ref_name }}-${{ runner.os }}-mingw.tar.bz2 \
           dist version-info.txt
           tar -cjvf rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-mingw.tar.bz2 \
