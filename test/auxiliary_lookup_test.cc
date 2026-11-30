@@ -1100,6 +1100,7 @@ TEST_F(RimeAuxiliaryLookupTest, WordAuxiliaryRespectsCompleteTailSpelling) {
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_file));
 
   for (const string type : {"pinyin", "zrm"}) {
+    vector<string> two_single_letters_off;
     for (const string mode : {"", "off", "word", "invalid"}) {
       SCOPED_TRACE(::testing::Message() << type << " mode=" << mode);
       auto config = std::make_unique<Config>();
@@ -1147,6 +1148,8 @@ translator:
       const auto matched = query(base + "f");
       ASSERT_FALSE(matched.empty());
       EXPECT_EQ(mode == "word" ? "拟在" : "你再烦", matched.front());
+      if (mode == "off")
+        two_single_letters_off = query("nzfa");
       if (mode != "word")
         continue;
       EXPECT_EQ(1, std::count(matched.begin(), matched.end(), "你再烦"));
@@ -1166,16 +1169,22 @@ translator:
       ASSERT_FALSE(unmatched.empty());
       EXPECT_EQ("你在快", unmatched.front());
 
-      // Earlier syllables can be abbreviations. A high-weight weak candidate
-      // must not hide a complete final syllable behind it.
+      // Two single-letter syllables disable word AUX even with a longer tail.
       const auto short_weak = query("nzf");
       ASSERT_FALSE(short_weak.empty());
-      EXPECT_EQ("拟在", short_weak.front());
+      EXPECT_EQ("你再烦", short_weak.front());
+      EXPECT_EQ(0, std::count(short_weak.begin(), short_weak.end(), "拟在"));
       const auto short_complete = query("nzfa");
       ASSERT_FALSE(short_complete.empty());
-      EXPECT_EQ("你再发", short_complete.front());
-      const auto& words = short_complete;
-      EXPECT_EQ(1, std::count(words.begin(), words.end(), "你再烦"));
+      EXPECT_EQ(two_single_letters_off, short_complete);
+
+      const string full_tail = type == "zrm" ? "zl" : "zai";
+      const auto one_single_letter = query("n'" + full_tail + "fx");
+      ASSERT_FALSE(one_single_letter.empty());
+      EXPECT_EQ("拟在", one_single_letter.front());
+      const auto two_single_letters = query("n'z'fx");
+      EXPECT_EQ(0, std::count(two_single_letters.begin(),
+                              two_single_letters.end(), "拟在"));
     }
   }
 }

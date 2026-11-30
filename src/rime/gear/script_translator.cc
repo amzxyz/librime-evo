@@ -245,10 +245,16 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool IsCorrection(const Code& code, size_t code_length) const;
   bool CanHaveCompleteTail() const;
   bool HasCompleteTail(const Phrase& phrase) const;
+  bool HasTwoSingleLetterSyllables(const DictEntry& entry,
+                                   size_t spelling_end) const;
 
   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
 
  protected:
+  vector<size_t> SyllableVertices(const Code& code,
+                                  size_t begin,
+                                  size_t end,
+                                  const string& text) const;
   ScriptTranslator* translator_;
   string input_;
   size_t start_;
@@ -296,6 +302,10 @@ class ScriptTranslation : public Translation {
   }
   bool HasCompleteTail(const Phrase& phrase) const {
     return syllabifier_->HasCompleteTail(phrase);
+  }
+  bool HasTwoSingleLetterSyllables(const Phrase& phrase) const {
+    return syllabifier_->HasTwoSingleLetterSyllables(phrase.entry(),
+                                                     phrase.end() - start_);
   }
   virtual bool Next();
   virtual an<Candidate> Peek();
@@ -513,16 +523,29 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary =
           poet_->ContextualWeighted(ordinary, input, segment.start, this);
   }
-  if (suffix || direct_aux_mode != DirectAuxMode::kWord ||
-      !LoadAuxiliaryMatcher()) {
+  if (suffix || direct_aux_mode != DirectAuxMode::kWord)
     return ordinary;
+
+  const size_t end = segment.start + input.size();
+  // An exact abbreviation should not lose to a shorter spelling plus AUX.
+  if (ordinary) {
+    const auto phrase =
+        As<Phrase>(Candidate::GetGenuineCandidate(ordinary->Peek()));
+    if (phrase && phrase->start() == segment.start && phrase->end() == end &&
+        phrase->is_exact_match() &&
+        phrase->entry().remaining_code_length == 0 &&
+        (phrase->type() == "phrase" || phrase->type() == "user_phrase") &&
+        result->HasTwoSingleLetterSyllables(*phrase)) {
+      return ordinary;
+    }
   }
+  if (!LoadAuxiliaryMatcher())
+    return ordinary;
 
   auto words = QueryDirectWordAuxiliary(input, segment.start, charset);
   if (!words)
     return ordinary;
   if (ordinary) {
-    const size_t end = segment.start + input.size();
     const bool complete = result->CanHaveCompleteTail();
     auto has_complete_tail = [result](const Phrase& phrase) {
       return result->HasCompleteTail(phrase);
@@ -776,17 +799,10 @@ bool ScriptTranslator::Memorize(const CommitEntry& commit_entry) {
 
 Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
   Spans result;
-  vector<size_t> vertices;
-  vertices.push_back(start_);
-  SyllabifyTask task{phrase->code(), syllable_graph_,
-                     phrase->end() - start_ - word_auxiliary_length_,
-                     [&](SyllabifyTask*, size_t, size_t, size_t next_pos) {
-                       vertices.push_back(start_ + next_pos);
-                     },
-                     [&](SyllabifyTask*, size_t) { vertices.pop_back(); }};
-  if (syllable_graph_.has_auxiliary)
-    task.characters = SplitCharacters(phrase->text());
-  if (syllabify_dfs(&task, 0, phrase->start() - start_)) {
+  auto vertices = SyllableVertices(
+      phrase->code(), phrase->start() - start_,
+      phrase->end() - start_ - word_auxiliary_length_, phrase->text());
+  if (!vertices.empty()) {
     if (word_auxiliary_length_) {
       // The suffix advances the phrase's end without adding a syllable.
       vertices.back() = phrase->end();
@@ -794,6 +810,52 @@ Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
     result.set_vertices(std::move(vertices));
   }
   return result;
+}
+
+vector<size_t> ScriptSyllabifier::SyllableVertices(const Code& code,
+                                                   size_t begin,
+                                                   size_t end,
+                                                   const string& text) const {
+  vector<size_t> vertices;
+  vertices.reserve(code.size() + 1);
+  vertices.push_back(start_);
+  SyllabifyTask task{code, syllable_graph_, end,
+                     [&](SyllabifyTask*, size_t, size_t, size_t next_pos) {
+                       vertices.push_back(start_ + next_pos);
+                     },
+                     [&](SyllabifyTask*, size_t) { vertices.pop_back(); }};
+  if (syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(text);
+  if (!syllabify_dfs(&task, 0, begin))
+    vertices.clear();
+  return vertices;
+}
+
+bool ScriptSyllabifier::HasTwoSingleLetterSyllables(const DictEntry& entry,
+                                                    size_t spelling_end) const {
+  if (entry.code.size() < 2)
+    return false;
+  const auto vertices =
+      SyllableVertices(entry.code, 0, spelling_end, entry.text);
+  const auto& delimiters = translator_->delimiters();
+  size_t count = 0;
+  for (size_t i = 1; i < vertices.size(); ++i) {
+    const auto spelling = std::string_view(input_).substr(
+        vertices[i - 1] - start_, vertices[i] - vertices[i - 1]);
+    const auto first = spelling.find_first_not_of(delimiters);
+    if (first == std::string_view::npos ||
+        spelling.find_first_not_of(delimiters, first + 1) !=
+            std::string_view::npos) {
+      continue;
+    }
+    const auto letter = spelling[first];
+    if ((('a' <= letter && letter <= 'z') ||
+         ('A' <= letter && letter <= 'Z')) &&
+        ++count == 2) {
+      return true;
+    }
+  }
+  return false;
 }
 
 size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism,
@@ -946,15 +1008,18 @@ template <class Collector>
 static void FilterDirectWordAuxiliaryEntries(
     const an<Collector>& collector,
     size_t spelling_end,
-    const an<const DirectWordAuxiliary>& auxiliary) {
+    const an<const DirectWordAuxiliary>& auxiliary,
+    const an<ScriptSyllabifier>& syllabifier) {
   if (!collector)
     return;
   auto exact = collector->find(spelling_end);
   collector->erase(collector->begin(), exact);
   if (exact != collector->end()) {
     collector->erase(std::next(exact), collector->end());
-    exact->second.AddFilter([auxiliary](an<DictEntry> entry) {
-      return entry && auxiliary->Matches(*entry);
+    exact->second.AddFilter([auxiliary, syllabifier,
+                             spelling_end](an<DictEntry> entry) {
+      return entry && auxiliary->Matches(*entry) &&
+             !syllabifier->HasTwoSingleLetterSyllables(*entry, spelling_end);
     });
   }
 }
@@ -1027,8 +1092,10 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
       entries.AddTextFilter(charset_);
   }
   if (word_auxiliary_) {
-    FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_);
-    FilterDirectWordAuxiliaryEntries(user_phrase_, consumed, word_auxiliary_);
+    FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_,
+                                     syllabifier_);
+    FilterDirectWordAuxiliaryEntries(user_phrase_, consumed, word_auxiliary_,
+                                     syllabifier_);
   } else if (!auxiliary_suffix_.empty()) {
     FilterAuxiliarySuffixEntries(phrase_, translator_->auxiliary_matcher(),
                                  auxiliary_suffix_);
