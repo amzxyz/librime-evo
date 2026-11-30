@@ -59,6 +59,9 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   bool FindNextEntry();
 
  private:
+  an<DictEntry> ReadEntry(const DictTextFilter* text_filter);
+  bool SkipRejectedEntries();
+
   an<dictionary::QueryResult> query_result_;
   size_t chunk_index_ = 0;
   an<DictEntry> entry_ = nullptr;

@@ -5,6 +5,7 @@
 // 2011-07-05 GONG Chen <chen.sst@gmail.com>
 //
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <rime/dict/dict_settings.h>
@@ -258,6 +259,38 @@ TEST_F(RimeDictionaryTest, SkipDropsCachedEntryAndRebuildsHeap) {
   ASSERT_TRUE(oversized.Skip(1));
   EXPECT_FALSE(oversized.Skip(std::numeric_limits<size_t>::max()));
   EXPECT_TRUE(oversized.exhausted());
+}
+
+TEST_F(RimeDictionaryTest, TextAdmissionPreservesPredictiveOrder) {
+  rime::DictEntryIterator entries;
+  dict_->LookupWords(&entries, "z", true);
+  const auto raw_count = entries.entry_count();
+  auto raw = entries.Fork();
+  ASSERT_TRUE(raw.Peek());
+  const auto first = raw.Peek()->text;
+  ASSERT_TRUE(raw.Next());
+  const auto second = raw.Peek()->text;
+  ASSERT_TRUE(raw.Next());
+  const auto third = raw.Peek()->text;
+
+  auto unfiltered = entries.Fork();
+  auto expected = DrainEntries(dict_.get(), unfiltered);
+  expected.erase(
+      std::remove_if(expected.begin(), expected.end(),
+                     [&](const auto& value) {
+                       const auto text = value.substr(0, value.find('\t'));
+                       return text == first || text == second || text == third;
+                     }),
+      expected.end());
+  ASSERT_FALSE(expected.empty());
+
+  entries.AddTextFilter([&](const auto& text) { return text != first; });
+  entries.AddTextFilter([&](const auto& text) { return text != second; });
+  entries.AddFilter([&](const auto& entry) { return entry->text != third; });
+  EXPECT_EQ(raw_count, entries.entry_count());
+  auto filtered_copy = entries.Fork();
+  EXPECT_EQ(expected, DrainEntries(dict_.get(), filtered_copy));
+  EXPECT_EQ(expected, DrainEntries(dict_.get(), entries));
 }
 
 TEST(CompactDictionaryTest, CompilesAndQueriesAllSingleSyllables) {

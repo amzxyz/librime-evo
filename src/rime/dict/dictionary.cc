@@ -407,60 +407,76 @@ void DictEntryIterator::ApplyAuxiliaryOrdering() {
 
 void DictEntryIterator::AddFilter(DictEntryFilter filter) {
   DictEntryFilterBinder::AddFilter(filter);
-  // the introduced filter could invalidate the current or even all the
-  // remaining entries
-  while (!exhausted() && !filter_(Peek())) {
-    entry_.reset();
-    FindNextEntry();
-  }
+  SkipRejectedEntries();
 }
 
 void DictEntryIterator::AddTextFilter(DictTextFilter filter) {
   if (!filter)
     return;
   if (text_filter_) {
-    auto previous = std::move(text_filter_);
-    text_filter_ = [previous, filter](const string& text) {
+    text_filter_ = [previous = std::move(text_filter_),
+                    filter = std::move(filter)](const string& text) {
       return previous(text) && filter(text);
     };
   } else {
-    text_filter_ = filter;
+    text_filter_ = std::move(filter);
   }
-  AddFilter(
-      [filter](an<DictEntry> entry) { return entry && filter(entry->text); });
+  SkipRejectedEntries();
 }
 
 an<DictEntry> DictEntryIterator::Peek() {
-  if (ordered_mode_)
-    return ordered_index_ < ordered_entries_.size()
-               ? ordered_entries_[ordered_index_]
-               : nullptr;
-  if (!entry_ && !exhausted()) {
-    // Predictive lookups rank the first candidate as well; exact lookups
-    // and script lookups retain their existing lazy heap behavior.
-    if (query_result_->sort_on_peek && !query_result_->is_heap)
-      Sort();
-    // get next entry from current chunk
-    const auto& chunk = query_result_->chunks[chunk_index_];
-    const auto& e = chunk.entries[chunk.cursor];
-    DLOG(INFO) << "creating temporary dict entry '"
-               << chunk.table->GetEntryText(e) << "'.";
-    entry_ = New<DictEntry>();
-    entry_->code = chunk.code;
-    entry_->text = chunk.table->GetEntryText(e);
-    const double kS = 18.420680743952367;  // log(1e8)
-    entry_->weight = e.weight - kS + chunk.credibility;
-    entry_->quality_len = chunk.quality_len;
-    entry_->abbreviated_auxiliary = chunk.abbreviated_auxiliary;
-    if (!chunk.remaining_code.empty()) {
-      entry_->comment = "~" + chunk.remaining_code;
-      entry_->remaining_code_length = chunk.remaining_code.length();
-    }
-    if (chunk.is_predictive_match()) {
-      entry_->matching_code_size = chunk.matching_code_size;
-    }
+  return ReadEntry(nullptr);
+}
+
+an<DictEntry> DictEntryIterator::ReadEntry(const DictTextFilter* text_filter) {
+  if (exhausted())
+    return nullptr;
+  if (ordered_mode_ || entry_) {
+    const auto& entry =
+        ordered_mode_ ? ordered_entries_[ordered_index_] : entry_;
+    return text_filter && entry && !(*text_filter)(entry->text) ? nullptr
+                                                                : entry;
+  }
+  // Predictive lookups rank the first candidate as well.
+  if (query_result_->sort_on_peek && !query_result_->is_heap)
+    Sort();
+  const auto& chunk = query_result_->chunks[chunk_index_];
+  const auto& e = chunk.entries[chunk.cursor];
+  auto text = chunk.table->GetEntryText(e);
+  // Reject text before allocating an entry and copying its code.
+  if (text_filter && !(*text_filter)(text))
+    return nullptr;
+
+  DLOG(INFO) << "creating temporary dict entry '" << text << "'.";
+  entry_ = New<DictEntry>();
+  entry_->code = chunk.code;
+  entry_->text = std::move(text);
+  const double kS = 18.420680743952367;  // log(1e8)
+  entry_->weight = e.weight - kS + chunk.credibility;
+  entry_->quality_len = chunk.quality_len;
+  entry_->abbreviated_auxiliary = chunk.abbreviated_auxiliary;
+  if (!chunk.remaining_code.empty()) {
+    entry_->comment = "~" + chunk.remaining_code;
+    entry_->remaining_code_length = chunk.remaining_code.length();
+  }
+  if (chunk.is_predictive_match()) {
+    entry_->matching_code_size = chunk.matching_code_size;
   }
   return entry_;
+}
+
+bool DictEntryIterator::SkipRejectedEntries() {
+  if (!filter_ && !text_filter_)
+    return !exhausted();
+  const auto* text_filter = text_filter_ ? &text_filter_ : nullptr;
+  while (!exhausted()) {
+    auto entry = ReadEntry(text_filter);
+    if (entry && (!filter_ || filter_(entry)))
+      return true;
+    entry_.reset();
+    FindNextEntry();
+  }
+  return false;
 }
 
 bool DictEntryIterator::FindNextEntry() {
@@ -498,13 +514,8 @@ bool DictEntryIterator::FindNextEntry() {
 }
 
 bool DictEntryIterator::Next() {
-  do {
-    entry_.reset();
-    if (!FindNextEntry()) {
-      return false;
-    }
-  } while (filter_ && !filter_(Peek()));
-  return true;
+  entry_.reset();
+  return FindNextEntry() && SkipRejectedEntries();
 }
 
 // Note: does not apply filters
