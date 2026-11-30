@@ -13,6 +13,7 @@
 #include <limits>
 #include <tuple>
 
+#include <rime/algo/atomic_file.h>
 #include <rime/deployer.h>
 #include <rime/path_resolver.h>
 #include <rime/service.h>
@@ -20,6 +21,10 @@
 namespace rime {
 namespace {
 
+using atomic_file::FlushFileDurably;
+using atomic_file::InstallAtomically;
+using atomic_file::MakeTemporaryPath;
+using atomic_file::TemporaryFileGuard;
 using namespace rewrite_internal;
 constexpr char kMagic[] = {'R', 'I', 'M', 'E', 'R', 'W', 'D', '1'};
 constexpr uint32_t kVersion = 2;

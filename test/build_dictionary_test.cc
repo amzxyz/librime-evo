@@ -4,10 +4,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
+#include <boost/scope_exit.hpp>
 #include <gtest/gtest.h>
 #include <rime_api.h>
 #include <rime/config.h>
 #include <rime/context.h>
+#include <rime/dict/db.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dict_settings.h>
 #include <rime/dict/dictionary.h>
@@ -1648,4 +1651,66 @@ translator:
     ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
     EXPECT_EQ("build_dict_test", language());
   }
+}
+
+TEST_F(RimeBuildDictionaryTest, FailedUserDictionaryReloadPreservesSetting) {
+  class FaultDb : public Db::Component {
+   public:
+    Db* Create(const string& name) override {
+      if (fail)
+        throw std::runtime_error("injected user dictionary failure");
+      return Db::Require("plain_userdb")->Create(name);
+    }
+    bool fail = true;
+  };
+  auto* fault = new FaultDb;
+  auto& registry = Registry::instance();
+  registry.Register("setting_fault_userdb", fault);
+  BOOST_SCOPE_EXIT_ALL(&) {
+    registry.Unregister("setting_fault_userdb");
+  };
+
+  WriteSchema(string(kDefinitions) + R"YAML(
+runtime_settings:
+  learning:
+    mode: single
+    default: off
+    values: [{value: off}, {value: auto}]
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+translator:
+  dictionary: $build_dict_test
+  prism: $pinyin
+  user_dict: setting_reload_fault
+  db_class: setting_fault_userdb
+  user_dict_mode: ${learning}
+  enable_completion: false
+)YAML");
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
+  auto engine = OpenEngine();
+  ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
+  auto* context = engine->context();
+  context->set_input("hao");
+  ASSERT_TRUE(context->HasMenu());
+
+  EXPECT_FALSE(engine->SelectSetting("learning", {"auto"}));
+  EXPECT_TRUE(context->setting_selected("learning", "off"));
+  EXPECT_EQ("hao", context->input());
+  EXPECT_TRUE(context->HasMenu());
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  const string path = "var/type_groups/" + schema_id_ + "/learning";
+  string persisted;
+  ASSERT_TRUE(user->GetString(path, &persisted));
+  EXPECT_EQ("off", persisted);
+
+  fault->fail = false;
+  ASSERT_TRUE(engine->SelectSetting("learning", {"auto"}));
+  EXPECT_TRUE(context->setting_selected("learning", "auto"));
+  EXPECT_EQ("hao", context->input());
+  EXPECT_TRUE(context->HasMenu());
+  ASSERT_TRUE(user->GetString(path, &persisted));
+  EXPECT_EQ("auto", persisted);
+  ASSERT_TRUE(user->SetItem(path, nullptr));
+  EXPECT_TRUE(user->Save());
 }

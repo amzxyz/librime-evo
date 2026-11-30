@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <boost/scope_exit.hpp>
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/context.h>
@@ -267,68 +268,75 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   if (found->second.fixed)
     return false;
   const bool changed = context_->setting_values(group) != values;
-  vector<size_t> reload;
-  if (changed) {
-    try {
+  vector<pair<size_t, an<Translator>>> replacements;
+  try {
+    if (changed) {
+      vector<size_t> reload;
       for (const auto& entry : translators_) {
         if (!entry.component->PrepareSetting(group, values))
           return false;
       }
-    } catch (const std::exception& ex) {
-      LOG(ERROR) << "cannot prepare setting '" << group << "': " << ex.what();
-      return false;
-    }
-    for (size_t i = 0; i < translators_.size(); ++i) {
-      const auto& entry = translators_[i];
-      Ticket ticket(this, "translator", entry.prescription);
-      if (ticket.klass != "script_translator" &&
-          ticket.klass != "r10n_translator" &&
-          ticket.klass != "table_translator")
-        continue;
-      string value, dependency;
-      if (schema_->config()->GetString(ticket.name_space + "/user_dict_mode",
-                                       &value) &&
-          ParseSettingReference(value, &dependency) && dependency == group)
-        reload.push_back(i);
-    }
-    for (size_t index : reload)
-      if (!translators_[index].component->PrepareForReload())
-        return false;
-  }
-  const auto previous = context_->setting_values(group);
-  vector<pair<size_t, an<Translator>>> replacements;
-  if (!reload.empty()) {
-    context_->SetSettingValues(group, values);
-    for (size_t index : reload) {
-      const auto& entry = translators_[index];
-      Ticket ticket(this, "translator", entry.prescription);
-      auto* factory = Translator::Require(ticket.klass);
-      an<Translator> next(factory ? factory->Create(ticket) : nullptr);
-      if (!next) {
-        context_->SetSettingValues(group, previous);
-        return false;
+      for (size_t i = 0; i < translators_.size(); ++i) {
+        const auto& entry = translators_[i];
+        Ticket ticket(this, "translator", entry.prescription);
+        if (ticket.klass != "script_translator" &&
+            ticket.klass != "r10n_translator" &&
+            ticket.klass != "table_translator")
+          continue;
+        string value, dependency;
+        if (schema_->config()->GetString(ticket.name_space + "/user_dict_mode",
+                                         &value) &&
+            ParseSettingReference(value, &dependency) && dependency == group)
+          reload.push_back(i);
       }
-      replacements.emplace_back(index, std::move(next));
+      for (size_t index : reload)
+        if (!translators_[index].component->PrepareForReload())
+          return false;
+
+      if (!reload.empty()) {
+        auto previous = context_->setting_values(group);
+        context_->SetSettingValues(group, values);
+        // Constructors need the proposed value. Restore it on every exit
+        // before attempting to write the setting or publishing a change.
+        BOOST_SCOPE_EXIT_ALL(&) {
+          context_->SetSettingValues(group, std::move(previous));
+        };
+        for (size_t index : reload) {
+          const auto& entry = translators_[index];
+          Ticket ticket(this, "translator", entry.prescription);
+          auto* factory = Translator::Require(ticket.klass);
+          an<Translator> next(factory ? factory->Create(ticket) : nullptr);
+          if (!next)
+            return false;
+          replacements.emplace_back(index, std::move(next));
+        }
+      }
     }
-  }
-  auto* user = switcher_ ? switcher_->user_config() : nullptr;
-  if (!found->second.SaveValues(user, schema_->schema_id(), group, values)) {
-    if (!reload.empty())
-      context_->SetSettingValues(group, previous);
+    auto* user = switcher_ ? switcher_->user_config() : nullptr;
+    if (!found->second.SaveValues(user, schema_->schema_id(), group, values))
+      return false;
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "cannot apply setting '" << group << "': " << e.what();
     return false;
   }
   if (changed) {
     // Release all old candidate menus before replacing translators. Keep the
     // raw input and caret so the new translators can compose it again.
-    const bool recompose = !reload.empty() && context_->IsComposing();
+    const bool recompose = !replacements.empty() && context_->IsComposing();
     if (recompose)
       context_->composition().clear();
     context_->SetSettingValues(group, std::move(values));
     for (auto& replacement : replacements)
       translators_[replacement.first].component = std::move(replacement.second);
-    RefreshOptionComponents(context_.get());
-    if (recompose)
-      context_->update_notifier()(context_.get());
+    try {
+      RefreshOptionComponents(context_.get());
+      if (recompose)
+        context_->update_notifier()(context_.get());
+    } catch (const std::exception& e) {
+      context_->composition().clear();
+      LOG(ERROR) << "setting '" << group
+                 << "' saved, but refreshing composition failed: " << e.what();
+    }
     message_sink_("setting", group);
   }
   return true;

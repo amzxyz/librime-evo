@@ -9,6 +9,7 @@
 #include <boost/algorithm/string.hpp>
 #include <filesystem>
 #include <yaml-cpp/yaml.h>
+#include <rime/algo/atomic_file.h>
 #include <rime/config/config_compiler.h>
 #include <rime/config/config_cow_ref.h>
 #include <rime/config/config_data.h>
@@ -82,19 +83,69 @@ bool ConfigData::LoadFromFile(const path& file_path, ConfigCompiler* compiler) {
 }
 
 bool ConfigData::SaveToFile(const path& file_path) {
-  // update status
   file_path_ = file_path;
-  modified_ = false;
-  if (file_path.empty()) {
-    // not really saving
+  if (file_path_.empty())
+    return false;
+
+  try {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    path destination = file_path_;
+    auto status = fs::symlink_status(destination, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+      LOG(ERROR) << "cannot inspect config file '" << file_path_
+                 << "': " << ec.message();
+      return false;
+    }
+    if (fs::is_symlink(status)) {
+      destination = fs::canonical(destination, ec);
+      if (ec) {
+        LOG(ERROR) << "cannot resolve config file '" << file_path_
+                   << "': " << ec.message();
+        return false;
+      }
+      status = fs::status(destination, ec);
+      if (ec)
+        return false;
+    }
+    if (fs::exists(status)) {
+      // Preserve the write-access check of opening the original file.
+      if (!fs::is_regular_file(status) ||
+          !std::fstream(static_cast<const fs::path&>(destination),
+                        std::ios::in | std::ios::out | std::ios::binary)) {
+        LOG(ERROR) << "config file is not writable: " << file_path_;
+        return false;
+      }
+    }
+
+    LOG(INFO) << "saving config file '" << file_path_ << "'.";
+    const path temporary = atomic_file::MakeTemporaryPath(destination);
+    atomic_file::TemporaryFileGuard guard(temporary);
+    std::ofstream out(static_cast<const fs::path&>(temporary));
+    if (!out)
+      return false;
+#ifndef _WIN32
+    if (fs::exists(status)) {
+      fs::permissions(temporary, status.permissions(), ec);
+      if (ec)
+        return false;
+    }
+#endif
+    const bool serialized = SaveToStream(out);
+    out.close();
+    if (!serialized || !out || !atomic_file::FlushFileDurably(temporary) ||
+        !atomic_file::InstallAtomically(temporary, destination, &ec)) {
+      LOG(ERROR) << "failed to save config file '" << file_path_ << "'.";
+      return false;
+    }
+    guard.Commit();
+    modified_ = false;
+    return true;
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "failed to save config file '" << file_path_
+               << "': " << e.what();
     return false;
   }
-  LOG(INFO) << "saving config file '" << file_path << "'.";
-  // dump tree
-  std::ofstream out(file_path.c_str());
-  const bool success = SaveToStream(out);
-  out.close();
-  return success && bool(out);
 }
 
 bool ConfigData::IsListItemReference(const string& key) {

@@ -5,7 +5,14 @@
 // 2011-04-06 Zou xu <zouivex@gmail.com>
 //
 
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#include <boost/scope_exit.hpp>
+#endif
 #include <rime/component.h>
 #include <rime/config.h>
 
@@ -51,6 +58,51 @@ TEST(RimeConfigComponentTest, RoundTrip) {
   }
   r.Unregister("test_config");
 }
+
+#ifndef _WIN32
+TEST(RimeConfigComponentTest, FailedAtomicSaveKeepsThePreviousFile) {
+  namespace fs = std::filesystem;
+  const path directory("config_atomic_save_test");
+  fs::create_directory(directory);
+  BOOST_SCOPE_EXIT_ALL(&) {
+    std::error_code ignored;
+    fs::remove_all(directory, ignored);
+  };
+  const path user_file(directory / path("user.yaml"));
+  const string original = "preferences: " + string(512, 'x') + "\n";
+  std::ofstream(user_file.c_str()) << original;
+
+  Config config;
+  ASSERT_TRUE(config.LoadFromFile(user_file));
+  ASSERT_TRUE(config.SetString("setting", "new"));
+  {
+    struct rlimit old_limit;
+    ASSERT_EQ(0, getrlimit(RLIMIT_FSIZE, &old_limit));
+    const auto old_handler = std::signal(SIGXFSZ, SIG_IGN);
+    ASSERT_NE(SIG_ERR, old_handler);
+    BOOST_SCOPE_EXIT_ALL(&) {
+      EXPECT_EQ(0, setrlimit(RLIMIT_FSIZE, &old_limit));
+      std::signal(SIGXFSZ, old_handler);
+    };
+    const struct rlimit short_limit{32, old_limit.rlim_max};
+    ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &short_limit));
+    EXPECT_FALSE(config.Save());
+  }
+  {
+    std::ifstream input(user_file.c_str());
+    const string saved(std::istreambuf_iterator<char>(input), {});
+    EXPECT_EQ(original, saved);
+    EXPECT_EQ(1, std::distance(fs::directory_iterator(directory),
+                               fs::directory_iterator()));
+  }
+  ASSERT_TRUE(config.Save());
+  Config reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(user_file));
+  string value;
+  ASSERT_TRUE(reopened.GetString("setting", &value));
+  EXPECT_EQ("new", value);
+}
+#endif
 
 TEST(RimeConfigItemTest, NullItem) {
   ConfigItem item;

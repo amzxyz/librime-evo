@@ -1205,7 +1205,7 @@ static Bool SelectRuntimeSetting(RimeSessionId session_id,
                                  const char* group,
                                  const char* const* values,
                                  size_t count,
-                                 bool single_only) {
+                                 bool single_only) try {
   if (count && !values)
     return False;
   const auto session = FindSettingsSession(session_id, schema_id);
@@ -1228,6 +1228,9 @@ static Bool SelectRuntimeSetting(RimeSessionId session_id,
   the<Config> user(component ? component->Create("user") : nullptr);
   return Bool(
       setting->SaveValues(user.get(), schema_id, group, std::move(selected)));
+} catch (const std::exception& e) {
+  LOG(ERROR) << "cannot select runtime setting: " << e.what();
+  return False;
 }
 
 static Bool RimeSelectSetting(RimeSessionId session_id,
