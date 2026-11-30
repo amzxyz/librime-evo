@@ -1110,6 +1110,7 @@ TEST_F(RimeAuxiliaryLookupTest, WordAuxiliaryRespectsCompleteTailSpelling) {
   translators: [script_translator]
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyz/
+  delimiter: " '"
 translator:
   dictionary: aux_path_test
   user_dict_mode: off
