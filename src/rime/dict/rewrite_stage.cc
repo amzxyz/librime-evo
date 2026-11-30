@@ -2,6 +2,12 @@
 // Copyright RIME Developers
 // Distributed under the BSD License
 //
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include <rime/dict/rewrite_stage.h>
 #include "rewrite_internal.h"
 
@@ -19,6 +25,10 @@
 #include <boost/interprocess/file_mapping.hpp>
 #include <boost/interprocess/mapped_region.hpp>
 #include <darts.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace rime {
 namespace {
