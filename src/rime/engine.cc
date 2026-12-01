@@ -513,6 +513,7 @@ void ReconcileCodeChoices(const string& input,
     choice.nested =
         std::any_of(choices->begin(), choices->end(), [&](const auto& parent) {
           return choice.start == parent.start && choice.end == parent.end &&
+                 (choice.additional_prefix || !parent.additional_prefix) &&
                  IsStrictRefinement(
                      lookup(parent.start, parent.end, parent.label), target);
         });
@@ -581,6 +582,7 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
         if (previous.display_code != it->display_code)
           previous.display_code.clear();
         previous.nested &= it->nested;
+        previous.additional_prefix &= it->additional_prefix;
       } else {
         if (unique_end != it)
           *unique_end = std::move(*it);
@@ -588,6 +590,9 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
       }
     }
     code_choices_.erase(unique_end, code_choices_.end());
+    std::stable_partition(
+        code_choices_.begin(), code_choices_.end(),
+        [](const auto& choice) { return !choice.additional_prefix; });
   }
   if (code_choice_format_) {
     for (auto& choice : code_choices_) {

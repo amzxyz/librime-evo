@@ -175,3 +175,82 @@ use_preset_vocabulary: false
                              ".table.bin", ".reverse.bin"})
     std::filesystem::remove(string(kSchema) + suffix);
 }
+
+TEST(CodeChoiceTest, PrefixChoicesFollowExistingChoicesAndPreserveTheSuffix) {
+  constexpr auto kSchema = "choice_prefix_test";
+  const path schema_path("choice_prefix_test.schema.yaml");
+  std::ofstream(schema_path.c_str()) << R"YAML(schema:
+  schema_id: choice_prefix_test
+  name: Code choice prefixes
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator, script_translator@shortcuts]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  delimiter: "'"
+translator:
+  dictionary: $choice_prefix_test
+  prism: $full
+  user_dict_mode: off
+shortcuts:
+  dictionary: $choice_prefix_test
+  prism: $short
+  user_dict_mode: off
+build:
+  $choice_prefix_test:
+    type: dictionary
+    prism:
+      $full:
+        - erase/^na$/
+        - derive/^ma$/64/shared_key/
+        - derive/^[op]$/6/shared_key/
+        - derive/^h$/4/shared_key/
+      $short:
+        - derive/^[mn]a$/64/shared_key/
+        - derive/^([mn]).$/$1/
+        - derive/^[mnop]$/6/shared_key/
+        - derive/^h$/4/shared_key/
+)YAML";
+  std::ofstream("choice_prefix_test.dict.yaml") << R"DICT(---
+name: choice_prefix_test
+version: "1.0"
+use_preset_vocabulary: false
+...
+甲	ma	100
+乙	me	100
+丙	na	100
+丁	ne	100
+戊	o	100
+己	p	100
+庚	h	100
+)DICT";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+  auto* api = rime_get_api();
+  const auto session_id = api->create_session();
+  ASSERT_NE(0u, session_id);
+  ASSERT_TRUE(api->select_schema(session_id, kSchema));
+  api->set_option(session_id, "ascii_mode", False);
+  ASSERT_TRUE(api->prepare_code_choice_layers(session_id));
+  ASSERT_TRUE(api->set_input(session_id, "64"));
+
+  RimeCodeChoiceDetail* choices = nullptr;
+  size_t count = 0;
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &choices, &count));
+  vector<std::pair<string, size_t>> labels;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& choice = choices[i].choice;
+    EXPECT_EQ(0u, choice.start);
+    labels.emplace_back(choice.label, choice.end);
+  }
+  api->free_code_choice_details(choices, count);
+  const vector<std::pair<string, size_t>> expected = {
+      {"ma", 2}, {"na", 2}, {"o", 1}, {"p", 1}, {"m", 1}, {"n", 1}};
+  EXPECT_EQ(expected, labels);
+  EXPECT_FALSE(api->select_code_choice(session_id, 0, 2, "m'"));
+  EXPECT_TRUE(api->select_code_choice(session_id, 0, 1, "m'"));
+  EXPECT_STREQ("m'4", api->get_input(session_id));
+  api->destroy_session(session_id);
+  for (const char* suffix : {".schema.yaml", ".dict.yaml", ".full.prism.bin",
+                             ".short.prism.bin", ".table.bin", ".reverse.bin"})
+    std::filesystem::remove(string(kSchema) + suffix);
+}

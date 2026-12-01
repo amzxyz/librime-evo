@@ -481,6 +481,7 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
   const char delimiter =
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
   for (const auto& start : graph.edges) {
+    const size_t initial_count = result->size();
     size_t begin = start.first;
     while (begin < input.size() &&
            delimiters_.find(input[begin]) != string::npos)
@@ -513,11 +514,13 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
       const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared);
       if (!layer || layer->empty())
         continue;
+      const bool additional_prefix = result->size() != initial_count;
       for (const auto& item : *layer)
-        result->push_back(
-            {make_choice(item.code), item.display_code, item.nested});
-      return;
+        result->push_back({make_choice(item.code), item.display_code,
+                           item.nested, additional_prefix});
     }
+    if (result->size() != initial_count)
+      return;
   }
 }
 

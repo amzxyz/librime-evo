@@ -17,6 +17,7 @@ struct CodeChoice {
 struct CodeChoiceDetail : CodeChoice {
   string display_code;
   bool nested = false;
+  bool additional_prefix = false;
 };
 
 // Translators can opt into details while retaining the original choice API.
