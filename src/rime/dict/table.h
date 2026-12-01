@@ -8,6 +8,7 @@
 #ifndef RIME_TABLE_H_
 #define RIME_TABLE_H_
 
+#include <array>
 #include <cstring>
 #include <functional>
 #include <rime/common.h>
@@ -200,26 +201,33 @@ class TableQuery {
   size_t level() const { return level_; }
 
   double credibility_sum() const {
-    return credibility_.empty() ? 0 : credibility_.back();
+    return level_ ? credibility_[level_ - 1] : 0;
   }
   double quality_len_sum() const {
-    return quality_len_.empty() ? 0 : quality_len_.back();
+    return level_ ? quality_len_[level_ - 1] : 0;
   }
   bool abbreviated_auxiliary() const {
-    return !abbreviated_auxiliary_.empty() && abbreviated_auxiliary_.back();
+    return level_ && abbreviated_auxiliary_[level_ - 1];
   }
-  size_t last_pos() const { return last_pos_.empty() ? 0 : last_pos_.back(); }
-
- protected:
-  size_t level_ = 0;
-  Code index_code_;
-  vector<double> credibility_;
-  vector<double> quality_len_;
-  vector<size_t> last_pos_;
-  vector<bool> abbreviated_auxiliary_;
+  size_t last_pos() const { return level_ ? last_pos_[level_ - 1] : 0; }
 
  private:
+  friend class Table;
+
   bool Walk(SyllableId syllable_id);
+  void Push(SyllableId syllable_id,
+            double credibility,
+            double quality_len,
+            size_t last_pos,
+            bool abbreviated_auxiliary);
+  Code IndexCode(SyllableId next = -1) const;
+
+  size_t level_ = 0;
+  std::array<SyllableId, Code::kIndexCodeMaxLength> index_code_{};
+  std::array<double, Code::kIndexCodeMaxLength> credibility_{};
+  std::array<double, Code::kIndexCodeMaxLength> quality_len_{};
+  std::array<size_t, Code::kIndexCodeMaxLength> last_pos_{};
+  std::array<bool, Code::kIndexCodeMaxLength> abbreviated_auxiliary_{};
 
   const SyllableIdMap* code_map_ = nullptr;
   table::HeadIndex* lv1_index_ = nullptr;
