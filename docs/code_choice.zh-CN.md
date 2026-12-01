@@ -13,6 +13,12 @@
 例如 986 的音节集合包含 zuo 的全部读音，因此可提供 zuo；同理 xun、yun、zun。
 仅有交集而不完全包含的目标不能选中，以免引入新音节。
 
+在 `derive/<pattern>/<replacement>` 或 `xlit/<from>/<to>` 后加 `/shared_key` 可标记产出的拼写。
+标记沿后续转写保留，
+在构建筛选索引时用于区分输入与点选。带标记的拼写仍参与输入和来源集合，
+只有其完整映射都能由普通拼写提供时才能成为筛选目标。
+同集合有多个拼写时，从可点选的拼写里选代表。这个标记只在部署期使用。
+
 ## 部署算法
 
 `DictCompiler::BuildPrism` 执行 algebra 得到 Script 后，调用 `Prism::Build`。
@@ -83,7 +89,8 @@ Context::ReplaceInput 保留已确认前缀及剩余输入、调整光标并只�
 任何参与方引入源编码未覆盖的词库码都会使该选项失效。层级与编码长度、字符及布局无关。
 
 每条 `RimeCodeChoiceDetail` 都携带原始 `choice`，以及可空的
-`display_code`。后者只在所有参与的内置翻译器对该编码合计对应唯一词库码时提供，可用于显示。
+`display_code`。所有参与的内置翻译器合计对应唯一词库码时，使用该词库码作为显示名。
+方案可设置 `speller/code_choice_format`，为其他选项设置显示名。
 前端可以自行选择原始标签或 `display_code`，选中时始终使用同一个
 `choice` 的区间和替换文本。释放时调用 `free_code_choice_details`。
 旧接口继续返回平铺结果，也适用同一套有效性校验。

@@ -82,7 +82,9 @@ bool BuildCodeChoiceData(const Script* script,
     const size_t index = spelling_id++;
     vector<SyllableId> ids;
     ids.reserve(entry.second.size());
+    bool selectable = true;
     for (const auto& spelling : entry.second) {
+      selectable &= !spelling.properties.shared_key;
       if (spelling.properties.fuzzy_mask)
         continue;
       if (spelling.properties.is_correction ||
@@ -101,8 +103,11 @@ bool BuildCodeChoiceData(const Script* script,
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     auto inserted = group_ids.emplace(ids, groups.size());
     if (inserted.second)
-      groups.push_back({std::move(ids), {}, index});
-    group_by_spelling[index] = inserted.first->second;
+      groups.push_back({std::move(ids), {}, selectable ? index : invalid});
+    const auto group = inserted.first->second;
+    if (selectable && groups[group].representative == invalid)
+      groups[group].representative = index;
+    group_by_spelling[index] = group;
   }
 
   // Dense syllable IDs make a vector of posting lists cheaper than a hash.
@@ -115,7 +120,12 @@ bool BuildCodeChoiceData(const Script* script,
     }
   }
   bool has_refinements = false;
-  for (size_t i = 0; i < groups.size(); ++i) {
+  // Order targets by their selectable spelling, even when the same set
+  // was first encountered under a shared input key.
+  for (size_t index = 0; index < group_by_spelling.size(); ++index) {
+    const auto i = group_by_spelling[index];
+    if (i == invalid || groups[i].representative != index)
+      continue;
     const auto& target = groups[i].ids;
     const vector<size_t>* candidates = &postings[target.front()];
     for (auto id : target) {
@@ -152,7 +162,6 @@ bool BuildCodeChoiceData(const Script* script,
       return false;
     list_offsets[i] = static_cast<uint32_t>(data->words.size());
     data->words.push_back(static_cast<uint32_t>(targets.size()));
-    // Groups are created in Script key order, so targets are already sorted.
     for (size_t target : targets) {
       auto& offset = string_offsets[target];
       if (offset == invalid) {

@@ -77,6 +77,10 @@ Calculation* Transliteration::Parse(const vector<string>& args) {
   if (cl == 0 && cr == 0) {
     the<Transliteration> x(new Transliteration);
     x->char_map_.swap(char_map);
+    x->shared_key_ = args.size() > 3 && args[3] == "shared_key";
+    if (x->shared_key_ && args.size() > 4 &&
+        (args.size() != 5 || !args[4].empty()))
+      return nullptr;
     return x.release();
   }
   return NULL;
@@ -115,6 +119,7 @@ bool Transliteration::Apply(Spelling* spelling) {
 
   if (modified) {
     spelling->str = std::move(result);
+    spelling->properties.shared_key |= shared_key_;
   }
 
   return modified;
@@ -169,6 +174,18 @@ bool Erasion::Apply(Spelling* spelling) {
 
 // Derivation
 
+namespace {
+class SharedKeyDerivation : public Derivation {
+ public:
+  bool Apply(Spelling* spelling) override {
+    if (!Derivation::Apply(spelling))
+      return false;
+    spelling->properties.shared_key = true;
+    return true;
+  }
+};
+}  // namespace
+
 Calculation* Derivation::Parse(const vector<string>& args) {
   if (args.size() < 3)
     return NULL;
@@ -197,6 +214,14 @@ Calculation* Derivation::Parse(const vector<string>& args) {
     // 弱拼寫
     if (tag == "weak") {
       the<WeakDerivation> x(new WeakDerivation);
+      x->pattern_.assign(left);
+      x->replacement_.assign(right);
+      return x.release();
+    }
+    if (tag == "shared_key") {
+      if (args.size() > 4 && (args.size() != 5 || !args[4].empty()))
+        return nullptr;
+      auto x = make_unique<SharedKeyDerivation>();
       x->pattern_.assign(left);
       x->replacement_.assign(right);
       return x.release();

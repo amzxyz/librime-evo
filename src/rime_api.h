@@ -265,7 +265,7 @@ typedef struct rime_string_list_t {
 
 typedef struct rime_code_choice_detail_t {
   RimeCodeChoice choice;
-  char* display_code;  // optional original dictionary code for an exact choice
+  char* display_code;  // optional dictionary code or configured display label
 } RimeCodeChoiceDetail;
 
 typedef struct rime_deployment_result_t {

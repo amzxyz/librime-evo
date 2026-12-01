@@ -47,6 +47,7 @@ class Transliteration : public Calculation {
 
  protected:
   map<uint32_t, uint32_t> char_map_;
+  bool shared_key_ = false;
 };
 
 // xform/x/y/

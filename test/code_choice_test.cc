@@ -35,6 +35,8 @@ engine:
 speller:
   alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
   delimiter: "'"
+  code_choice_format:
+    - xlit/mi/MI/
 translator:
   dictionary: choice_layers_test
   user_dict_mode: off
@@ -49,7 +51,8 @@ build:
   $choice_layers_test:
     type: dictionary
     prism:
-      - derive/^[mn][a-d]$/64/
+      - derive/^[mn][a-d]$/64/shared_key
+      - derive/^[mn]a$/640/shared_key
       - derive/^m[a-d]$/mi/
       - derive/^n[a-d]$/ni/
       - xform/^ma$/m0/
@@ -105,13 +108,21 @@ use_preset_vocabulary: false
   api->set_option(session_id, "ascii_mode", False);
   ASSERT_TRUE(
       api->select_setting(session_id, kSchema, "fuzzy_types", nullptr, 0));
-  ASSERT_TRUE(api->set_input(session_id, "64"));
   RimeCodeChoiceDetail* layer = nullptr;
   size_t count = 0;
+  ASSERT_TRUE(api->set_input(session_id, "640"));
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  ASSERT_EQ(2u, count);
+  EXPECT_STREQ("m0", layer[0].choice.label);
+  EXPECT_STREQ("n0", layer[1].choice.label);
+  api->free_code_choice_details(layer, count);
+
+  ASSERT_TRUE(api->set_input(session_id, "64"));
+  EXPECT_FALSE(api->select_code_choice(session_id, 0, 2, "640'"));
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
   EXPECT_STREQ("mi", layer[0].choice.label);
-  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_STREQ("MI", layer[0].display_code);
   EXPECT_STREQ("ni", layer[1].choice.label);
   api->free_code_choice_details(layer, count);
 
@@ -121,7 +132,7 @@ use_preset_vocabulary: false
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
   EXPECT_STREQ("mi", layer[0].choice.label);
-  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_STREQ("MI", layer[0].display_code);
   EXPECT_STREQ("ni", layer[1].choice.label);
 
   const auto& parent = layer[0].choice;

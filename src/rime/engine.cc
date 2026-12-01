@@ -11,6 +11,7 @@
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/context.h>
+#include <rime/algo/algebra.h>
 #include <rime/config/config_types.h>
 #include <rime/engine.h>
 #include <rime/config/resource_config.h>
@@ -138,6 +139,7 @@ class ConcreteEngine : public Engine {
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
   vector<CodeChoiceDetail> code_choices_;
+  the<Projection> code_choice_format_;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -586,6 +588,16 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
       }
     }
     code_choices_.erase(unique_end, code_choices_.end());
+  }
+  if (code_choice_format_) {
+    for (auto& choice : code_choices_) {
+      if (!choice.display_code.empty())
+        continue;
+      string label = choice.label;
+      if (code_choice_format_->Apply(&label) && !label.empty() &&
+          label != choice.label)
+        choice.display_code = std::move(label);
+    }
   }
   code_choices_current_ = true;
   return code_choices_;
@@ -1069,6 +1081,7 @@ void ConcreteEngine::InitializeComponents() {
   filters_.clear();
   formatters_.clear();
   post_processors_.clear();
+  code_choice_format_.reset();
   context_->ClearSchemaOptions(schema_switches_);
   schema_switches_.clear();
 
@@ -1086,6 +1099,12 @@ void ConcreteEngine::InitializeComponents() {
   Config* config = schema_->config();
   if (!config)
     return;
+
+  if (auto rules = config->GetList("speller/code_choice_format")) {
+    auto format = make_unique<Projection>();
+    if (format->Load(rules))
+      code_choice_format_ = std::move(format);
+  }
 
   InitializeRuntimeSettings();
   InitializeOptions();

@@ -608,6 +608,7 @@ bool DictCompiler::Compile(const path& schema_file) {
   for (const auto& spec : prism_specs_) {
     prism_ = spec.prism;
     boost::crc_32_type checksum;
+    bool uses_shared_key = false;
     if (spec.algebra) {
       for (const auto& item : *spec.algebra) {
         auto rule = As<ConfigValue>(item);
@@ -615,8 +616,27 @@ bool DictCompiler::Compile(const path& schema_file) {
           LOG(ERROR) << "algebra rules must be strings";
           return false;
         }
-        checksum.process_bytes(rule->str().c_str(), rule->str().size() + 1);
+        const auto& formula = rule->str();
+        checksum.process_bytes(formula.c_str(), formula.size() + 1);
+        // Older compilers could accept xlit's trailing field without using it.
+        if (!uses_shared_key && formula.size() > 4 &&
+            formula.compare(0, 4, "xlit") == 0) {
+          const auto delimiter = formula[4];
+          auto end = formula.find(delimiter, 5);
+          if (end != string::npos)
+            end = formula.find(delimiter, end + 1);
+          if (end != string::npos) {
+            const auto start = end + 1;
+            const auto next = formula.find(delimiter, start);
+            uses_shared_key =
+                formula.substr(start, next - start) == "shared_key";
+          }
+        }
       }
+    }
+    if (uses_shared_key) {
+      constexpr char kSharedKeyIndex[] = "shared_key";
+      checksum.process_bytes(kSharedKeyIndex, sizeof(kSharedKeyIndex));
     }
     const uint32_t algebra_checksum = checksum.checksum();
     bool rebuild = true;

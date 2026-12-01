@@ -35,6 +35,8 @@ struct SpellingProperties {
   uint32_t fuzzy_mask = 0;
   bool auxiliary = false;  // AUX hit; may carry a rule-specific penalty
   bool auxiliary_display = false;
+  bool shared_key =
+      false;  // Build-time input path, excluded as a choice target.
 
   // 疊加運算規則, 將運算規則產生的屬性應用到當前拼寫上
   void Compose(const SpellingProperties& delta);

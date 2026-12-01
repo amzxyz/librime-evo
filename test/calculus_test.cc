@@ -22,6 +22,39 @@ TEST(RimeCalculusTest, Transliteration) {
   EXPECT_EQ("ABRACADABRA", s.str);
 }
 
+TEST(RimeCalculusTest, SharedKeyTransliterationMarksItsInputBranch) {
+  Calculus calc;
+  the<Calculation> rule(calc.Parse("xlit/ab/aa/shared_key"));
+  ASSERT_TRUE(rule);
+  Spelling folded("ab");
+  EXPECT_TRUE(rule->Apply(&folded));
+  EXPECT_EQ("aa", folded.str);
+  EXPECT_TRUE(folded.properties.shared_key);
+
+  Spelling unchanged("aa");
+  EXPECT_TRUE(rule->Apply(&unchanged));
+  EXPECT_TRUE(unchanged.properties.shared_key);
+
+  Spelling preserved("AB");
+  EXPECT_FALSE(rule->Apply(&preserved));
+  EXPECT_FALSE(preserved.properties.shared_key);
+}
+
+TEST(RimeCalculusTest, SharedKeyDerivationKeepsSpellingQuality) {
+  Calculus calc;
+  the<Calculation> rule(calc.Parse("derive/^ab$/23/shared_key/"));
+  ASSERT_TRUE(rule);
+  EXPECT_FALSE(rule->deletion());
+  EXPECT_TRUE(calc.fuzzy_groups().empty());
+  Spelling spelling("ab");
+  ASSERT_TRUE(rule->Apply(&spelling));
+  EXPECT_EQ("23", spelling.str);
+  EXPECT_TRUE(spelling.properties.shared_key);
+  EXPECT_EQ(kNormalSpelling, spelling.properties.type);
+  EXPECT_EQ(0.0, spelling.properties.credibility);
+  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/extra/"));
+}
+
 TEST(RimeCalculusTest, Transformation) {
   Calculus calc;
   the<Calculation> c(calc.Parse("xform/^([zcs])h(.*)$/$1$2/"));

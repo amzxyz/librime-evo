@@ -181,6 +181,38 @@ TEST_F(RimePrismTest, CodeChoicesUseCompiledSyllableSubsets) {
   prism.Remove();
 }
 
+TEST_F(RimePrismTest, SharedKeySpellingsAreSourcesWithOrdinaryTargets) {
+  Prism prism(path{"shared_key_choices_test.prism.bin"});
+  prism.Remove();
+  const Syllabary syllables{"a", "b", "c"};
+  Script script;
+  Spelling shared_a("a"), shared_b("b"), shared_c("c");
+  shared_a.properties.shared_key = true;
+  shared_b.properties.shared_key = true;
+  shared_c.properties.shared_key = true;
+  script["2"] = {shared_a, shared_b, shared_c};
+  script["20"] = {shared_a, shared_b};
+  script["21"] = {shared_a, Spelling("b")};
+  script["a"] = {Spelling("a")};
+  script["b"] = {Spelling("b")};
+  script["z"] = {Spelling("a"), Spelling("b")};
+  ASSERT_TRUE(prism.Build(syllables, &script));
+  ASSERT_TRUE(prism.Save());
+  ASSERT_TRUE(prism.Load());
+  EXPECT_EQ((vector<string>{"a", "b", "z"}),
+            ReadChoices(prism.QueryCodeChoices("2")));
+  EXPECT_EQ((vector<string>{"a", "b"}),
+            ReadChoices(prism.QueryCodeChoices("20")));
+  int id = -1;
+  ASSERT_TRUE(prism.GetValue("2", &id));
+  set<SyllableId> readings;
+  for (auto spelling = prism.QuerySpelling(id); !spelling.exhausted();
+       spelling.Next())
+    readings.insert(spelling.syllable_id());
+  EXPECT_EQ((set<SyllableId>{0, 1, 2}), readings);
+  prism.Remove();
+}
+
 TEST_F(RimePrismTest, NoCodeChoicesForIdentityOrEqualSets) {
   EXPECT_FALSE(prism_->HasCodeChoices());
   EXPECT_TRUE(prism_->QueryCodeChoices("good").empty());

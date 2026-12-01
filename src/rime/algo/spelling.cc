@@ -10,6 +10,7 @@ void SpellingProperties::Compose(const SpellingProperties& delta) {
   // 權重累加
   credibility += delta.credibility;
   fuzzy_mask |= delta.fuzzy_mask;
+  shared_key |= delta.shared_key;
   // 糾錯標記
   if (delta.is_correction) {
     is_correction = true;
@@ -22,6 +23,11 @@ void SpellingProperties::Compose(const SpellingProperties& delta) {
 }
 
 void SpellingProperties::Update(const SpellingProperties& other) {
+  if (shared_key != other.shared_key) {
+    // An eligible ordinary path to the same reading can stand on its own.
+    const auto& ordinary = shared_key ? other : *this;
+    shared_key = ordinary.type >= kAbbreviation || ordinary.is_correction;
+  }
   // 類型相同, 以權重高者爲主, 同步糾錯標記
   if (type == other.type) {
     is_correction = is_correction && other.is_correction;
