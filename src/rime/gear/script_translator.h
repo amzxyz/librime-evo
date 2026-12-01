@@ -44,6 +44,8 @@ class ScriptTranslator : public Translator,
                             const Segment& segment,
                             vector<CodeChoiceDetail>* result) override;
   void PrepareCodeChoiceLayers() override;
+  bool AppliesToCodeChoice(const Segment& segment) override;
+  vector<string> CodeChoiceSyllables(const string& code) override;
   bool SupportsAuxiliarySuffix() const override {
     return !auxiliary_type_.empty();
   }
@@ -91,10 +93,6 @@ class ScriptTranslator : public Translator,
   bool LearnFromCommit(Context* ctx, Memory* writer) override;
 
  private:
-  void CollectCodeChoices(const string& input,
-                          const Segment& segment,
-                          vector<CodeChoice>* choices,
-                          vector<CodeChoiceDetail>* details);
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
   DirectAuxMode GetDirectAuxMode() const;

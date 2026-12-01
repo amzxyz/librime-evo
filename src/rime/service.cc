@@ -117,9 +117,17 @@ bool Service::PrewarmSchema(const string& schema_id, vector<string>* paths) {
 bool Service::PrewarmSchema(const string& schema_id,
                             vector<string>* paths,
                             bool prepare_code_choice_layers) {
+  return PrewarmSchema(schema_id, paths, prepare_code_choice_layers, {});
+}
+
+bool Service::PrewarmSchema(const string& schema_id,
+                            vector<string>* paths,
+                            bool prepare_code_choice_layers,
+                            const function<bool()>& cancelled) {
   paths->clear();
   std::lock_guard<std::mutex> lock(prewarm_mutex_);
-  if (disabled() || deployer_.IsDeployingSchemas())
+  if (disabled() || deployer_.IsDeployingSchemas() ||
+      (cancelled && cancelled()))
     return false;
   const auto id = schema_id.empty() ? InitialSchemaId() : schema_id;
   if (id.empty() || !safe_path::ValidRelativeName(id) || id.front() == '.')
@@ -150,8 +158,10 @@ bool Service::PrewarmSchema(const string& schema_id,
   {
     ReadOnlyResourceCollector collector(&files);
     Engine::PrepareSchemaResources(schema.get(), &pins,
-                                   prepare_code_choice_layers);
+                                   prepare_code_choice_layers, cancelled);
   }
+  if (cancelled && cancelled())
+    return false;
   for (const auto& file : files)
     paths->push_back(file.u8string());
   prewarm_schema_ = std::move(schema);

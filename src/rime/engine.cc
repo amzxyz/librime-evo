@@ -113,12 +113,12 @@ class ConcreteEngine : public Engine {
   void GetCodeChoices(vector<CodeChoice>* result) override;
   void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
   bool PrepareCodeChoiceLayers();
+  bool HasCodeChoice(size_t start, size_t end, const string& replacement);
   bool SelectConfiguredSwitch(const string& option, bool value);
   bool SelectConfiguredSetting(const string& group, vector<string> values);
 
  protected:
-  template <class Choice, class Query>
-  void CollectCodeChoices(vector<Choice>* result, Query query);
+  const vector<CodeChoiceDetail>& CurrentCodeChoices();
   bool ProcessKey(const KeyEvent& key_event, bool synthetic);
   void InitializeComponents();
   void InitializeOptions();
@@ -136,6 +136,8 @@ class ConcreteEngine : public Engine {
   bool RefreshCodeChoiceLayerCaches();
 
   bool code_choice_layers_requested_ = false;
+  bool code_choices_current_ = false;
+  vector<CodeChoiceDetail> code_choices_;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -157,6 +159,19 @@ Engine* Engine::Create() {
 void Engine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
   if (auto* engine = dynamic_cast<ConcreteEngine*>(this))
     engine->GetCodeChoiceDetails(result);
+}
+
+bool Engine::HasCodeChoice(size_t start,
+                           size_t end,
+                           const string& replacement) {
+  if (auto* engine = dynamic_cast<ConcreteEngine*>(this))
+    return engine->HasCodeChoice(start, end, replacement);
+  vector<CodeChoice> choices;
+  GetCodeChoices(&choices);
+  return std::any_of(choices.begin(), choices.end(), [&](const auto& choice) {
+    return choice.start == start && choice.end == end &&
+           choice.replacement == replacement;
+  });
 }
 
 bool Engine::PrepareCodeChoiceLayers() {
@@ -266,6 +281,7 @@ void ConcreteEngine::OnContextUpdate(Context* ctx) {
 }
 
 void ConcreteEngine::RefreshOptionComponents(Context* ctx) {
+  code_choices_current_ = false;
   UpdateComponentConditions(processors_, ctx);
   UpdateComponentConditions(segmentors_, ctx);
   UpdateComponentConditions(translators_, ctx);
@@ -398,6 +414,7 @@ void ConcreteEngine::OnPropertyUpdate(Context* ctx, const string& property) {
 void ConcreteEngine::Compose(Context* ctx) {
   if (!ctx)
     return;
+  code_choices_current_ = false;
   Composition& comp = ctx->composition();
   const string active_input = ctx->input().substr(0, ctx->caret_pos());
   DLOG(INFO) << "active input: " << active_input;
@@ -413,35 +430,101 @@ void ConcreteEngine::Compose(Context* ctx) {
 }
 
 void ConcreteEngine::GetCodeChoices(vector<CodeChoice>* result) {
-  CollectCodeChoices(result,
-                     [](Translator* translator, const string& input,
-                        const Segment& segment, vector<CodeChoice>* choices) {
-                       translator->GetCodeChoices(input, segment, choices);
-                     });
+  if (!result)
+    return;
+  const auto& choices = CurrentCodeChoices();
+  result->assign(choices.begin(), choices.end());
 }
 
 void ConcreteEngine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
-  CollectCodeChoices(result, [](Translator* translator, const string& input,
-                                const Segment& segment,
-                                vector<CodeChoiceDetail>* details) {
-    if (auto* provider = dynamic_cast<CodeChoiceDetailsProvider*>(translator)) {
-      provider->GetCodeChoiceDetails(input, segment, details);
-    } else {
-      vector<CodeChoice> choices;
-      translator->GetCodeChoices(input, segment, &choices);
-      for (auto& choice : choices)
-        details->push_back({std::move(choice), {}});
-    }
-  });
-}
-
-template <class Choice, class Query>
-void ConcreteEngine::CollectCodeChoices(vector<Choice>* result, Query query) {
   if (!result)
     return;
   result->clear();
+  const auto& choices = CurrentCodeChoices();
+  for (const auto& choice : choices) {
+    if (!choice.nested)
+      result->push_back(choice);
+  }
+}
+
+bool ConcreteEngine::HasCodeChoice(size_t start,
+                                   size_t end,
+                                   const string& replacement) {
+  const auto& choices = CurrentCodeChoices();
+  return std::any_of(choices.begin(), choices.end(), [&](const auto& choice) {
+    return choice.start == start && choice.end == end &&
+           choice.replacement == replacement;
+  });
+}
+
+namespace {
+using TranslatorSpellings = vector<vector<string>>;
+
+bool IsStrictRefinement(const TranslatorSpellings& broad,
+                        const TranslatorSpellings& narrow) {
+  bool strict = false;
+  bool has_target = false;
+  for (size_t i = 0; i < broad.size(); ++i) {
+    has_target |= !narrow[i].empty();
+    strict |= narrow[i].size() < broad[i].size();
+    if (!std::includes(broad[i].begin(), broad[i].end(), narrow[i].begin(),
+                       narrow[i].end()))
+      return false;
+  }
+  return strict && has_target;
+}
+
+void ReconcileCodeChoices(const string& input,
+                          const vector<CodeChoiceDetailsProvider*>& providers,
+                          vector<CodeChoiceDetail>* choices) {
+  using Query = std::tuple<size_t, size_t, string>;
+  map<Query, TranslatorSpellings> spellings;
+  auto lookup = [&](size_t start, size_t end,
+                    const string& code) -> const TranslatorSpellings& {
+    auto [it, inserted] = spellings.try_emplace({start, end, code});
+    if (inserted) {
+      for (auto* provider : providers)
+        it->second.push_back(provider->CodeChoiceSyllables(code));
+    }
+    return it->second;
+  };
+  choices->erase(
+      std::remove_if(
+          choices->begin(), choices->end(),
+          [&](CodeChoiceDetail& choice) {
+            const auto& source =
+                lookup(choice.start, choice.end,
+                       input.substr(choice.start, choice.end - choice.start));
+            const auto& target = lookup(choice.start, choice.end, choice.label);
+            if (!IsStrictRefinement(source, target))
+              return true;
+            set<string> display;
+            for (const auto& syllables : target)
+              display.insert(syllables.begin(), syllables.end());
+            choice.display_code =
+                display.size() == 1 ? *display.begin() : string{};
+            return false;
+          }),
+      choices->end());
+  for (auto& choice : *choices) {
+    const auto& target = lookup(choice.start, choice.end, choice.label);
+    choice.nested =
+        std::any_of(choices->begin(), choices->end(), [&](const auto& parent) {
+          return choice.start == parent.start && choice.end == parent.end &&
+                 IsStrictRefinement(
+                     lookup(parent.start, parent.end, parent.label), target);
+        });
+  }
+}
+}  // namespace
+
+const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
+  static const vector<CodeChoiceDetail> empty;
   if (context_->get_option("ascii_mode") || active_engine() != this)
-    return;
+    return empty;
+  if (code_choices_current_)
+    return code_choices_;
+  code_choices_.clear();
   const auto& input = context_->input();
   const size_t caret = context_->caret_pos();
   for (const auto& segment : context_->composition()) {
@@ -449,38 +532,63 @@ void ConcreteEngine::CollectCodeChoices(vector<Choice>* result, Query query) {
         segment.end > caret || segment.auxiliary_suffix)
       continue;
     const auto code = input.substr(segment.start, segment.end - segment.start);
+    vector<CodeChoiceDetailsProvider*> providers;
+    vector<CodeChoiceDetail> dictionary_choices;
     for (auto& entry : translators_) {
-      if (entry.enabled)
-        query(entry.component.get(), code, segment, result);
+      if (!entry.enabled)
+        continue;
+      if (auto* provider =
+              dynamic_cast<CodeChoiceDetailsProvider*>(entry.component.get())) {
+        if (provider->AppliesToCodeChoice(segment)) {
+          providers.push_back(provider);
+          provider->GetCodeChoiceDetails(code, segment, &dictionary_choices);
+        }
+      } else {
+        vector<CodeChoice> choices;
+        entry.component->GetCodeChoices(code, segment, &choices);
+        for (auto& choice : choices)
+          code_choices_.push_back({std::move(choice), {}});
+      }
     }
-    if (!result->empty())
+    if (providers.size() > 1 && !dictionary_choices.empty())
+      ReconcileCodeChoices(input, providers, &dictionary_choices);
+    for (auto& choice : dictionary_choices)
+      code_choices_.push_back(std::move(choice));
+    if (!code_choices_.empty())
       break;
   }
-  std::sort(result->begin(), result->end(),
-            [](const CodeChoice& a, const CodeChoice& b) {
-              if (a.start != b.start)
-                return a.start < b.start;
-              if (a.end != b.end)
+  auto key = [](const CodeChoice& choice) {
+    return std::tie(choice.start, choice.end, choice.label, choice.replacement);
+  };
+  std::sort(code_choices_.begin(), code_choices_.end(),
+            [&](const CodeChoice& a, const CodeChoice& b) {
+              if (a.start == b.start && a.end != b.end)
                 return a.end > b.end;
-              if (a.label != b.label)
-                return a.label < b.label;
-              return a.replacement < b.replacement;
+              return key(a) < key(b);
             });
-  if (result->empty())
-    return;
-  const size_t first = result->front().start;
-  result->erase(std::remove_if(result->begin(), result->end(),
-                               [first](const CodeChoice& choice) {
-                                 return choice.start != first;
-                               }),
-                result->end());
-  result->erase(std::unique(result->begin(), result->end(),
-                            [](const CodeChoice& a, const CodeChoice& b) {
-                              return a.start == b.start && a.end == b.end &&
-                                     a.label == b.label &&
-                                     a.replacement == b.replacement;
-                            }),
-                result->end());
+  if (!code_choices_.empty()) {
+    const size_t first = code_choices_.front().start;
+    auto last = std::find_if(
+        code_choices_.begin(), code_choices_.end(),
+        [first](const auto& choice) { return choice.start != first; });
+    auto unique_end = code_choices_.begin();
+    for (auto it = code_choices_.begin(); it != last; ++it) {
+      if (unique_end != code_choices_.begin() &&
+          key(*std::prev(unique_end)) == key(*it)) {
+        auto& previous = *std::prev(unique_end);
+        if (previous.display_code != it->display_code)
+          previous.display_code.clear();
+        previous.nested &= it->nested;
+      } else {
+        if (unique_end != it)
+          *unique_end = std::move(*it);
+        ++unique_end;
+      }
+    }
+    code_choices_.erase(unique_end, code_choices_.end());
+  }
+  code_choices_current_ = true;
+  return code_choices_;
 }
 
 void ConcreteEngine::CalculateSegmentation(Segmentation* segments) {
@@ -570,6 +678,7 @@ void ConcreteEngine::CommitText(string text) {
 }
 
 void ConcreteEngine::OnCommit(Context* ctx) {
+  code_choices_current_ = false;
   context_->commit_history().Push(ctx->composition(), ctx->input());
   string text = ctx->GetCommitText();
   FormatText(&text);
@@ -578,6 +687,7 @@ void ConcreteEngine::OnCommit(Context* ctx) {
 }
 
 void ConcreteEngine::OnSelect(Context* ctx) {
+  code_choices_current_ = false;
   Segment& seg(ctx->composition().back());
   seg.Close();
   if (seg.end == ctx->input().length()) {
@@ -607,6 +717,7 @@ void ConcreteEngine::ApplySchema(Schema* schema) {
     return;
   if (switcher_ && switcher_->active())
     switcher_->Deactivate();
+  code_choices_current_ = false;
   // 支持 this->schema() 原位重新加載
   if (schema != schema_.get()) {
     schema_.reset(schema);
@@ -747,7 +858,8 @@ inline bool ParseComponentSpec(const an<ConfigItem>& item,
 
 void Engine::PrepareSchemaResources(Schema* schema,
                                     vector<an<void>>* pins,
-                                    bool prepare_code_choice_layers) {
+                                    bool prepare_code_choice_layers,
+                                    const function<bool()>& cancelled) {
   Config* config = schema ? schema->config() : nullptr;
   if (!config)
     return;
@@ -758,6 +870,8 @@ void Engine::PrepareSchemaResources(Schema* schema,
   // Isolate optional resource failures. Collect only mappings associated
   // with a successfully retained object; keep actual load order.
   auto prepare = [&](const string& label, auto loader) {
+    if (cancelled && cancelled())
+      return;
     try {
       vector<path> files;
       an<void> pin;
@@ -820,7 +934,7 @@ void Engine::PrepareSchemaResources(Schema* schema,
                                                   schema->schema_id(), group);
                 }
                 dict->SetFuzzyTypes(fuzzy);
-                dict->PrepareCodeChoiceLayers();
+                dict->PrepareCodeChoiceLayers(cancelled);
               } catch (const std::exception& ex) {
                 LOG(WARNING) << "code choice prewarm '" << ns
                              << "' failed: " << ex.what();

@@ -38,6 +38,13 @@ speller:
 translator:
   dictionary: choice_layers_test
   user_dict_mode: off
+  fuzzy: ${fuzzy_types}
+runtime_settings:
+  fuzzy_types:
+    mode: multiple
+    default: []
+    values:
+      - {value: variant, label: Variant}
 build:
   $choice_layers_test:
     type: dictionary
@@ -53,6 +60,7 @@ build:
       - xform/^nb$/n7/
       - xform/^nc$/n8/
       - xform/^nd$/n9/
+      - fuzzy/^xc$/m0/variant
 )YAML";
   std::ofstream("choice_layers_test.dict.yaml") << R"DICT(---
 name: choice_layers_test
@@ -67,12 +75,21 @@ use_preset_vocabulary: false
 六	nb	100
 七	nc	100
 八	nd	100
+九	xc	100
 )DICT";
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
   auto* api = rime_get_api();
   RimeStringList paths{};
   ASSERT_TRUE(api->prewarm_schema(kSchema, &paths));
   api->free_string_list(&paths);
+  size_t polls = 0;
+  auto cancel = [](void* opaque) -> Bool {
+    return ++*static_cast<size_t*>(opaque) >= 3;
+  };
+  EXPECT_FALSE(
+      api->prewarm_schema_interruptible(kSchema, &paths, True, cancel, &polls));
+  EXPECT_EQ(0u, paths.size);
+  EXPECT_EQ(nullptr, paths.list);
   ASSERT_TRUE(api->prewarm_schema_with_code_choices(kSchema, &paths));
   bool has_prism = false;
   for (size_t i = 0; i < paths.size; ++i) {
@@ -86,6 +103,8 @@ use_preset_vocabulary: false
   ASSERT_NE(0u, session_id);
   ASSERT_TRUE(api->select_schema(session_id, kSchema));
   api->set_option(session_id, "ascii_mode", False);
+  ASSERT_TRUE(
+      api->select_setting(session_id, kSchema, "fuzzy_types", nullptr, 0));
   ASSERT_TRUE(api->set_input(session_id, "64"));
   RimeCodeChoiceDetail* layer = nullptr;
   size_t count = 0;
@@ -122,6 +141,24 @@ use_preset_vocabulary: false
   ASSERT_GT(context.menu.num_candidates, 0);
   EXPECT_STREQ("四", context.menu.candidates[0].text);
   api->free_context(&context);
+
+  ASSERT_TRUE(api->set_input(session_id, "mi"));
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  ASSERT_EQ(4u, count);
+  EXPECT_STREQ("m0", layer[0].choice.label);
+  api->free_code_choice_details(layer, count);
+  const char* fuzzy = "variant";
+  ASSERT_TRUE(
+      api->select_setting(session_id, kSchema, "fuzzy_types", &fuzzy, 1));
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  EXPECT_EQ(3u, count);
+  for (size_t i = 0; i < count; ++i)
+    EXPECT_STRNE("m0", layer[i].choice.label);
+  api->free_code_choice_details(layer, count);
+  EXPECT_FALSE(api->select_code_choice(session_id, 0, 2, "m0'"));
+  EXPECT_STREQ("mi", api->get_input(session_id));
+  EXPECT_TRUE(
+      api->select_setting(session_id, kSchema, "fuzzy_types", nullptr, 0));
   api->destroy_session(session_id);
   for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
                              ".table.bin", ".reverse.bin"})

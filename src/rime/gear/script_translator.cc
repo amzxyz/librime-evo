@@ -230,12 +230,18 @@ class ScriptSyllabifier : public PhraseSyllabifier {
       syllabifier_.EnableCorrection(corrector);
     }
     if (auxiliary) {
-      // An AUX edge must have a usable character before it can affect pruning.
       syllabifier_.SetAuxiliaryLookup(
-          [auxiliary, charset](std::string_view input,
-                               const vector<Prism::Match>& prefixes,
-                               vector<AuxGraphMatch>* out) {
-            auxiliary->Lookup(input, prefixes, out, charset);
+          [this, auxiliary, charset](std::string_view input,
+                                     const vector<Prism::Match>& prefixes,
+                                     vector<AuxGraphMatch>* out) {
+            auxiliary->Lookup(input, prefixes, out,
+                              charset ? DictTextFilter([&](const string& text) {
+                                if (charset(text))
+                                  return true;
+                                charset_rejected_auxiliary_ = true;
+                                return false;
+                              })
+                                      : DictTextFilter{});
           });
     }
   }
@@ -251,6 +257,9 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                                    size_t spelling_end) const;
 
   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
+  bool charset_rejected_auxiliary() const {
+    return charset_rejected_auxiliary_;
+  }
 
  protected:
   vector<size_t> SyllableVertices(const Code& code,
@@ -263,6 +272,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   size_t word_auxiliary_length_;
   Syllabifier syllabifier_;
   SyllableGraph syllable_graph_;
+  bool charset_rejected_auxiliary_ = false;
 };
 
 class ScriptTranslation : public Translation {
@@ -278,7 +288,8 @@ class ScriptTranslation : public Translation {
                     bool use_direct_char_aux,
                     string auxiliary_suffix,
                     DictTextFilter charset,
-                    an<const DirectWordAuxiliary> word_auxiliary = nullptr)
+                    an<const DirectWordAuxiliary> word_auxiliary = nullptr,
+                    bool auxiliary_words_only = false)
       : translator_(translator),
         poet_(poet),
         start_(start),
@@ -289,17 +300,21 @@ class ScriptTranslation : public Translation {
             input,
             start,
             use_direct_char_aux ? translator->auxiliary_matcher() : nullptr,
-            charset,
+            auxiliary_words_only ? DictTextFilter{} : charset,
             word_auxiliary ? word_auxiliary->code.size() : 0)),
         max_sentences_(max_sentences),
         sentence_cutoff_threshold_(sentence_cutoff_threshold),
         enable_correction_(corrector),
         auxiliary_suffix_(std::move(auxiliary_suffix)),
         word_auxiliary_(std::move(word_auxiliary)),
+        auxiliary_words_only_(auxiliary_words_only),
         charset_(std::move(charset)) {
     set_exhausted(true);
   }
   bool Evaluate(Dictionary* dict, UserDictionary* user_dict);
+  bool charset_rejected_auxiliary() const {
+    return syllabifier_->charset_rejected_auxiliary();
+  }
   bool CanHaveCompleteTail() const {
     return syllabifier_->CanHaveCompleteTail();
   }
@@ -361,6 +376,7 @@ class ScriptTranslation : public Translation {
   bool enable_correction_;
   string auxiliary_suffix_;
   an<const DirectWordAuxiliary> word_auxiliary_;
+  bool auxiliary_words_only_;
   DictTextFilter charset_;
 };
 
@@ -429,15 +445,30 @@ ScriptTranslator::~ScriptTranslator() = default;
 void ScriptTranslator::GetCodeChoices(const string& input,
                                       const Segment& segment,
                                       vector<CodeChoice>* result) {
-  CollectCodeChoices(input, segment, result, nullptr);
+  vector<CodeChoiceDetail> details;
+  GetCodeChoiceDetails(input, segment, &details);
+  for (auto& item : details)
+    result->push_back(std::move(item));
 }
 
-void ScriptTranslator::CollectCodeChoices(const string& input,
-                                          const Segment& segment,
-                                          vector<CodeChoice>* choices,
-                                          vector<CodeChoiceDetail>* details) {
-  if (input.empty() || !segment.HasAnyTagIn(tags_) || canonicalizer_ ||
-      !dict_ || !SelectPrism() || !dict_->loaded())
+bool ScriptTranslator::AppliesToCodeChoice(const Segment& segment) {
+  return segment.HasAnyTagIn(tags_) && dict_ && SelectPrism() &&
+         dict_->loaded();
+}
+
+vector<string> ScriptTranslator::CodeChoiceSyllables(const string& code) {
+  if (canonicalizer_) {
+    string normalized = code;
+    canonicalizer_->Apply(&normalized);
+    return dict_->CodeChoiceSyllables(normalized);
+  }
+  return dict_->CodeChoiceSyllables(code);
+}
+
+void ScriptTranslator::GetCodeChoiceDetails(const string& input,
+                                            const Segment& segment,
+                                            vector<CodeChoiceDetail>* result) {
+  if (input.empty() || !AppliesToCodeChoice(segment) || canonicalizer_)
     return;
   auto& prism = *dict_->prism();
   if (!prism.HasCodeChoices())
@@ -445,9 +476,8 @@ void ScriptTranslator::CollectCodeChoices(const string& input,
   // Only complete edges on a viable native syllable path are selectable.
   Syllabifier syllabifier(delimiters_, enable_completion_, strict_spelling_);
   SyllableGraph graph;
-  const auto* native_view =
-      dict_->fuzzy_mask() == 0 ? dict_->spelling_view() : nullptr;
-  syllabifier.BuildSyllableGraph(input, prism, &graph, native_view);
+  syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
+  syllabifier.BuildSyllableGraph(input, prism, &graph, dict_->spelling_view());
   const char delimiter =
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
   for (const auto& start : graph.edges) {
@@ -457,7 +487,11 @@ void ScriptTranslator::CollectCodeChoices(const string& input,
       ++begin;
     for (auto edge = start.second.rbegin(); edge != start.second.rend();
          ++edge) {
-      if (edge->second.empty())
+      if (std::none_of(edge->second.begin(), edge->second.end(),
+                       [](const auto& spelling) {
+                         return spelling.second.type < kCompletion &&
+                                !spelling.second.is_correction;
+                       }))
         continue;
       size_t end = edge->first;
       while (end > begin && delimiters_.find(input[end - 1]) != string::npos)
@@ -475,29 +509,16 @@ void ScriptTranslator::CollectCodeChoices(const string& input,
         return CodeChoice{segment.start + begin, segment.start + end,
                           string(label), std::move(replacement)};
       };
-      if (details) {
-        prism::CodeChoiceLayer unprepared;
-        const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared);
-        if (!layer || layer->empty())
-          continue;
-        for (const auto& item : *layer)
-          details->push_back({make_choice(item.code), item.display_code});
-      } else {
-        const auto layer = prism.QueryCodeChoices(code);
-        if (layer.empty())
-          continue;
-        for (size_t i = 0; i < layer.size(); ++i)
-          choices->push_back(make_choice(layer[i]));
-      }
+      prism::CodeChoiceLayer unprepared;
+      const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared);
+      if (!layer || layer->empty())
+        continue;
+      for (const auto& item : *layer)
+        result->push_back(
+            {make_choice(item.code), item.display_code, item.nested});
       return;
     }
   }
-}
-
-void ScriptTranslator::GetCodeChoiceDetails(const string& input,
-                                            const Segment& segment,
-                                            vector<CodeChoiceDetail>* result) {
-  CollectCodeChoices(input, segment, nullptr, result);
 }
 
 void ScriptTranslator::PrepareCodeChoiceLayers() {
@@ -553,6 +574,22 @@ an<Translation> ScriptTranslator::Query(const string& input,
     if (contextual_suggestions_)
       ordinary =
           poet_->ContextualWeighted(ordinary, input, segment.start, this);
+  }
+  if (!suffix && result->charset_rejected_auxiliary()) {
+    // Rejected single characters cannot prune the ordinary graph. Their AUX
+    // paths may still match existing multi-character dictionary entries.
+    auto words = New<ScriptTranslation>(this, corrector_.get(), nullptr, input,
+                                        segment.start, end_of_input, 0, 0.0,
+                                        true, string{}, charset, nullptr, true);
+    if (words->Evaluate(dict_.get(),
+                        user_dict_available ? user_dict_.get() : nullptr)) {
+      static const CandidateList no_previous_candidates;
+      auto merged = New<MergedTranslation>(no_previous_candidates);
+      if (ordinary)
+        *merged += ordinary;
+      *merged += words;
+      ordinary = New<DistinctTranslation>(merged);
+    }
   }
   if (suffix || direct_aux_mode != DirectAuxMode::kWord)
     return ordinary;
@@ -1122,6 +1159,20 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
     for (auto& [end, entries] : *phrase_)
       entries.AddTextFilter(charset_);
   }
+  if (auxiliary_words_only_) {
+    auto multi_character = [](an<DictEntry> entry) {
+      return entry &&
+             utf8::distance(entry->text.begin(), entry->text.end()) > 1;
+    };
+    if (phrase_) {
+      for (auto& [end, entries] : *phrase_)
+        entries.AddFilter(multi_character);
+    }
+    if (user_phrase_) {
+      for (auto& [end, entries] : *user_phrase_)
+        entries.AddFilter(multi_character);
+    }
+  }
   if (word_auxiliary_) {
     FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_,
                                      syllabifier_);
@@ -1155,7 +1206,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  if (word_auxiliary_)
+  if (word_auxiliary_ || auxiliary_words_only_)
     return !CheckEmpty();
 
   auto has_reliable_match = [&](const auto& collector, auto iter) {

@@ -581,42 +581,77 @@ bool Prism::Build(const Syllabary& syllabary,
   return true;
 }
 
-prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
-    prism::CodeChoiceView choices,
+vector<SyllableId> Prism::ExactSpellingSyllables(
+    SyllableId id,
     uint32_t enabled_fuzzy,
     const prism::SpellingView* view) {
+  vector<SyllableId> syllables;
+  for (auto it = QuerySpelling(id, enabled_fuzzy, view); !it.exhausted();
+       it.Next()) {
+    if (!it.properties().is_correction)
+      syllables.push_back(it.syllable_id());
+  }
+  std::sort(syllables.begin(), syllables.end());
+  syllables.erase(std::unique(syllables.begin(), syllables.end()),
+                  syllables.end());
+  return syllables;
+}
+
+prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
+    int spelling_id,
+    uint32_t enabled_fuzzy,
+    const prism::SpellingView* view) {
+  const auto choices = QueryCodeChoices(spelling_id);
+  if (choices.empty())
+    return {};
+  const auto source =
+      enabled_fuzzy ? ExactSpellingSyllables(spelling_id, enabled_fuzzy, view)
+                    : vector<SyllableId>{};
+  auto is_refinement = [](const auto& broad, const auto& narrow) {
+    return !narrow.empty() && broad.size() > narrow.size() &&
+           std::includes(broad.begin(), broad.end(), narrow.begin(),
+                         narrow.end());
+  };
+  prism::CodeChoiceLayer layer;
+  vector<vector<SyllableId>> effective_sets;
   set<std::string_view> nested_keys;
   for (size_t i = 0; i < choices.size(); ++i) {
-    const auto refinements = QueryCodeChoices(choices[i]);
-    for (size_t j = 0; j < refinements.size(); ++j)
-      nested_keys.insert(refinements[j]);
-  }
-  prism::CodeChoiceLayer layer;
-  for (size_t i = 0; i < choices.size(); ++i) {
     const auto code = choices[i];
-    // Nested keys become the next layer only after the parent is applied.
-    if (nested_keys.count(code))
+    int id = -1;
+    if (!GetValue(code, &id))
       continue;
-    string display_code;
-    int spelling_id;
-    if (GetValue(code, &spelling_id)) {
-      auto it = QuerySpelling(spelling_id, enabled_fuzzy, view);
-      if (!it.exhausted()) {
-        const auto id = it.syllable_id();
-        for (it.Next(); !it.exhausted() && it.syllable_id() == id; it.Next()) {
-        }
-        if (it.exhausted())
-          display_code = GetSyllableById(id);
-      }
+    auto syllables = ExactSpellingSyllables(id, enabled_fuzzy, view);
+    if (enabled_fuzzy && !is_refinement(source, syllables))
+      continue;
+    string alias =
+        syllables.size() == 1 ? GetSyllableById(syllables.front()) : string{};
+    layer.push_back({string(code), std::move(alias), false});
+    if (enabled_fuzzy) {
+      effective_sets.push_back(std::move(syllables));
+    } else {
+      const auto children = QueryCodeChoices(id);
+      for (size_t j = 0; j < children.size(); ++j)
+        nested_keys.insert(children[j]);
     }
-    layer.push_back({string(code), std::move(display_code)});
+  }
+  for (size_t i = 0; i < layer.size(); ++i) {
+    if (enabled_fuzzy) {
+      layer[i].nested =
+          std::any_of(effective_sets.begin(), effective_sets.end(),
+                      [&](const auto& parent) {
+                        return is_refinement(parent, effective_sets[i]);
+                      });
+    } else {
+      layer[i].nested = nested_keys.count(layer[i].code) != 0;
+    }
   }
   return layer;
 }
 
 an<const prism::CodeChoiceLayers> Prism::PrepareCodeChoiceLayers(
     uint32_t enabled_fuzzy,
-    const prism::SpellingView* view) {
+    const prism::SpellingView* view,
+    const function<bool()>& cancelled) {
   if (!HasCodeChoices())
     return nullptr;
   std::lock_guard<std::mutex> lock(spelling_views_mutex_);
@@ -637,13 +672,13 @@ an<const prism::CodeChoiceLayers> Prism::PrepareCodeChoiceLayers(
   layers->enabled_fuzzy_ = enabled_fuzzy;
   const auto& words = metadata_->code_choices;
   for (uint32_t id = 0; id < metadata_->num_spellings; ++id) {
+    if (cancelled && id % 32 == 0 && cancelled())
+      return nullptr;
     const auto offset = words.at[id];
-    if (!offset || layers->layers_.count(offset))
-      continue;
-    const auto choices = QueryCodeChoices(id);
-    if (!choices.empty())
-      layers->layers_.emplace(
-          offset, BuildCodeChoiceLayer(choices, enabled_fuzzy, view));
+    const auto key = enabled_fuzzy ? id : offset;
+    if (offset && !layers->layers_.count(key))
+      layers->layers_.emplace(key,
+                              BuildCodeChoiceLayer(id, enabled_fuzzy, view));
   }
   code_choice_layers_[enabled_fuzzy] = layers;
   return layers;
@@ -661,7 +696,7 @@ const prism::CodeChoiceLayer* Prism::QueryPreparedCodeChoiceLayer(
       static_cast<uint32_t>(id) >= metadata_->num_spellings)
     return nullptr;
   const auto offset = metadata_->code_choices.at[id];
-  const auto found = layers->layers_.find(offset);
+  const auto found = layers->layers_.find(enabled_fuzzy ? id : offset);
   return found == layers->layers_.end() ? nullptr : &found->second;
 }
 

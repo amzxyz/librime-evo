@@ -12,6 +12,7 @@
 #include <rime/dict/user_db.h>
 #include <rime/dict/rewrite_store.h>
 #include <rime/context.h>
+#include <rime/menu.h>
 #include <rime/engine.h>
 #include <rime/gear/charset_policy.h>
 #include <rime/segmentation.h>
@@ -522,6 +523,15 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
   EXPECT_EQ("妳张", context->GetSelectedCandidate()->text());
 
   api->set_option(session, "small", true);
+  context->set_input("wonan");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("妳安", context->GetSelectedCandidate()->text());
+  auto menu = context->composition().back().menu;
+  ASSERT_TRUE(menu);
+  for (size_t i = 0; i < menu->Prepare(10); ++i) {
+    EXPECT_NE("妳", menu->GetCandidateAt(i)->text());
+  }
+
   context->set_input("woan");
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("妳安", context->GetSelectedCandidate()->text());

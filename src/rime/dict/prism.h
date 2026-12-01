@@ -80,6 +80,7 @@ class CodeChoiceView {
 struct CodeChoiceLayerEntry {
   string code;
   string display_code;
+  bool nested;
 };
 
 using CodeChoiceLayer = vector<CodeChoiceLayerEntry>;
@@ -182,12 +183,16 @@ class Prism : public MappedFile {
   RIME_DLL bool HasCodeChoices() const;
   RIME_DLL prism::CodeChoiceView QueryCodeChoices(int spelling_id) const;
   RIME_DLL prism::CodeChoiceView QueryCodeChoices(std::string_view key) const;
-  prism::CodeChoiceLayer BuildCodeChoiceLayer(prism::CodeChoiceView choices,
+  vector<SyllableId> ExactSpellingSyllables(SyllableId id,
+                                            uint32_t enabled_fuzzy,
+                                            const prism::SpellingView* view);
+  prism::CodeChoiceLayer BuildCodeChoiceLayer(int spelling_id,
                                               uint32_t enabled_fuzzy,
                                               const prism::SpellingView* view);
   an<const prism::CodeChoiceLayers> PrepareCodeChoiceLayers(
       uint32_t enabled_fuzzy,
-      const prism::SpellingView* view);
+      const prism::SpellingView* view,
+      const function<bool()>& cancelled);
   const prism::CodeChoiceLayer* QueryPreparedCodeChoiceLayer(
       std::string_view code,
       uint32_t enabled_fuzzy,

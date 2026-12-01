@@ -1319,15 +1319,8 @@ static Bool RimeSelectCodeChoice(RimeSessionId session_id,
   auto session = Service::instance().GetSession(session_id);
   if (!session || !session->engine() || !session->context())
     return False;
-  vector<CodeChoice> result;
-  session->engine()->GetCodeChoices(&result);
-  for (const auto& choice : result) {
-    if (choice.start == start && choice.end == end &&
-        choice.replacement == replacement) {
-      return Bool(session->context()->ReplaceInput(start, end, replacement));
-    }
-  }
-  return False;
+  return Bool(session->engine()->HasCodeChoice(start, end, replacement) &&
+              session->context()->ReplaceInput(start, end, replacement));
 }
 
 static Bool RimePrepareCodeChoiceLayers(RimeSessionId session_id) {
@@ -1584,14 +1577,16 @@ static Bool RimeGetInitialSchema(char* schema_id, size_t buffer_size) {
 
 static Bool RimePrewarmSchemaImpl(const char* schema_id,
                                   RimeStringList* paths,
-                                  bool prepare_code_choice_layers) {
+                                  bool prepare_code_choice_layers,
+                                  const function<bool()>& cancelled = {}) {
   if (!paths)
     return False;
   *paths = {};
   try {
     vector<string> files;
     if (!Service::instance().PrewarmSchema(schema_id ? schema_id : "", &files,
-                                           prepare_code_choice_layers))
+                                           prepare_code_choice_layers,
+                                           cancelled))
       return False;
     CopyStringList(files, paths);
     return True;
@@ -1611,6 +1606,18 @@ static Bool RimePrewarmSchema(const char* schema_id, RimeStringList* paths) {
 static Bool RimePrewarmSchemaWithCodeChoices(const char* schema_id,
                                              RimeStringList* paths) {
   return RimePrewarmSchemaImpl(schema_id, paths, true);
+}
+
+static Bool RimePrewarmSchemaInterruptible(const char* schema_id,
+                                           RimeStringList* paths,
+                                           Bool prepare_code_choice_layers,
+                                           Bool (*cancelled)(void*),
+                                           void* userdata) {
+  function<bool()> should_cancel;
+  if (cancelled)
+    should_cancel = [cancelled, userdata] { return cancelled(userdata); };
+  return RimePrewarmSchemaImpl(schema_id, paths, prepare_code_choice_layers,
+                               should_cancel);
 }
 
 static void RimeReleasePrewarm() {
@@ -1814,6 +1821,7 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.free_code_choice_details = &RimeFreeCodeChoiceDetails;
     s_api.prepare_code_choice_layers = &RimePrepareCodeChoiceLayers;
     s_api.prewarm_schema_with_code_choices = &RimePrewarmSchemaWithCodeChoices;
+    s_api.prewarm_schema_interruptible = &RimePrewarmSchemaInterruptible;
   }
   return &s_api;
 }

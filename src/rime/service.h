@@ -77,6 +77,10 @@ class RIME_DLL Service {
   bool PrewarmSchema(const string& schema_id,
                      vector<string>* paths,
                      bool prepare_code_choice_layers);
+  bool PrewarmSchema(const string& schema_id,
+                     vector<string>* paths,
+                     bool prepare_code_choice_layers,
+                     const function<bool()>& cancelled);
   void ReleasePrewarm();
 
   void SetNotificationHandler(const NotificationHandler& handler);

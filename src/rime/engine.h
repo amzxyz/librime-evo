@@ -31,6 +31,7 @@ class Engine : public Messenger {
   virtual void GetCodeChoices(vector<CodeChoice>*) {}
   void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
   bool PrepareCodeChoiceLayers();
+  bool HasCodeChoice(size_t start, size_t end, const string& replacement);
 
   Schema* schema() const { return schema_.get(); }
   Context* context() const { return context_.get(); }
@@ -48,7 +49,8 @@ class Engine : public Messenger {
   // Pins are temporary and must be dropped before deployment or module unload.
   static void PrepareSchemaResources(Schema* schema,
                                      vector<an<void>>* pins,
-                                     bool prepare_code_choice_layers);
+                                     bool prepare_code_choice_layers,
+                                     const function<bool()>& cancelled = {});
 
  protected:
   Engine();

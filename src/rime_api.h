@@ -177,6 +177,7 @@ typedef struct rime_candidate_preview_t {
 #define RIME_EVO_CODE_CHOICE_DETAILS 1
 #define RIME_EVO_CODE_CHOICE_PREPARE 1
 #define RIME_EVO_CODE_CHOICE_PREWARM 1
+#define RIME_EVO_INTERRUPTIBLE_PREWARM 1
 #define RIME_EVO_TYPE_GROUPS 1
 #define RIME_EVO_TYPE_OPTIONS 1
 #define RIME_EVO_SETTINGS 1
@@ -666,6 +667,13 @@ typedef struct RIME_FLAVORED(rime_api_t) {
   //! prepare_code_choice_layers to adopt.
   Bool (*prewarm_schema_with_code_choices)(const char* schema_id,
                                            RimeStringList* paths);
+  //! Same prewarm, with an optional synchronous cancellation callback. The
+  //! callback runs on the caller's thread and must not call back into Rime.
+  Bool (*prewarm_schema_interruptible)(const char* schema_id,
+                                       RimeStringList* paths,
+                                       Bool prepare_code_choice_layers,
+                                       Bool (*cancelled)(void*),
+                                       void* userdata);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

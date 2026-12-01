@@ -747,23 +747,38 @@ void Dictionary::SetFuzzyTypes(const vector<string>& groups) {
   spelling_view_ = std::move(view);
 }
 
-void Dictionary::PrepareCodeChoiceLayers() {
-  code_choice_layers_requested_ = true;
-  code_choice_layers_ =
-      prism_ ? prism_->PrepareCodeChoiceLayers(fuzzy_mask_, spelling_view())
-             : nullptr;
+void Dictionary::PrepareCodeChoiceLayers(const function<bool()>& cancelled) {
+  code_choice_layers_ = prism_ ? prism_->PrepareCodeChoiceLayers(
+                                     fuzzy_mask_, spelling_view(), cancelled)
+                               : nullptr;
+}
+
+vector<string> Dictionary::CodeChoiceSyllables(const string& code) {
+  vector<string> syllables;
+  int id = -1;
+  if (prism_ && prism_->GetValue(code, &id)) {
+    for (const auto syllable :
+         prism_->ExactSpellingSyllables(id, fuzzy_mask_, spelling_view()))
+      syllables.push_back(prism_->GetSyllableById(syllable));
+    std::sort(syllables.begin(), syllables.end());
+  }
+  return syllables;
 }
 
 const prism::CodeChoiceLayer* Dictionary::QueryCodeChoiceLayer(
     std::string_view code,
     prism::CodeChoiceLayer* unprepared_layer) {
-  if (code_choice_layers_requested_)
+  if (code_choice_layers_) {
     return prism_->QueryPreparedCodeChoiceLayer(code, fuzzy_mask_,
                                                 code_choice_layers_.get());
+  }
   // Preserve the existing details API for callers that request an occasional
   // read without preparing the active workspace.
-  *unprepared_layer = prism_->BuildCodeChoiceLayer(
-      prism_->QueryCodeChoices(code), fuzzy_mask_, spelling_view());
+  int id = -1;
+  if (!prism_->GetValue(code, &id))
+    return nullptr;
+  *unprepared_layer =
+      prism_->BuildCodeChoiceLayer(id, fuzzy_mask_, spelling_view());
   return unprepared_layer;
 }
 

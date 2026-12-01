@@ -37,6 +37,8 @@ class TableTranslator : public Translator,
                             const Segment& segment,
                             vector<CodeChoiceDetail>* result) override;
   void PrepareCodeChoiceLayers() override;
+  bool AppliesToCodeChoice(const Segment& segment) override;
+  vector<string> CodeChoiceSyllables(const string& code) override;
   virtual bool Memorize(const CommitEntry& commit_entry);
   bool PrepareForReload() override { return FinishSession(); }
   bool PrepareSetting(const string& group,
