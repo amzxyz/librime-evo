@@ -277,6 +277,15 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool charset_rejected_auxiliary_ = false;
 };
 
+constexpr size_t kMinPrunedRunLength = 7;
+
+struct AmbiguousInitialRun {
+  size_t start;
+  size_t end;
+
+  size_t length() const { return end - start; }
+};
+
 class ScriptTranslation : public Translation {
  public:
   ScriptTranslation(ScriptTranslator* translator,
@@ -341,9 +350,10 @@ class ScriptTranslation : public Translation {
   void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
                      const an<QueryResult>& query_result,
                      bool auxiliary_fallback = false);
-  WordGraph PrepareForMakingSentence(Dictionary* dict,
-                                     UserDictionary* user_dict,
-                                     bool bound_initials);
+  WordGraph PrepareForMakingSentence(
+      Dictionary* dict,
+      UserDictionary* user_dict,
+      const vector<AmbiguousInitialRun>& ambiguous_runs);
   an<Sentence> MakeSentence(const WordGraph& graph);
   deque<an<Sentence>> MakeSentences(const WordGraph& graph);
 
@@ -1131,68 +1141,75 @@ static void RemoveExhaustedBuckets(const an<Collector>& collector) {
   }
 }
 
-static std::optional<SyllableGraph> BoundAmbiguousInitials(
-    const SyllableGraph& graph,
-    size_t start_pos,
-    bool composing_sentence = false) {
-  if (graph.has_auxiliary)
-    return std::nullopt;
-  constexpr size_t kMinAmbiguousReadings = 32;
-  constexpr size_t kMaxConsecutiveInitials = 3;
-  constexpr size_t kLookupInitials = 2;
-  auto has_complete_spelling = [](const auto& end) {
+static bool HasCompleteSpellingAfter(const EdgeMap::mapped_type& ends,
+                                     size_t pos) {
+  return std::any_of(ends.upper_bound(pos), ends.end(), [](const auto& end) {
     return std::any_of(end.second.begin(), end.second.end(),
                        [](const auto& spelling) {
                          return spelling.second.type < kCompletion;
                        });
-  };
-  size_t run = 0;
+  });
+}
+
+static vector<AmbiguousInitialRun> FindAmbiguousInitialRuns(
+    const SyllableGraph& graph) {
+  constexpr size_t kMinAmbiguousReadings = 32;
+  if (graph.input_length < kMinPrunedRunLength || graph.has_auxiliary)
+    return {};
+
+  vector<AmbiguousInitialRun> runs;
   size_t previous = 0;
-  size_t limit = 0;
-  const auto edges = graph.edges.lower_bound(start_pos);
-  for (auto it = edges; it != graph.edges.end(); ++it) {
-    const auto& [start, ends] = *it;
-    const auto shortest = ends.find(start + 1);
-    if (shortest == ends.end() ||
-        shortest->second.size() < kMinAmbiguousReadings ||
-        std::any_of(ends.upper_bound(start + 1), ends.end(),
-                    has_complete_spelling)) {
+  size_t run = 0;
+  for (const auto& [start, ends] : graph.edges) {
+    const auto single = ends.find(start + 1);
+    if (single == ends.end() || single->second.size() < kMinAmbiguousReadings ||
+        HasCompleteSpellingAfter(ends, start + 1)) {
       run = 0;
       continue;
     }
     run = run && previous + 1 == start ? run + 1 : 1;
     previous = start;
-    if (composing_sentence || run == kMaxConsecutiveInitials) {
-      // The full sentence is assembled from these local word lookups.
-      limit =
-          composing_sentence ? start + 1 : start + 1 - run + kLookupInitials;
-      break;
-    }
+    if (run == kMinPrunedRunLength)
+      runs.push_back({start + 1 - run, start + 1});
+    else if (run > kMinPrunedRunLength)
+      runs.back().end = start + 1;
   }
-  if (!limit || limit >= graph.interpreted_length)
+  return runs;
+}
+
+static std::optional<SyllableGraph> LimitWordLookup(
+    const SyllableGraph& graph,
+    size_t start,
+    const vector<AmbiguousInitialRun>& runs) {
+  auto next = std::upper_bound(
+      runs.begin(), runs.end(), start,
+      [](size_t pos, const AmbiguousInitialRun& run) { return pos < run.end; });
+  // Seven-key runs only disable predictive completions.
+  while (next != runs.end() && next->length() == kMinPrunedRunLength)
+    ++next;
+  if (next == runs.end())
     return std::nullopt;
-  // A complete spelling crossing the cutoff keeps the ordinary lookup path.
-  for (auto it = edges; it != graph.edges.end(); ++it) {
-    const auto& [start, ends] = *it;
-    if (start >= limit)
-      break;
-    if (std::any_of(ends.upper_bound(limit), ends.end(), has_complete_spelling))
+  const size_t window = next->length() == kMinPrunedRunLength + 1 ? 2 : 1;
+  const size_t end = std::min(next->end, std::max(start, next->start) + window);
+  if (end >= graph.interpreted_length)
+    return std::nullopt;
+  for (auto it = graph.edges.lower_bound(start);
+       it != graph.edges.end() && it->first < end; ++it) {
+    if (HasCompleteSpellingAfter(it->second, end))
       return std::nullopt;
   }
-  SyllableGraph prefix;
-  prefix.input_length = prefix.interpreted_length = limit;
-  for (auto it = graph.indices.lower_bound(start_pos);
-       it != graph.indices.end() && it->first < limit; ++it) {
-    const auto& [start, index] = *it;
-    auto& target = prefix.indices[start];
-    for (const auto& [id, spellings] : index) {
-      for (const auto* spelling : spellings) {
-        if (spelling->end_pos <= limit)
-          target[id].push_back(spelling);
-      }
-    }
+  // Bound the dictionary query; Poet still receives words from every position.
+  SyllableGraph slice;
+  slice.input_length = slice.interpreted_length = end;
+  for (auto it = graph.indices.lower_bound(start);
+       it != graph.indices.end() && it->first < end; ++it) {
+    auto& index = slice.indices[it->first];
+    for (const auto& [id, spellings] : it->second)
+      for (const auto* spelling : spellings)
+        if (spelling->end_pos <= end)
+          index[id].push_back(spelling);
   }
-  return prefix;
+  return slice;
 }
 
 static void RankUserPhrases(Dictionary& dictionary,
@@ -1233,11 +1250,16 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
       start_ + consumed + word_auxiliary_length() != end_of_input_) {
     return false;
   }
-  const auto bounded = word_auxiliary_ || auxiliary_words_only_
-                           ? std::nullopt
-                           : BoundAmbiguousInitials(syllable_graph, 0);
-  const auto& lookup_graph = bounded ? *bounded : syllable_graph;
-  bool predict_word = !word_auxiliary_ && !bounded &&
+  auto ambiguous_runs =
+      word_auxiliary_ || !auxiliary_suffix_.empty() || auxiliary_words_only_
+          ? vector<AmbiguousInitialRun>{}
+          : FindAmbiguousInitialRuns(syllable_graph);
+  const bool allow_prediction = ambiguous_runs.empty();
+  const auto limited = LimitWordLookup(syllable_graph, 0, ambiguous_runs);
+  if (!limited)
+    ambiguous_runs.clear();
+  const auto& lookup_graph = limited ? *limited : syllable_graph;
+  bool predict_word = !word_auxiliary_ && allow_prediction &&
                       translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
@@ -1338,7 +1360,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
     const auto graph =
-        PrepareForMakingSentence(dict, user_dict, bounded.has_value());
+        PrepareForMakingSentence(dict, user_dict, ambiguous_runs);
     if (max_sentences_ > 1)
       sentences_ = MakeSentences(graph);
     else {
@@ -1567,18 +1589,17 @@ void ScriptTranslation::EnrollEntries(
   }
 }
 
-WordGraph ScriptTranslation::PrepareForMakingSentence(Dictionary* dict,
-                                                      UserDictionary* user_dict,
-                                                      bool bound_initials) {
+WordGraph ScriptTranslation::PrepareForMakingSentence(
+    Dictionary* dict,
+    UserDictionary* user_dict,
+    const vector<AmbiguousInitialRun>& ambiguous_runs) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
   for (const auto& x : syllable_graph.edges) {
-    // Limit each word lookup while keeping the full input available to Poet.
-    const auto bounded =
-        bound_initials ? BoundAmbiguousInitials(syllable_graph, x.first, true)
-                       : std::nullopt;
-    const auto& lookup_graph = bounded ? *bounded : syllable_graph;
+    const auto limited =
+        LimitWordLookup(syllable_graph, x.first, ambiguous_runs);
+    const auto& lookup_graph = limited ? *limited : syllable_graph;
     auto& same_start_pos = graph[x.first];
     auto user_results = user_dict
                             ? user_dict->Lookup(lookup_graph, x.first,

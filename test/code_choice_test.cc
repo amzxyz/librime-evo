@@ -255,7 +255,7 @@ use_preset_vocabulary: false
     std::filesystem::remove(string(kSchema) + suffix);
 }
 
-TEST(CodeChoiceTest, AmbiguousInitialsComposeThroughFullSpellingSuffix) {
+TEST(CodeChoiceTest, AmbiguousInitialsUseSteppedLookupAndComposeSuffix) {
   constexpr auto kSchema = "ambiguous_initials_test";
   const path schema_path("ambiguous_initials_test.schema.yaml");
   std::ofstream(schema_path.c_str()) << R"YAML(schema:
@@ -270,6 +270,7 @@ speller:
 translator:
   dictionary: ambiguous_initials_test
   user_dict_mode: off
+  enable_word_completion: true
 build:
   $ambiguous_initials_test:
     type: dictionary
@@ -284,7 +285,13 @@ version: "1.0"
 use_preset_vocabulary: false
 ...
 好	hao	100
-甲乙	aa ab	100
+甲乙	aa ab	10000
+甲乙丙	aa ab ac	10000
+六字整词保留	aa ab ac ad ae af	100000
+七字整词仍保留	aa ab ac ad ae af ag	100000
+六字整词接个好	aa ab ac ad ae af hao	100000
+这是一个完整词组	aa ab ac ad ae af ag ah	100000
+这是一条九位长词组	aa ab ac ad ae af ag ah ba	100000
 )DICT";
     for (char first = 'a'; first <= 'd'; ++first) {
       for (char second = 'a'; second <= 'h'; ++second) {
@@ -301,7 +308,8 @@ use_preset_vocabulary: false
 
   api->set_option(session, "_auto_commit", True);
 
-  for (const string input : {"99999999", "999hao"}) {
+  for (const string input : {"999999", "9999999", "99999999", "999999999",
+                             "999999hao", "999999999hao"}) {
     api->clear_composition(session);
     for (const char key : input)
       ASSERT_TRUE(api->process_key(session, key, 0));
@@ -312,7 +320,33 @@ use_preset_vocabulary: false
     const string preview = context.commit_text_preview;
     api->free_context(&context);
     EXPECT_EQ(string::npos, preview.find('9')) << preview;
-    if (input == "999hao") {
+    if (input == "999999") {
+      EXPECT_EQ("六字整词保留", preview);
+    }
+    if (input == "9999999") {
+      EXPECT_EQ("七字整词仍保留", preview);
+    }
+    if (input == "999999hao") {
+      EXPECT_EQ("六字整词接个好", preview);
+    }
+    if (input == "9999999" || input == "99999999" || input == "999999999") {
+      RimeCandidateListIterator iter{};
+      ASSERT_TRUE(api->candidate_list_begin(session, &iter));
+      bool has_two = false;
+      bool has_three = false;
+      bool has_eight = false;
+      while (api->candidate_list_next(&iter)) {
+        const string candidate = iter.candidate.text;
+        has_two |= candidate == "甲乙";
+        has_three |= candidate == "甲乙丙";
+        has_eight |= candidate == "这是一个完整词组";
+      }
+      api->candidate_list_end(&iter);
+      EXPECT_FALSE(has_eight);
+      EXPECT_EQ(input.size() < 9, has_two);
+      EXPECT_EQ(input.size() == 7, has_three);
+    }
+    if (input == "999999999hao") {
       const string suffix = "好";
       ASSERT_GE(preview.size(), suffix.size());
       EXPECT_EQ(suffix, preview.substr(preview.size() - suffix.size()));
