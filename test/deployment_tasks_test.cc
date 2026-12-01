@@ -463,6 +463,71 @@ version: "1"
   api->destroy_session(session);
 }
 
+TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
+  std::ofstream(root_ / "workspace_prism.dict.yaml", std::ios::app)
+      << "妳\tni\t1000\n"
+         "好\thao\t100\n"
+         "吗\tma\t100\n"
+         "张\tzhang\t100\n"
+         "妳安\tni an\t100\n"
+         "安\tan\t100\n";
+  std::ofstream(root_ / "charset.tsv")
+      << "妳\tT\n你\ta\n好\ta\n吗\ta\n张\ta\n安\ta\n";
+  std::ofstream(root_ / "workspace_prism_aux.yaml") << "妳\tn\n";
+  std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
+  engine/processors: [speller, selector, express_editor]
+  engine/segmentors: [abc_segmentor]
+  engine/translators: [script_translator]
+  translator:
+    dictionary: workspace_prism
+    prism: shared
+    user_dict_mode: off
+    charset: charset
+    aux: workspace_aux_codes
+    direct_aux_mode: char
+    enable_completion: false
+  build/$workspace_prism/prism/$shared:
+    - xform/^ni$/wo/
+    - xform/^hao$/nz/
+    - abbrev/^ma$/h/
+    - xform/^zhang$/zh/
+  build/$workspace_prism_aux:
+    type: auxiliary
+    aux:
+      $workspace_aux_codes: ["aux|^n$|n|"]
+  build/$charset:
+    type: rewrite
+    files: [charset.tsv]
+  charset:
+    data: charset
+    rules:
+      - option: small
+        base: a
+)YAML";
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  const auto api = rime_get_api();
+  auto session = api->create_session();
+  ASSERT_NE(0, session);
+  ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
+  auto* context = Service::instance().GetSession(session)->context();
+
+  context->set_input("wonzh");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("妳张", context->GetSelectedCandidate()->text());
+  api->set_option(session, "small", true);
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("你好吗", context->GetSelectedCandidate()->text());
+  api->set_option(session, "small", false);
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("妳张", context->GetSelectedCandidate()->text());
+
+  api->set_option(session, "small", true);
+  context->set_input("woan");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("妳安", context->GetSelectedCandidate()->text());
+  api->destroy_session(session);
+}
+
 TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
   std::ofstream(root_ / "rewrite.tsv") << "你\t妳\n";
   std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:

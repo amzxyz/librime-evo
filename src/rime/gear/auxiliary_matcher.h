@@ -23,7 +23,8 @@ class AuxiliaryMatcher {
   void Lookup(const string& input, vector<AuxGraphMatch>* result);
   void Lookup(std::string_view input,
               const vector<Prism::Match>& prefixes,
-              vector<AuxGraphMatch>* result);
+              vector<AuxGraphMatch>* result,
+              const function<bool(const string&)>& accepts_character = {});
   bool LookupAuxiliary(const string& text, vector<string>* result);
   bool Match(const string& text, const string& input);
   bool MatchWord(const string& text, std::string_view code);

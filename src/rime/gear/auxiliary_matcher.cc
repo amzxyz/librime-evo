@@ -48,9 +48,11 @@ void AuxiliaryMatcher::Lookup(const string& input,
   Lookup(input, matches, result);
 }
 
-void AuxiliaryMatcher::Lookup(std::string_view input,
-                              const vector<Prism::Match>& prefixes,
-                              vector<AuxGraphMatch>* result) {
+void AuxiliaryMatcher::Lookup(
+    std::string_view input,
+    const vector<Prism::Match>& prefixes,
+    vector<AuxGraphMatch>* result,
+    const function<bool(const string&)>& accepts_character) {
   if (!primary_ || !primary_->loaded() || !database_ || !result)
     return;
   auto& prism = *primary_->prism();
@@ -87,14 +89,14 @@ void AuxiliaryMatcher::Lookup(std::string_view input,
     }
     if (bases.empty())
       continue;
-    database_->CommonPrefixLookup(string(input.substr(match.length)), &suffixes,
-                                  [&bases](const string& text) {
-                                    return std::any_of(
-                                        bases.begin(), bases.end(),
-                                        [&text](const BaseSpelling& base) {
-                                          return base.characters->count(text);
-                                        });
-                                  });
+    database_->CommonPrefixLookup(
+        string(input.substr(match.length)), &suffixes, [&](const string& text) {
+          return std::any_of(bases.begin(), bases.end(),
+                             [&text](const BaseSpelling& base) {
+                               return base.characters->count(text);
+                             }) &&
+                 (!accepts_character || accepts_character(text));
+        });
     for (const auto& base : bases) {
       for (const auto& suffix : suffixes) {
         // Character membership and spelling metadata belong to the same edge.

@@ -215,6 +215,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                     const string& input,
                     size_t start,
                     std::shared_ptr<AuxiliaryMatcher> auxiliary,
+                    const DictTextFilter& charset,
                     size_t word_auxiliary_length)
       : translator_(translator),
         input_(input),
@@ -229,11 +230,12 @@ class ScriptSyllabifier : public PhraseSyllabifier {
       syllabifier_.EnableCorrection(corrector);
     }
     if (auxiliary) {
+      // An AUX edge must have a usable character before it can affect pruning.
       syllabifier_.SetAuxiliaryLookup(
-          [auxiliary](std::string_view input,
-                      const vector<Prism::Match>& prefixes,
-                      vector<AuxGraphMatch>* out) {
-            auxiliary->Lookup(input, prefixes, out);
+          [auxiliary, charset](std::string_view input,
+                               const vector<Prism::Match>& prefixes,
+                               vector<AuxGraphMatch>* out) {
+            auxiliary->Lookup(input, prefixes, out, charset);
           });
     }
   }
@@ -287,6 +289,7 @@ class ScriptTranslation : public Translation {
             input,
             start,
             use_direct_char_aux ? translator->auxiliary_matcher() : nullptr,
+            charset,
             word_auxiliary ? word_auxiliary->code.size() : 0)),
         max_sentences_(max_sentences),
         sentence_cutoff_threshold_(sentence_cutoff_threshold),
