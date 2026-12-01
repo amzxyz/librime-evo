@@ -254,3 +254,79 @@ use_preset_vocabulary: false
                              ".short.prism.bin", ".table.bin", ".reverse.bin"})
     std::filesystem::remove(string(kSchema) + suffix);
 }
+
+TEST(CodeChoiceTest, AmbiguousInitialsComposeThroughFullSpellingSuffix) {
+  constexpr auto kSchema = "ambiguous_initials_test";
+  const path schema_path("ambiguous_initials_test.schema.yaml");
+  std::ofstream(schema_path.c_str()) << R"YAML(schema:
+  schema_id: ambiguous_initials_test
+  name: Ambiguous initials
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz9"
+translator:
+  dictionary: ambiguous_initials_test
+  user_dict_mode: off
+build:
+  $ambiguous_initials_test:
+    type: dictionary
+    prism:
+      - derive/^[a-d][a-h]$/9/
+)YAML";
+  {
+    std::ofstream dict("ambiguous_initials_test.dict.yaml");
+    dict << R"DICT(---
+name: ambiguous_initials_test
+version: "1.0"
+use_preset_vocabulary: false
+...
+好	hao	100
+甲乙	aa ab	100
+)DICT";
+    for (char first = 'a'; first <= 'd'; ++first) {
+      for (char second = 'a'; second <= 'h'; ++second) {
+        dict << "字" << first << second << '\t' << first << second << "\t100\n";
+      }
+    }
+  }
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+  auto* api = rime_get_api();
+  const auto session = api->create_session();
+  ASSERT_NE(0u, session);
+  ASSERT_TRUE(api->select_schema(session, kSchema));
+  api->set_option(session, "ascii_mode", False);
+
+  api->set_option(session, "_auto_commit", True);
+
+  for (const string input : {"99999999", "999hao"}) {
+    api->clear_composition(session);
+    for (const char key : input)
+      ASSERT_TRUE(api->process_key(session, key, 0));
+    EXPECT_STREQ(input.c_str(), api->get_input(session));
+    RIME_STRUCT(RimeContext, context);
+    ASSERT_TRUE(api->get_context(session, &context));
+    ASSERT_NE(nullptr, context.commit_text_preview);
+    const string preview = context.commit_text_preview;
+    api->free_context(&context);
+    EXPECT_EQ(string::npos, preview.find('9')) << preview;
+    if (input == "999hao") {
+      const string suffix = "好";
+      ASSERT_GE(preview.size(), suffix.size());
+      EXPECT_EQ(suffix, preview.substr(preview.size() - suffix.size()));
+    }
+    ASSERT_TRUE(api->select_candidate_on_current_page(session, 0));
+    RIME_STRUCT(RimeCommit, commit);
+    ASSERT_TRUE(api->get_commit(session, &commit));
+    EXPECT_STREQ(preview.c_str(), commit.text);
+    api->free_commit(&commit);
+    EXPECT_STREQ("", api->get_input(session));
+  }
+
+  api->destroy_session(session);
+  for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
+                             ".table.bin", ".reverse.bin"})
+    std::filesystem::remove(string(kSchema) + suffix);
+}

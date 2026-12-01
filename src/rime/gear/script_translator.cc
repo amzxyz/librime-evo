@@ -342,10 +342,10 @@ class ScriptTranslation : public Translation {
                      const an<QueryResult>& query_result,
                      bool auxiliary_fallback = false);
   WordGraph PrepareForMakingSentence(Dictionary* dict,
-                                     UserDictionary* user_dict);
-  an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
-  deque<an<Sentence>> MakeSentences(Dictionary* dict,
-                                    UserDictionary* user_dict);
+                                     UserDictionary* user_dict,
+                                     bool bound_initials);
+  an<Sentence> MakeSentence(const WordGraph& graph);
+  deque<an<Sentence>> MakeSentences(const WordGraph& graph);
 
   ScriptTranslator* translator_;
   Poet* poet_;
@@ -1132,7 +1132,9 @@ static void RemoveExhaustedBuckets(const an<Collector>& collector) {
 }
 
 static std::optional<SyllableGraph> BoundAmbiguousInitials(
-    const SyllableGraph& graph) {
+    const SyllableGraph& graph,
+    size_t start_pos,
+    bool composing_sentence = false) {
   if (graph.has_auxiliary)
     return std::nullopt;
   constexpr size_t kMinAmbiguousReadings = 32;
@@ -1147,7 +1149,9 @@ static std::optional<SyllableGraph> BoundAmbiguousInitials(
   size_t run = 0;
   size_t previous = 0;
   size_t limit = 0;
-  for (const auto& [start, ends] : graph.edges) {
+  const auto edges = graph.edges.lower_bound(start_pos);
+  for (auto it = edges; it != graph.edges.end(); ++it) {
+    const auto& [start, ends] = *it;
     const auto shortest = ends.find(start + 1);
     if (shortest == ends.end() ||
         shortest->second.size() < kMinAmbiguousReadings ||
@@ -1158,15 +1162,18 @@ static std::optional<SyllableGraph> BoundAmbiguousInitials(
     }
     run = run && previous + 1 == start ? run + 1 : 1;
     previous = start;
-    if (run == kMaxConsecutiveInitials) {
-      limit = start + 1 - run + kLookupInitials;
+    if (composing_sentence || run == kMaxConsecutiveInitials) {
+      // The full sentence is assembled from these local word lookups.
+      limit =
+          composing_sentence ? start + 1 : start + 1 - run + kLookupInitials;
       break;
     }
   }
   if (!limit || limit >= graph.interpreted_length)
     return std::nullopt;
   // A complete spelling crossing the cutoff keeps the ordinary lookup path.
-  for (const auto& [start, ends] : graph.edges) {
+  for (auto it = edges; it != graph.edges.end(); ++it) {
+    const auto& [start, ends] = *it;
     if (start >= limit)
       break;
     if (std::any_of(ends.upper_bound(limit), ends.end(), has_complete_spelling))
@@ -1174,9 +1181,9 @@ static std::optional<SyllableGraph> BoundAmbiguousInitials(
   }
   SyllableGraph prefix;
   prefix.input_length = prefix.interpreted_length = limit;
-  for (const auto& [start, index] : graph.indices) {
-    if (start >= limit)
-      break;
+  for (auto it = graph.indices.lower_bound(start_pos);
+       it != graph.indices.end() && it->first < limit; ++it) {
+    const auto& [start, index] = *it;
     auto& target = prefix.indices[start];
     for (const auto& [id, spellings] : index) {
       for (const auto* spelling : spellings) {
@@ -1228,7 +1235,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   }
   const auto bounded = word_auxiliary_ || auxiliary_words_only_
                            ? std::nullopt
-                           : BoundAmbiguousInitials(syllable_graph);
+                           : BoundAmbiguousInitials(syllable_graph, 0);
   const auto& lookup_graph = bounded ? *bounded : syllable_graph;
   bool predict_word = !word_auxiliary_ && !bounded &&
                       translator_->enable_word_completion() &&
@@ -1294,7 +1301,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  if (word_auxiliary_ || auxiliary_words_only_ || bounded)
+  if (word_auxiliary_ || auxiliary_words_only_)
     return !CheckEmpty();
 
   auto has_reliable_match = [&](const auto& collector, auto iter) {
@@ -1328,12 +1335,14 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
              << ", has_reliable_user_phrase: " << has_reliable_user_phrase
              << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
   // Make sentences when there is no reliable exact-matching phrase candidate.
-  if (has_at_least_two_syllables && !has_reliable_phrase &&
+  if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
+    const auto graph =
+        PrepareForMakingSentence(dict, user_dict, bounded.has_value());
     if (max_sentences_ > 1)
-      sentences_ = MakeSentences(dict, user_dict);
-    else if (max_sentences_) {
-      auto sentence = MakeSentence(dict, user_dict);
+      sentences_ = MakeSentences(graph);
+    else {
+      auto sentence = MakeSentence(graph);
       if (sentence)
         sentences_ = {sentence};
       else
@@ -1558,20 +1567,25 @@ void ScriptTranslation::EnrollEntries(
   }
 }
 
-WordGraph ScriptTranslation::PrepareForMakingSentence(
-    Dictionary* dict,
-    UserDictionary* user_dict) {
+WordGraph ScriptTranslation::PrepareForMakingSentence(Dictionary* dict,
+                                                      UserDictionary* user_dict,
+                                                      bool bound_initials) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
   for (const auto& x : syllable_graph.edges) {
+    // Limit each word lookup while keeping the full input available to Poet.
+    const auto bounded =
+        bound_initials ? BoundAmbiguousInitials(syllable_graph, x.first, true)
+                       : std::nullopt;
+    const auto& lookup_graph = bounded ? *bounded : syllable_graph;
     auto& same_start_pos = graph[x.first];
     auto user_results = user_dict
-                            ? user_dict->Lookup(syllable_graph, x.first,
+                            ? user_dict->Lookup(lookup_graph, x.first,
                                                 kMaxSyllablesForUserPhraseQuery)
                             : nullptr;
     auto system_results =
-        dict->Lookup(syllable_graph, x.first, &translator_->blacklist());
+        dict->Lookup(lookup_graph, x.first, &translator_->blacklist());
     if (system_results && charset_) {
       for (auto& [end, entries] : *system_results)
         entries.AddTextFilter(charset_);
@@ -1600,11 +1614,8 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
   return graph;
 }
 
-deque<an<Sentence>> ScriptTranslation::MakeSentences(
-    Dictionary* dict,
-    UserDictionary* user_dict) {
+deque<an<Sentence>> ScriptTranslation::MakeSentences(const WordGraph& graph) {
   const auto& syllable_graph = syllabifier_->syllable_graph();
-  WordGraph graph = PrepareForMakingSentence(dict, user_dict);
   auto sentences =
       poet_->MakeSentences(graph, syllable_graph.interpreted_length,
                            translator_->GetPrecedingText(start_),
@@ -1616,10 +1627,8 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
   return sentences;
 }
 
-an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
-                                             UserDictionary* user_dict) {
+an<Sentence> ScriptTranslation::MakeSentence(const WordGraph& graph) {
   const auto& syllable_graph = syllabifier_->syllable_graph();
-  WordGraph graph = PrepareForMakingSentence(dict, user_dict);
   if (auto sentence =
           poet_->MakeSentence(graph, syllable_graph.interpreted_length,
                               translator_->GetPrecedingText(start_))) {
