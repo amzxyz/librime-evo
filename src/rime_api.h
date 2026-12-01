@@ -174,6 +174,9 @@ typedef struct rime_candidate_preview_t {
 } RimeCandidatePreview;
 
 #define RIME_EVO_CODE_CHOICES 1
+#define RIME_EVO_CODE_CHOICE_DETAILS 1
+#define RIME_EVO_CODE_CHOICE_PREPARE 1
+#define RIME_EVO_CODE_CHOICE_PREWARM 1
 #define RIME_EVO_TYPE_GROUPS 1
 #define RIME_EVO_TYPE_OPTIONS 1
 #define RIME_EVO_SETTINGS 1
@@ -258,6 +261,11 @@ typedef struct rime_string_list_t {
   size_t size;
   char** list;
 } RimeStringList;
+
+typedef struct rime_code_choice_detail_t {
+  RimeCodeChoice choice;
+  char* display_code;  // optional original dictionary code for an exact choice
+} RimeCodeChoiceDetail;
 
 typedef struct rime_deployment_result_t {
   Bool success;
@@ -644,6 +652,20 @@ typedef struct RIME_FLAVORED(rime_api_t) {
                            char* label,
                            size_t label_size,
                            Bool* fixed);
+  //! Enumerate the current selection layer. Use select_code_choice to apply
+  //! one of these targets, then enumerate again for further refinements.
+  Bool (*get_code_choice_details)(RimeSessionId session_id,
+                                  RimeCodeChoiceDetail** choices,
+                                  size_t* count);
+  void (*free_code_choice_details)(RimeCodeChoiceDetail* choices, size_t count);
+  //! Opt the session into preparing layers at initialization and
+  //! schema/settings switches.
+  Bool (*prepare_code_choice_layers)(RimeSessionId session_id);
+  //! Read-only startup prewarm including layers for the restored
+  //! Prism/settings. Does not opt in future sessions; call
+  //! prepare_code_choice_layers to adopt.
+  Bool (*prewarm_schema_with_code_choices)(const char* schema_id,
+                                           RimeStringList* paths);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

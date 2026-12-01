@@ -111,6 +111,12 @@ string Service::InitialSchemaId() {
 }
 
 bool Service::PrewarmSchema(const string& schema_id, vector<string>* paths) {
+  return PrewarmSchema(schema_id, paths, false);
+}
+
+bool Service::PrewarmSchema(const string& schema_id,
+                            vector<string>* paths,
+                            bool prepare_code_choice_layers) {
   paths->clear();
   std::lock_guard<std::mutex> lock(prewarm_mutex_);
   if (disabled() || deployer_.IsDeployingSchemas())
@@ -118,7 +124,10 @@ bool Service::PrewarmSchema(const string& schema_id, vector<string>* paths) {
   const auto id = schema_id.empty() ? InitialSchemaId() : schema_id;
   if (id.empty() || !safe_path::ValidRelativeName(id) || id.front() == '.')
     return false;
-  if (prewarm_schema_ && prewarm_schema_->schema_id() == id) {
+  const bool same_schema =
+      prewarm_schema_ && prewarm_schema_->schema_id() == id;
+  if (same_schema &&
+      (!prepare_code_choice_layers || prewarm_code_choice_layers_)) {
     *paths = prewarm_paths_;
     return true;
   }
@@ -129,6 +138,7 @@ bool Service::PrewarmSchema(const string& schema_id, vector<string>* paths) {
   prewarm_pins_.clear();
   prewarm_schema_.reset();
   prewarm_paths_.clear();
+  prewarm_code_choice_layers_ = false;
   the<Schema> schema(new Schema(id));
   string compiled_id;
   if (!schema->config() ||
@@ -139,13 +149,15 @@ bool Service::PrewarmSchema(const string& schema_id, vector<string>* paths) {
   vector<path> files;
   {
     ReadOnlyResourceCollector collector(&files);
-    Engine::PrepareSchemaResources(schema.get(), &pins);
+    Engine::PrepareSchemaResources(schema.get(), &pins,
+                                   prepare_code_choice_layers);
   }
   for (const auto& file : files)
     paths->push_back(file.u8string());
   prewarm_schema_ = std::move(schema);
   prewarm_pins_ = std::move(pins);
   prewarm_paths_ = *paths;
+  prewarm_code_choice_layers_ = prepare_code_choice_layers;
   return true;
 }
 
@@ -154,6 +166,7 @@ void Service::ReleasePrewarm() {
   prewarm_pins_.clear();
   prewarm_schema_.reset();
   prewarm_paths_.clear();
+  prewarm_code_choice_layers_ = false;
 }
 
 SessionId Service::CreateSession() {

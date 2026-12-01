@@ -77,6 +77,22 @@ class CodeChoiceView {
 };
 
 // A read-only selection of descriptors in a particular Prism mapping.
+struct CodeChoiceLayerEntry {
+  string code;
+  string display_code;
+};
+
+using CodeChoiceLayer = vector<CodeChoiceLayerEntry>;
+
+class CodeChoiceLayers {
+ private:
+  friend class rime::Prism;
+  const Prism* owner_ = nullptr;
+  size_t generation_ = 0;
+  uint32_t enabled_fuzzy_ = 0;
+  map<uint32_t, CodeChoiceLayer> layers_;
+};
+
 class SpellingView {
  public:
   bool HasSpelling(SyllableId id, SpellingType max_type) const {
@@ -166,6 +182,16 @@ class Prism : public MappedFile {
   RIME_DLL bool HasCodeChoices() const;
   RIME_DLL prism::CodeChoiceView QueryCodeChoices(int spelling_id) const;
   RIME_DLL prism::CodeChoiceView QueryCodeChoices(std::string_view key) const;
+  prism::CodeChoiceLayer BuildCodeChoiceLayer(prism::CodeChoiceView choices,
+                                              uint32_t enabled_fuzzy,
+                                              const prism::SpellingView* view);
+  an<const prism::CodeChoiceLayers> PrepareCodeChoiceLayers(
+      uint32_t enabled_fuzzy,
+      const prism::SpellingView* view);
+  const prism::CodeChoiceLayer* QueryPreparedCodeChoiceLayer(
+      std::string_view code,
+      uint32_t enabled_fuzzy,
+      const prism::CodeChoiceLayers* layers) const;
   RIME_DLL uint32_t FuzzyMask(const vector<string>& groups) const;
   bool HasConditionalSpellings() const {
     return IsOpen() && format_ >= 8.0 && metadata_ &&
@@ -206,6 +232,7 @@ class Prism : public MappedFile {
   size_t spelling_generation_ = 0;
   std::mutex spelling_views_mutex_;
   map<uint32_t, weak<const prism::SpellingView>> spelling_views_;
+  map<uint32_t, weak<const prism::CodeChoiceLayers>> code_choice_layers_;
 };
 
 }  // namespace rime

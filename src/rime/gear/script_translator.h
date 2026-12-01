@@ -29,7 +29,8 @@ struct SyllableGraph;
 
 class ScriptTranslator : public Translator,
                          public Memory,
-                         public TranslatorOptions {
+                         public TranslatorOptions,
+                         public CodeChoiceDetailsProvider {
  public:
   ScriptTranslator(const Ticket& ticket);
   ~ScriptTranslator() override;
@@ -39,6 +40,10 @@ class ScriptTranslator : public Translator,
   void GetCodeChoices(const string& input,
                       const Segment& segment,
                       vector<CodeChoice>* result) override;
+  void GetCodeChoiceDetails(const string& input,
+                            const Segment& segment,
+                            vector<CodeChoiceDetail>* result) override;
+  void PrepareCodeChoiceLayers() override;
   bool SupportsAuxiliarySuffix() const override {
     return !auxiliary_type_.empty();
   }
@@ -86,6 +91,10 @@ class ScriptTranslator : public Translator,
   bool LearnFromCommit(Context* ctx, Memory* writer) override;
 
  private:
+  void CollectCodeChoices(const string& input,
+                          const Segment& segment,
+                          vector<CodeChoice>* choices,
+                          vector<CodeChoiceDetail>* details);
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
   DirectAuxMode GetDirectAuxMode() const;

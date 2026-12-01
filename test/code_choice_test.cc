@@ -1,6 +1,9 @@
 // Copyright RIME Developers
 // Distributed under the BSD License
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
+#include <rime/dict/dict_compiler.h>
 #include <rime/context.h>
 
 using namespace rime;
@@ -18,4 +21,109 @@ TEST(CodeChoiceTest, ReplaceInputPreservesSuffixAndNotifiesOnce) {
   EXPECT_FALSE(context.ReplaceInput(6, 8, "x"));
   EXPECT_FALSE(context.ReplaceInput(0, 3, "ni'"));
   EXPECT_EQ(1, updates);
+}
+
+TEST(CodeChoiceTest, NextLayerUsesCompiledKeysAndOriginalCodes) {
+  constexpr auto kSchema = "choice_layers_test";
+  const path schema_path("choice_layers_test.schema.yaml");
+  std::ofstream(schema_path.c_str()) << R"YAML(schema:
+  schema_id: choice_layers_test
+  name: Code choice layers
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  delimiter: "'"
+translator:
+  dictionary: choice_layers_test
+  user_dict_mode: off
+build:
+  $choice_layers_test:
+    type: dictionary
+    prism:
+      - derive/^[mn][a-d]$/64/
+      - derive/^m[a-d]$/mi/
+      - derive/^n[a-d]$/ni/
+      - xform/^ma$/m0/
+      - xform/^mb$/m7/
+      - xform/^mc$/m8/
+      - xform/^md$/m9/
+      - xform/^na$/n0/
+      - xform/^nb$/n7/
+      - xform/^nc$/n8/
+      - xform/^nd$/n9/
+)YAML";
+  std::ofstream("choice_layers_test.dict.yaml") << R"DICT(---
+name: choice_layers_test
+version: "1.0"
+use_preset_vocabulary: false
+...
+一	ma	100
+二	mb	100
+三	mc	100
+四	md	100
+五	na	100
+六	nb	100
+七	nc	100
+八	nd	100
+)DICT";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+  auto* api = rime_get_api();
+  RimeStringList paths{};
+  ASSERT_TRUE(api->prewarm_schema(kSchema, &paths));
+  api->free_string_list(&paths);
+  ASSERT_TRUE(api->prewarm_schema_with_code_choices(kSchema, &paths));
+  bool has_prism = false;
+  for (size_t i = 0; i < paths.size; ++i) {
+    has_prism |=
+        path(paths.list[i]).filename() == "choice_layers_test.prism.bin";
+  }
+  api->free_string_list(&paths);
+  EXPECT_TRUE(has_prism);
+  EXPECT_FALSE(std::filesystem::exists("choice_layers_test.userdb"));
+  const auto session_id = api->create_session();
+  ASSERT_NE(0u, session_id);
+  ASSERT_TRUE(api->select_schema(session_id, kSchema));
+  api->set_option(session_id, "ascii_mode", False);
+  ASSERT_TRUE(api->set_input(session_id, "64"));
+  RimeCodeChoiceDetail* layer = nullptr;
+  size_t count = 0;
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  ASSERT_EQ(2u, count);
+  EXPECT_STREQ("mi", layer[0].choice.label);
+  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_STREQ("ni", layer[1].choice.label);
+  api->free_code_choice_details(layer, count);
+
+  ASSERT_TRUE(api->prepare_code_choice_layers(session_id));
+  api->release_prewarm();
+  ASSERT_TRUE(api->prepare_code_choice_layers(session_id));
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  ASSERT_EQ(2u, count);
+  EXPECT_STREQ("mi", layer[0].choice.label);
+  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_STREQ("ni", layer[1].choice.label);
+
+  const auto& parent = layer[0].choice;
+  ASSERT_TRUE(api->select_code_choice(session_id, parent.start, parent.end,
+                                      parent.replacement));
+  api->free_code_choice_details(layer, count);
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+  ASSERT_EQ(4u, count);
+  EXPECT_STREQ("m9", layer[3].choice.label);
+  EXPECT_STREQ("md", layer[3].display_code);
+  const auto& child = layer[3].choice;
+  ASSERT_TRUE(api->select_code_choice(session_id, child.start, child.end,
+                                      child.replacement));
+  api->free_code_choice_details(layer, count);
+  RIME_STRUCT(RimeContext, context);
+  ASSERT_TRUE(api->get_context(session_id, &context));
+  ASSERT_GT(context.menu.num_candidates, 0);
+  EXPECT_STREQ("四", context.menu.candidates[0].text);
+  api->free_context(&context);
+  api->destroy_session(session_id);
+  for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
+                             ".table.bin", ".reverse.bin"})
+    std::filesystem::remove(string(kSchema) + suffix);
 }

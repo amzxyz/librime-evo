@@ -24,7 +24,8 @@ class UnityTableEncoder;
 
 class TableTranslator : public Translator,
                         public Memory,
-                        public TranslatorOptions {
+                        public TranslatorOptions,
+                        public CodeChoiceDetailsProvider {
  public:
   TableTranslator(const Ticket& ticket);
 
@@ -32,6 +33,10 @@ class TableTranslator : public Translator,
   void GetCodeChoices(const string& input,
                       const Segment& segment,
                       vector<CodeChoice>* result) override;
+  void GetCodeChoiceDetails(const string& input,
+                            const Segment& segment,
+                            vector<CodeChoiceDetail>* result) override;
+  void PrepareCodeChoiceLayers() override;
   virtual bool Memorize(const CommitEntry& commit_entry);
   bool PrepareForReload() override { return FinishSession(); }
   bool PrepareSetting(const string& group,

@@ -747,6 +747,26 @@ void Dictionary::SetFuzzyTypes(const vector<string>& groups) {
   spelling_view_ = std::move(view);
 }
 
+void Dictionary::PrepareCodeChoiceLayers() {
+  code_choice_layers_requested_ = true;
+  code_choice_layers_ =
+      prism_ ? prism_->PrepareCodeChoiceLayers(fuzzy_mask_, spelling_view())
+             : nullptr;
+}
+
+const prism::CodeChoiceLayer* Dictionary::QueryCodeChoiceLayer(
+    std::string_view code,
+    prism::CodeChoiceLayer* unprepared_layer) {
+  if (code_choice_layers_requested_)
+    return prism_->QueryPreparedCodeChoiceLayer(code, fuzzy_mask_,
+                                                code_choice_layers_.get());
+  // Preserve the existing details API for callers that request an occasional
+  // read without preparing the active workspace.
+  *unprepared_layer = prism_->BuildCodeChoiceLayer(
+      prism_->QueryCodeChoices(code), fuzzy_mask_, spelling_view());
+  return unprepared_layer;
+}
+
 size_t Dictionary::LookupWords(DictEntryIterator* result,
                                const string& str_code,
                                bool predictive,

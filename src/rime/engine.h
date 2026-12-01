@@ -29,6 +29,8 @@ class Engine : public Messenger {
   virtual void CommitText(string text) { sink_(text); }
   virtual void Compose(Context*) {}
   virtual void GetCodeChoices(vector<CodeChoice>*) {}
+  void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
+  bool PrepareCodeChoiceLayers();
 
   Schema* schema() const { return schema_.get(); }
   Context* context() const { return context_.get(); }
@@ -44,7 +46,9 @@ class Engine : public Messenger {
   RIME_DLL bool SelectSetting(const string& group, vector<string> values);
   // Open only immutable resources for the built-in translators/filters.
   // Pins are temporary and must be dropped before deployment or module unload.
-  static void PrepareSchemaResources(Schema* schema, vector<an<void>>* pins);
+  static void PrepareSchemaResources(Schema* schema,
+                                     vector<an<void>>* pins,
+                                     bool prepare_code_choice_layers);
 
  protected:
   Engine();

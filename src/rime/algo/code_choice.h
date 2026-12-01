@@ -14,6 +14,20 @@ struct CodeChoice {
   string replacement;
 };
 
+struct CodeChoiceDetail : CodeChoice {
+  string display_code;
+};
+
+// Translators can opt into details while retaining the original choice API.
+class CodeChoiceDetailsProvider {
+ public:
+  virtual ~CodeChoiceDetailsProvider() = default;
+  virtual void GetCodeChoiceDetails(const string& input,
+                                    const struct Segment& segment,
+                                    vector<CodeChoiceDetail>* result) = 0;
+  virtual void PrepareCodeChoiceLayers() = 0;
+};
+
 }  // namespace rime
 
 #endif  // RIME_CODE_CHOICE_H_

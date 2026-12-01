@@ -305,6 +305,30 @@ void TableTranslator::GetCodeChoices(const string& input,
   }
 }
 
+void TableTranslator::GetCodeChoiceDetails(const string& input,
+                                           const Segment& segment,
+                                           vector<CodeChoiceDetail>* result) {
+  if (input.empty() || !segment.HasAnyTagIn(tags_) || !engine_ || !dict_ ||
+      !SelectPrism(dict_.get(), engine_->context(), user_dict_.get()))
+    return;
+  string code = input;
+  boost::trim_right_if(code, boost::is_any_of(delimiters_));
+  prism::CodeChoiceLayer unprepared;
+  if (const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared)) {
+    for (const auto& item : *layer) {
+      result->push_back(
+          {{segment.start, segment.start + code.size(), item.code, item.code},
+           item.display_code});
+    }
+  }
+}
+
+void TableTranslator::PrepareCodeChoiceLayers() {
+  if (engine_ && dict_ &&
+      SelectPrism(dict_.get(), engine_->context(), user_dict_.get()))
+    dict_->PrepareCodeChoiceLayers();
+}
+
 an<Translation> TableTranslator::Query(const string& input,
                                        const Segment& segment) {
   if (!segment.HasAnyTagIn(tags_))

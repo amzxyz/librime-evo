@@ -74,6 +74,9 @@ class RIME_DLL Service {
   // Called on the same owner thread as session creation. Returns actual
   // read-only resource paths, even before the first input session exists.
   bool PrewarmSchema(const string& schema_id, vector<string>* paths);
+  bool PrewarmSchema(const string& schema_id,
+                     vector<string>* paths,
+                     bool prepare_code_choice_layers);
   void ReleasePrewarm();
 
   void SetNotificationHandler(const NotificationHandler& handler);
@@ -106,6 +109,7 @@ class RIME_DLL Service {
   the<Schema> prewarm_schema_;
   vector<an<void>> prewarm_pins_;
   vector<string> prewarm_paths_;
+  bool prewarm_code_choice_layers_ = false;
 };
 
 }  // namespace rime

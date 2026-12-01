@@ -581,6 +581,90 @@ bool Prism::Build(const Syllabary& syllabary,
   return true;
 }
 
+prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
+    prism::CodeChoiceView choices,
+    uint32_t enabled_fuzzy,
+    const prism::SpellingView* view) {
+  set<std::string_view> nested_keys;
+  for (size_t i = 0; i < choices.size(); ++i) {
+    const auto refinements = QueryCodeChoices(choices[i]);
+    for (size_t j = 0; j < refinements.size(); ++j)
+      nested_keys.insert(refinements[j]);
+  }
+  prism::CodeChoiceLayer layer;
+  for (size_t i = 0; i < choices.size(); ++i) {
+    const auto code = choices[i];
+    // Nested keys become the next layer only after the parent is applied.
+    if (nested_keys.count(code))
+      continue;
+    string display_code;
+    int spelling_id;
+    if (GetValue(code, &spelling_id)) {
+      auto it = QuerySpelling(spelling_id, enabled_fuzzy, view);
+      if (!it.exhausted()) {
+        const auto id = it.syllable_id();
+        for (it.Next(); !it.exhausted() && it.syllable_id() == id; it.Next()) {
+        }
+        if (it.exhausted())
+          display_code = GetSyllableById(id);
+      }
+    }
+    layer.push_back({string(code), std::move(display_code)});
+  }
+  return layer;
+}
+
+an<const prism::CodeChoiceLayers> Prism::PrepareCodeChoiceLayers(
+    uint32_t enabled_fuzzy,
+    const prism::SpellingView* view) {
+  if (!HasCodeChoices())
+    return nullptr;
+  std::lock_guard<std::mutex> lock(spelling_views_mutex_);
+  for (auto it = code_choice_layers_.begin();
+       it != code_choice_layers_.end();) {
+    if (auto existing = it->second.lock()) {
+      if (it->first == enabled_fuzzy)
+        return existing;
+      ++it;
+    } else {
+      it = code_choice_layers_.erase(it);
+    }
+  }
+
+  auto layers = New<prism::CodeChoiceLayers>();
+  layers->owner_ = this;
+  layers->generation_ = spelling_generation_;
+  layers->enabled_fuzzy_ = enabled_fuzzy;
+  const auto& words = metadata_->code_choices;
+  for (uint32_t id = 0; id < metadata_->num_spellings; ++id) {
+    const auto offset = words.at[id];
+    if (!offset || layers->layers_.count(offset))
+      continue;
+    const auto choices = QueryCodeChoices(id);
+    if (!choices.empty())
+      layers->layers_.emplace(
+          offset, BuildCodeChoiceLayer(choices, enabled_fuzzy, view));
+  }
+  code_choice_layers_[enabled_fuzzy] = layers;
+  return layers;
+}
+
+const prism::CodeChoiceLayer* Prism::QueryPreparedCodeChoiceLayer(
+    std::string_view code,
+    uint32_t enabled_fuzzy,
+    const prism::CodeChoiceLayers* layers) const {
+  int id = -1;
+  if (!layers || layers->owner_ != this ||
+      layers->generation_ != spelling_generation_ ||
+      layers->enabled_fuzzy_ != enabled_fuzzy || !HasCodeChoices() ||
+      !GetValue(code, &id) || id < 0 ||
+      static_cast<uint32_t>(id) >= metadata_->num_spellings)
+    return nullptr;
+  const auto offset = metadata_->code_choices.at[id];
+  const auto found = layers->layers_.find(offset);
+  return found == layers->layers_.end() ? nullptr : &found->second;
+}
+
 bool Prism::GetSyllabary(Syllabary* result) const {
   if (!result || !IsOpen() || !has_syllabary())
     return false;
@@ -758,6 +842,7 @@ void Prism::ResetSpellingViews() {
   std::lock_guard<std::mutex> lock(spelling_views_mutex_);
   ++spelling_generation_;
   spelling_views_.clear();
+  code_choice_layers_.clear();
 }
 
 bool Prism::MatchesSpellingView(const prism::SpellingView* view,

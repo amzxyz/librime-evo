@@ -1330,6 +1330,51 @@ static Bool RimeSelectCodeChoice(RimeSessionId session_id,
   return False;
 }
 
+static Bool RimePrepareCodeChoiceLayers(RimeSessionId session_id) {
+  auto session = Service::instance().GetSession(session_id);
+  return Bool(session && session->engine() &&
+              session->engine()->PrepareCodeChoiceLayers());
+}
+
+static Bool RimeGetCodeChoiceDetails(RimeSessionId session_id,
+                                     RimeCodeChoiceDetail** choices,
+                                     size_t* count) {
+  if (!choices || !count)
+    return False;
+  *choices = nullptr;
+  *count = 0;
+  auto session = Service::instance().GetSession(session_id);
+  if (!session || !session->engine())
+    return False;
+  vector<CodeChoiceDetail> result;
+  session->engine()->GetCodeChoiceDetails(&result);
+  if (result.empty())
+    return True;
+  auto* items = new RimeCodeChoiceDetail[result.size()]{};
+  for (size_t i = 0; i < result.size(); ++i) {
+    const auto& source = result[i];
+    items[i].choice = {source.start, source.end, dup_string(source.label),
+                       dup_string(source.replacement)};
+    items[i].display_code =
+        source.display_code.empty() ? nullptr : dup_string(source.display_code);
+  }
+  *choices = items;
+  *count = result.size();
+  return True;
+}
+
+static void RimeFreeCodeChoiceDetails(RimeCodeChoiceDetail* choices,
+                                      size_t count) {
+  if (!choices)
+    return;
+  for (size_t i = 0; i < count; ++i) {
+    delete[] choices[i].choice.label;
+    delete[] choices[i].choice.replacement;
+    delete[] choices[i].display_code;
+  }
+  delete[] choices;
+}
+
 static Bool RimeGetCandidatePreview(RimeSessionId session_id,
                                     RimeCandidatePreview* preview) {
   if (!preview || preview->data_size <= 0)
@@ -1537,13 +1582,16 @@ static Bool RimeGetInitialSchema(char* schema_id, size_t buffer_size) {
   }
 }
 
-static Bool RimePrewarmSchema(const char* schema_id, RimeStringList* paths) {
+static Bool RimePrewarmSchemaImpl(const char* schema_id,
+                                  RimeStringList* paths,
+                                  bool prepare_code_choice_layers) {
   if (!paths)
     return False;
   *paths = {};
   try {
     vector<string> files;
-    if (!Service::instance().PrewarmSchema(schema_id ? schema_id : "", &files))
+    if (!Service::instance().PrewarmSchema(schema_id ? schema_id : "", &files,
+                                           prepare_code_choice_layers))
       return False;
     CopyStringList(files, paths);
     return True;
@@ -1554,6 +1602,15 @@ static Bool RimePrewarmSchema(const char* schema_id, RimeStringList* paths) {
   }
   RimeFreeStringList(paths);
   return False;
+}
+
+static Bool RimePrewarmSchema(const char* schema_id, RimeStringList* paths) {
+  return RimePrewarmSchemaImpl(schema_id, paths, false);
+}
+
+static Bool RimePrewarmSchemaWithCodeChoices(const char* schema_id,
+                                             RimeStringList* paths) {
+  return RimePrewarmSchemaImpl(schema_id, paths, true);
 }
 
 static void RimeReleasePrewarm() {
@@ -1753,6 +1810,10 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.free_setting_values = &RimeFreeSettingValues;
     s_api.select_setting = &RimeSelectSetting;
     s_api.get_setting_info = &RimeGetSettingInfo;
+    s_api.get_code_choice_details = &RimeGetCodeChoiceDetails;
+    s_api.free_code_choice_details = &RimeFreeCodeChoiceDetails;
+    s_api.prepare_code_choice_layers = &RimePrepareCodeChoiceLayers;
+    s_api.prewarm_schema_with_code_choices = &RimePrewarmSchemaWithCodeChoices;
   }
   return &s_api;
 }

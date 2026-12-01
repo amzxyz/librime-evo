@@ -429,6 +429,13 @@ ScriptTranslator::~ScriptTranslator() = default;
 void ScriptTranslator::GetCodeChoices(const string& input,
                                       const Segment& segment,
                                       vector<CodeChoice>* result) {
+  CollectCodeChoices(input, segment, result, nullptr);
+}
+
+void ScriptTranslator::CollectCodeChoices(const string& input,
+                                          const Segment& segment,
+                                          vector<CodeChoice>* choices,
+                                          vector<CodeChoiceDetail>* details) {
   if (input.empty() || !segment.HasAnyTagIn(tags_) || canonicalizer_ ||
       !dict_ || !SelectPrism() || !dict_->loaded())
     return;
@@ -458,23 +465,44 @@ void ScriptTranslator::GetCodeChoices(const string& input,
       if (end <= begin)
         continue;
       const auto code = std::string_view(input).substr(begin, end - begin);
-      const auto choices = prism.QueryCodeChoices(code);
-      if (choices.empty())
-        continue;
-      for (size_t i = 0; i < choices.size(); ++i) {
-        string choice(choices[i]);
+      auto make_choice = [&](std::string_view label) {
         string replacement;
         if (begin && delimiters_.find(input[begin - 1]) == string::npos)
           replacement += delimiter;
-        replacement += choice;
+        replacement += label;
         if (end == input.size() || delimiters_.find(input[end]) == string::npos)
           replacement += delimiter;
-        result->push_back(
-            {segment.start + begin, segment.start + end, choice, replacement});
+        return CodeChoice{segment.start + begin, segment.start + end,
+                          string(label), std::move(replacement)};
+      };
+      if (details) {
+        prism::CodeChoiceLayer unprepared;
+        const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared);
+        if (!layer || layer->empty())
+          continue;
+        for (const auto& item : *layer)
+          details->push_back({make_choice(item.code), item.display_code});
+      } else {
+        const auto layer = prism.QueryCodeChoices(code);
+        if (layer.empty())
+          continue;
+        for (size_t i = 0; i < layer.size(); ++i)
+          choices->push_back(make_choice(layer[i]));
       }
       return;
     }
   }
+}
+
+void ScriptTranslator::GetCodeChoiceDetails(const string& input,
+                                            const Segment& segment,
+                                            vector<CodeChoiceDetail>* result) {
+  CollectCodeChoices(input, segment, nullptr, result);
+}
+
+void ScriptTranslator::PrepareCodeChoiceLayers() {
+  if (!canonicalizer_ && SelectPrism() && dict_->loaded())
+    dict_->PrepareCodeChoiceLayers();
 }
 
 an<Translation> ScriptTranslator::Query(const string& input,

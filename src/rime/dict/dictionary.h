@@ -126,6 +126,10 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   bool PreparePrism(const string& name);
   bool SetPrism(const string& name);
   void SetFuzzyTypes(const vector<string>& groups);
+  void PrepareCodeChoiceLayers();
+  const prism::CodeChoiceLayer* QueryCodeChoiceLayer(
+      std::string_view code,
+      prism::CodeChoiceLayer* unprepared_layer);
   uint32_t fuzzy_mask() const { return fuzzy_mask_; }
   const prism::SpellingView* spelling_view() const {
     return spelling_view_ && fuzzy_prism_ == prism_.get() &&
@@ -156,6 +160,8 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   vector<string> fuzzy_types_;
   uint32_t fuzzy_mask_ = 0;
   an<const prism::SpellingView> spelling_view_;
+  bool code_choice_layers_requested_ = false;
+  an<const prism::CodeChoiceLayers> code_choice_layers_;
 };
 
 class ResourceResolver;

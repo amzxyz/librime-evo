@@ -111,10 +111,14 @@ class ConcreteEngine : public Engine {
   virtual void CommitText(string text);
   virtual void Compose(Context* ctx);
   void GetCodeChoices(vector<CodeChoice>* result) override;
+  void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
+  bool PrepareCodeChoiceLayers();
   bool SelectConfiguredSwitch(const string& option, bool value);
   bool SelectConfiguredSetting(const string& group, vector<string> values);
 
  protected:
+  template <class Choice, class Query>
+  void CollectCodeChoices(vector<Choice>* result, Query query);
   bool ProcessKey(const KeyEvent& key_event, bool synthetic);
   void InitializeComponents();
   void InitializeOptions();
@@ -129,6 +133,9 @@ class ConcreteEngine : public Engine {
   void OnOptionUpdate(Context* ctx, const string& option);
   void OnPropertyUpdate(Context* ctx, const string& property);
   void InitializeRuntimeSettings();
+  bool RefreshCodeChoiceLayerCaches();
+
+  bool code_choice_layers_requested_ = false;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -145,6 +152,40 @@ class ConcreteEngine : public Engine {
 
 Engine* Engine::Create() {
   return new ConcreteEngine;
+}
+
+void Engine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
+  if (auto* engine = dynamic_cast<ConcreteEngine*>(this))
+    engine->GetCodeChoiceDetails(result);
+}
+
+bool Engine::PrepareCodeChoiceLayers() {
+  auto* engine = dynamic_cast<ConcreteEngine*>(this);
+  return engine && engine->PrepareCodeChoiceLayers();
+}
+
+bool ConcreteEngine::PrepareCodeChoiceLayers() {
+  code_choice_layers_requested_ = true;
+  return RefreshCodeChoiceLayerCaches();
+}
+
+bool ConcreteEngine::RefreshCodeChoiceLayerCaches() {
+  bool prepared = true;
+  for (auto& entry : translators_) {
+    if (!entry.enabled)
+      continue;
+    auto* provider =
+        dynamic_cast<CodeChoiceDetailsProvider*>(entry.component.get());
+    if (!provider)
+      continue;
+    try {
+      provider->PrepareCodeChoiceLayers();
+    } catch (const std::exception& e) {
+      prepared = false;
+      LOG(ERROR) << "cannot prepare code choice layers: " << e.what();
+    }
+  }
+  return prepared;
 }
 
 bool Engine::SelectSwitch(const string& option, bool value) {
@@ -229,6 +270,8 @@ void ConcreteEngine::RefreshOptionComponents(Context* ctx) {
   UpdateComponentConditions(segmentors_, ctx);
   UpdateComponentConditions(translators_, ctx);
   UpdateComponentConditions(filters_, ctx);
+  if (code_choice_layers_requested_)
+    RefreshCodeChoiceLayerCaches();
   if (ctx->IsComposing())
     ctx->RefreshNonConfirmedComposition();
 }
@@ -370,6 +413,30 @@ void ConcreteEngine::Compose(Context* ctx) {
 }
 
 void ConcreteEngine::GetCodeChoices(vector<CodeChoice>* result) {
+  CollectCodeChoices(result,
+                     [](Translator* translator, const string& input,
+                        const Segment& segment, vector<CodeChoice>* choices) {
+                       translator->GetCodeChoices(input, segment, choices);
+                     });
+}
+
+void ConcreteEngine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
+  CollectCodeChoices(result, [](Translator* translator, const string& input,
+                                const Segment& segment,
+                                vector<CodeChoiceDetail>* details) {
+    if (auto* provider = dynamic_cast<CodeChoiceDetailsProvider*>(translator)) {
+      provider->GetCodeChoiceDetails(input, segment, details);
+    } else {
+      vector<CodeChoice> choices;
+      translator->GetCodeChoices(input, segment, &choices);
+      for (auto& choice : choices)
+        details->push_back({std::move(choice), {}});
+    }
+  });
+}
+
+template <class Choice, class Query>
+void ConcreteEngine::CollectCodeChoices(vector<Choice>* result, Query query) {
   if (!result)
     return;
   result->clear();
@@ -384,7 +451,7 @@ void ConcreteEngine::GetCodeChoices(vector<CodeChoice>* result) {
     const auto code = input.substr(segment.start, segment.end - segment.start);
     for (auto& entry : translators_) {
       if (entry.enabled)
-        entry.component->GetCodeChoices(code, segment, result);
+        query(entry.component.get(), code, segment, result);
     }
     if (!result->empty())
       break;
@@ -547,6 +614,8 @@ void ConcreteEngine::ApplySchema(Schema* schema) {
   context_->Clear();
   context_->ClearTransientOptions();
   InitializeComponents();
+  if (code_choice_layers_requested_)
+    RefreshCodeChoiceLayerCaches();
   switcher_->SetActiveSchema(schema_->schema_id());
   message_sink_("schema", schema_->schema_id() + "/" + schema_->schema_name());
 }
@@ -676,7 +745,9 @@ inline bool ParseComponentSpec(const an<ConfigItem>& item,
   return true;
 }
 
-void Engine::PrepareSchemaResources(Schema* schema, vector<an<void>>* pins) {
+void Engine::PrepareSchemaResources(Schema* schema,
+                                    vector<an<void>>* pins,
+                                    bool prepare_code_choice_layers) {
   Config* config = schema ? schema->config() : nullptr;
   if (!config)
     return;
@@ -734,7 +805,28 @@ void Engine::PrepareSchemaResources(Schema* schema, vector<an<void>>* pins) {
             !name.empty()) {
           prepare(name, [&]() -> an<void> {
             an<Dictionary> dict(factory->Create(ticket));
-            return dict && dict->Load() ? dict : nullptr;
+            if (!dict || !dict->Load())
+              return nullptr;
+            if (prepare_code_choice_layers && dict->prism()->HasCodeChoices() &&
+                (!scripted || !config->GetList(ns + "/canonicalize"))) {
+              try {
+                vector<string> fuzzy;
+                string group, reference;
+                if (config->GetString(ns + "/fuzzy", &reference) &&
+                    ParseSettingReference(reference, &group)) {
+                  SettingGroupConfig setting;
+                  if (setting.Load(config, group))
+                    fuzzy = setting.RestoreValues(user.get(),
+                                                  schema->schema_id(), group);
+                }
+                dict->SetFuzzyTypes(fuzzy);
+                dict->PrepareCodeChoiceLayers();
+              } catch (const std::exception& ex) {
+                LOG(WARNING) << "code choice prewarm '" << ns
+                             << "' failed: " << ex.what();
+              }
+            }
+            return dict;
           });
         }
       }
