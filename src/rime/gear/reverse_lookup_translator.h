@@ -15,6 +15,7 @@ namespace rime {
 
 class Dictionary;
 class ReverseLookupDictionary;
+class Table;
 class TranslatorOptions;
 
 class ReverseLookupTranslator : public Translator {
@@ -34,7 +35,7 @@ class ReverseLookupTranslator : public Translator {
   bool syllable_lookup_ = false;
   the<Dictionary> dict_;
   the<ReverseLookupDictionary> rev_dict_;
-  the<Dictionary> rev_weight_dict_;
+  vector<of<Table>> rev_weight_tables_;
   the<TranslatorOptions> options_;
   string prefix_;
   string suffix_;

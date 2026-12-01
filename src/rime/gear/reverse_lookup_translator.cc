@@ -29,7 +29,7 @@ namespace rime {
 class ReverseLookupTranslation : public TableTranslation {
  public:
   ReverseLookupTranslation(ReverseLookupDictionary* dict,
-                           Dictionary* weight_dict,
+                           const vector<of<Table>>& weight_tables,
                            TranslatorOptions* options,
                            const string& input,
                            size_t start,
@@ -45,7 +45,7 @@ class ReverseLookupTranslation : public TableTranslation {
                          preedit,
                          std::move(iter)),
         dict_(dict),
-        weight_dict_(weight_dict),
+        weight_tables_(weight_tables),
         options_(options),
         quality_(quality) {}
   virtual an<Candidate> Peek();
@@ -53,7 +53,7 @@ class ReverseLookupTranslation : public TableTranslation {
 
  protected:
   ReverseLookupDictionary* dict_;
-  Dictionary* weight_dict_;
+  const vector<of<Table>>& weight_tables_;
   TranslatorOptions* options_;
   bool quality_;
 };
@@ -65,7 +65,7 @@ an<Candidate> ReverseLookupTranslation::Peek() {
   string tips;
   if (dict_) {
     if (dict_->ReverseLookup(entry->text, &tips)) {
-      SortReverseLookupCodesByWeight(entry->text, &tips, weight_dict_);
+      SortReverseLookupCodesByWeight(entry->text, &tips, weight_tables_);
     }
     if (options_) {
       options_->comment_formatter().Apply(&tips);
@@ -155,16 +155,8 @@ void ReverseLookupTranslator::Initialize() {
   config->GetString(name_space_ + "/target", &rev_target);
   Ticket rev_ticket(engine_, rev_target);
   rev_dict_.reset(rev_component->Create(rev_ticket));
-  if (rev_dict_) {
-    rev_dict_->Load();
-    // Read weights from the configured target dictionary. Evo may use
-    // multiple prisms, but the compiled tables retain their own syllable IDs.
-    if (auto component = Dictionary::Require("dictionary")) {
-      rev_weight_dict_.reset(component->Create(rev_ticket));
-      if (rev_weight_dict_ && !rev_weight_dict_->Load())
-        rev_weight_dict_.reset();
-    }
-  }
+  if (rev_dict_ && rev_dict_->Load())
+    rev_weight_tables_ = LoadReverseLookupWeightTables(rev_ticket);
 }
 
 an<Translation> ReverseLookupTranslator::Query(const string& input,
@@ -236,7 +228,7 @@ an<Translation> ReverseLookupTranslator::Query(const string& input,
   }
   if (!iter.exhausted()) {
     return Cached<ReverseLookupTranslation>(
-        rev_dict_.get(), rev_weight_dict_.get(), options_.get(), code,
+        rev_dict_.get(), rev_weight_tables_, options_.get(), code,
         segment.start, segment.end, preedit, std::move(iter), quality);
   }
   return nullptr;

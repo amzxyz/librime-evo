@@ -172,6 +172,7 @@ class DictionaryComponent : public Dictionary::Component {
   ~DictionaryComponent() override;
   Dictionary* Create(const Ticket& ticket) override;
   Dictionary* Create(string dict_name, string prism_name, vector<string> packs);
+  vector<of<Table>> LoadTables(const Ticket& ticket);
 
  private:
   string ResolvePrismName(Config* config,

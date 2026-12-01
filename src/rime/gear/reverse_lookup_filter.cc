@@ -52,13 +52,8 @@ void ReverseLookupFilter::Initialize() {
     if (rev_dict_ && !rev_dict_->Load()) {
       rev_dict_.reset();
     }
-    if (rev_dict_) {
-      if (auto component = Dictionary::Require("dictionary")) {
-        weight_dict_.reset(component->Create(ticket));
-        if (weight_dict_ && !weight_dict_->Load())
-          weight_dict_.reset();
-      }
-    }
+    if (rev_dict_)
+      weight_tables_ = LoadReverseLookupWeightTables(ticket);
   }
   if (Config* config = engine_->schema()->config()) {
     config->GetBool(name_space_ + "/overwrite_comment", &overwrite_comment_);
@@ -86,7 +81,7 @@ void ReverseLookupFilter::Process(const an<Candidate>& cand) {
     return;
   string codes;
   if (rev_dict_->ReverseLookup(phrase->text(), &codes)) {
-    SortReverseLookupCodesByWeight(phrase->text(), &codes, weight_dict_.get());
+    SortReverseLookupCodesByWeight(phrase->text(), &codes, weight_tables_);
     comment_formatter_.Apply(&codes);
     if (!codes.empty()) {
       if (overwrite_comment_ || cand->comment().empty()) {

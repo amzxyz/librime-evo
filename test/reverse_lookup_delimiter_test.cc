@@ -137,20 +137,17 @@ TEST(ReverseLookupDictionary, SortsReadingsAcrossEvoSupplementTables) {
   ASSERT_TRUE(supplement->Save());
   ASSERT_TRUE(supplement->Load());
 
-  const rime::vector<rime::string> packs{"supplement"};
   const rime::vector<rime::of<rime::Table>> tables{primary, supplement};
-  rime::Dictionary dictionary("reverse_lookup_weight_test", packs, tables,
-                              nullptr);
   rime::string codes = "ji qi";
-  rime::SortReverseLookupCodesByWeight("骑", &codes, &dictionary);
+  rime::SortReverseLookupCodesByWeight("骑", &codes, tables);
   EXPECT_EQ("qi ji", codes);
 
   codes = "ji xi qi";
-  rime::SortReverseLookupCodesByWeight("骑", &codes, &dictionary);
+  rime::SortReverseLookupCodesByWeight("骑", &codes, tables);
   EXPECT_EQ("qi ji xi", codes);
 
   codes = "ji qi";
-  rime::SortReverseLookupCodesByWeight("不存在", &codes, &dictionary);
+  rime::SortReverseLookupCodesByWeight("不存在", &codes, tables);
   EXPECT_EQ("ji qi", codes);
 
   supplement->Close();
@@ -203,6 +200,95 @@ TEST(ReverseLookupTranslator, HonorsSchemaDelimiter) {
   EXPECT_NE(std::string::npos, Candidates("`xian").find("西安"));
   // Before the fix a delimiter in the input terminated the lookup.
   EXPECT_NE(std::string::npos, Candidates("`xi'an").find("西安"));
+}
+
+TEST(ReverseLookup, UsesSupplementWeightsWithoutTargetPrism) {
+  std::ofstream("reverse_weight_source.dict.yaml")
+      << "---\nname: reverse_weight_source\nversion: '1'\n...\n"
+      << "骑\ta\t100\n";
+  std::ofstream("reverse_weight_target.dict.yaml")
+      << "---\nname: reverse_weight_target\nversion: '1'\n...\n"
+      << "骑\tja\t100\n骑\tji\t10\n骑\tqi\t1\n";
+  std::ofstream("reverse_weight_pack.dict.yaml") << "骑\tqi\t1000\n";
+  for (const rime::string name :
+       {"reverse_weight_source", "reverse_weight_target"}) {
+    rime::vector<rime::of<rime::Table>> tables{
+        rime::New<rime::Table>(rime::path{name + ".table.bin"})};
+    rime::vector<rime::string> packs;
+    if (name == "reverse_weight_target") {
+      packs.emplace_back("reverse_weight_pack");
+      tables.push_back(
+          rime::New<rime::Table>(rime::path{name + ".packs.table.bin"}));
+    }
+    rime::Dictionary dict(
+        name, std::move(packs), std::move(tables),
+        rime::New<rime::Prism>(rime::path{name + ".prism.bin"}));
+    dict.Remove();
+    rime::DictCompiler compiler(&dict);
+    ASSERT_TRUE(compiler.Compile(rime::path{}));
+  }
+  ASSERT_TRUE(std::filesystem::remove("reverse_weight_target.prism.bin"));
+  std::ofstream("reverse_weight_test.schema.yaml") << R"yaml(schema:
+  schema_id: reverse_weight_test
+  name: Reverse lookup weights
+engine:
+  processors: [recognizer, speller]
+  segmentors: [matcher, abc_segmentor]
+  translators: [table_translator, reverse_lookup_translator]
+  filters: [reverse_lookup_filter@weights]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+recognizer:
+  patterns:
+    reverse_lookup: '^`[a-z]*$'
+translator:
+  dictionary: reverse_weight_source
+  enable_user_dict: false
+  enable_sentence: false
+reverse_lookup:
+  dictionary: reverse_weight_source
+  prefix: "`"
+  target: weights
+weights:
+  dictionary: reverse_weight_target
+  tags: [abc]
+  overwrite_comment: true
+build:
+  $reverse_weight_target:
+    type: dictionary
+    packs: [reverse_weight_pack]
+)yaml";
+
+  auto* api = rime_get_api();
+  for (const char* input : {"a", "`a"}) {
+    SCOPED_TRACE(input);
+    const auto session = api->create_session();
+    ASSERT_NE(0, session);
+    EXPECT_TRUE(api->select_schema(session, "reverse_weight_test"));
+    for (const char* key = input; *key; ++key)
+      api->process_key(session, static_cast<unsigned char>(*key), 0);
+    RIME_STRUCT(RimeContext, ctx);
+    if (api->get_context(session, &ctx)) {
+      EXPECT_GT(ctx.menu.num_candidates, 0);
+      if (ctx.menu.num_candidates > 0) {
+        EXPECT_STREQ("骑", ctx.menu.candidates[0].text);
+        EXPECT_STREQ("qi ja ji", ctx.menu.candidates[0].comment);
+      }
+      api->free_context(&ctx);
+    } else {
+      ADD_FAILURE() << "Could not retrieve composition context";
+    }
+    api->destroy_session(session);
+  }
+  for (const rime::string name :
+       {"reverse_weight_source", "reverse_weight_target"}) {
+    for (const char* suffix : {".dict.yaml", ".table.bin", ".reverse.bin",
+                               ".prism.bin", ".packs.table.bin"}) {
+      std::filesystem::remove(name + suffix);
+    }
+  }
+  std::filesystem::remove("reverse_weight_pack.dict.yaml");
+  std::filesystem::remove("reverse_weight_test.schema.yaml");
 }
 
 TEST(ReverseLookupTranslator, PredictsVariableLengthSyllableSequences) {

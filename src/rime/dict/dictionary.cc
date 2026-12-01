@@ -1109,6 +1109,30 @@ an<Table> DictionaryComponent::GetTable(const string& resource_name) {
   return table;
 }
 
+vector<of<Table>> DictionaryComponent::LoadTables(const Ticket& ticket) {
+  if (!ticket.schema)
+    return {};
+  auto* config = ticket.schema->config();
+  string name;
+  if (!config->GetString(ticket.name_space + "/dictionary", &name) ||
+      !ResolveResourceReference(config, "dictionary", &name) || name.empty()) {
+    return {};
+  }
+  auto primary = GetTable(name);
+  if (!primary->IsOpen() && !primary->Load())
+    return {};
+  vector<of<Table>> tables{std::move(primary)};
+  if (auto definition = FindBuildResource(config, "dictionary", name)) {
+    auto packs = As<ConfigList>(definition->Get("packs"));
+    if (!packs || packs->empty())
+      return tables;
+  }
+  auto supplement = GetTable(name + ".packs");
+  if (supplement->IsOpen() || (supplement->Exists() && supplement->Load()))
+    tables.push_back(std::move(supplement));
+  return tables;
+}
+
 an<Prism> DictionaryComponent::GetPrism(const string& resource_name) {
   auto prism = prism_map_[resource_name].lock();
   if (!prism) {

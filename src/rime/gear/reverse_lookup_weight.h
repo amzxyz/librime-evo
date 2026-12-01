@@ -16,10 +16,16 @@
 
 namespace rime {
 
+inline vector<of<Table>> LoadReverseLookupWeightTables(const Ticket& ticket) {
+  auto* component =
+      dynamic_cast<DictionaryComponent*>(Dictionary::Require("dictionary"));
+  return component ? component->LoadTables(ticket) : vector<of<Table>>{};
+}
+
 inline void SortReverseLookupCodesByWeight(const string& text,
                                            string* codes,
-                                           Dictionary* dictionary) {
-  if (!codes || !dictionary || codes->find(' ') == string::npos)
+                                           const vector<of<Table>>& tables) {
+  if (!codes || tables.empty() || codes->find(' ') == string::npos)
     return;
 
   struct Reading {
@@ -38,7 +44,7 @@ inline void SortReverseLookupCodesByWeight(const string& text,
   bool any_weight = false;
   // A pack may have its own syllabary and syllable IDs, so resolve each
   // reading separately against each loaded table, not via the main prism.
-  for (const auto& table_ptr : dictionary->tables()) {
+  for (const auto& table_ptr : tables) {
     Table* table = table_ptr.get();
     if (!table || !table->IsOpen() || !table->metadata())
       continue;

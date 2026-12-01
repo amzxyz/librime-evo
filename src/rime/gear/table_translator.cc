@@ -209,51 +209,27 @@ bool LazyTableTranslation::FetchMoreUserPhrases() {
 bool LazyTableTranslation::FetchMoreTableEntries() {
   if (!dict_ || limit_ == 0)
     return false;
-  if (charset_) {
-    // Resume by raw dictionary position, not by the number of allowed words.
-    // A fully rejected initial batch must not hide later eligible matches.
-    size_t previous = iter_.entry_count();
-    do {
-      DictEntryIterator more;
-      const size_t keys = dict_->LookupWords(&more, input_, true, limit_);
-      if (keys < limit_)
-        limit_ = 0;
-      else
-        limit_ *= kExpandingFactor;
-      const size_t count = more.entry_count();
-      if (count > previous) {
-        more.Skip(previous);
-        if (!blacklist_->empty()) {
-          more.AddFilter([blacklist = blacklist_](an<DictEntry> entry) {
-            return entry && !blacklist->count(entry->text);
-          });
-        }
-        more.AddTextFilter(charset_);
-        user_rank::FilterPinnedStatic(&more, uter_);
-        iter_ = std::move(more);
-        previous = count;
-        if (!iter_.exhausted())
-          return true;
+  do {
+    const size_t previous = iter_.entry_count();
+    DictEntryIterator more;
+    if (dict_->LookupWords(&more, input_, true, limit_) < limit_)
+      limit_ = 0;
+    else
+      limit_ *= kExpandingFactor;
+    if (more.entry_count() > previous) {
+      // The prefix count refers to unfiltered entries in Prism lookup order.
+      more.Skip(previous);
+      if (!blacklist_->empty()) {
+        more.AddFilter([blacklist = blacklist_](an<DictEntry> entry) {
+          return entry && !blacklist->count(entry->text);
+        });
       }
-    } while (limit_ != 0);
-    return !iter_.exhausted();
-  }
-  size_t previous_entry_count = iter_.entry_count();
-  DLOG(INFO) << "fetching more table entries: limit = " << limit_
-             << ", count = " << previous_entry_count;
-  DictEntryIterator more;
-  if (dict_->LookupWords(&more, input_, true, limit_, blacklist_) < limit_) {
-    DLOG(INFO) << "all table entries obtained.";
-    limit_ = 0;  // no more try
-  } else {
-    limit_ *= kExpandingFactor;
-  }
-  if (more.entry_count() > previous_entry_count) {
-    more.Skip(previous_entry_count);
-    user_rank::FilterPinnedStatic(&more, uter_);
-    iter_ = std::move(more);
-  }
-  return true;
+      more.AddTextFilter(charset_);
+      user_rank::FilterPinnedStatic(&more, uter_);
+      iter_ = std::move(more);
+    }
+  } while (iter_.exhausted() && limit_ != 0);
+  return !iter_.exhausted();
 }
 
 // TableTranslator
