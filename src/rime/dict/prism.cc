@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <locale>
 #include <queue>
+#include <boost/algorithm/string/predicate.hpp>
 #include <rime/algo/algebra.h>
 #include <rime/dict/prism.h>
 
@@ -616,6 +618,18 @@ vector<SyllableId> Prism::ExactSpellingSyllables(
   return syllables;
 }
 
+string prism::CodeChoiceDisplay::Resolve(std::string_view source) const {
+  if (second.empty())
+    return string(first);
+  // Layouts can use ASCII case to distinguish keys that share a position.
+  const auto& locale = std::locale::classic();
+  const bool matches_first = boost::iequals(source, first, locale);
+  const bool matches_second = boost::iequals(source, second, locale);
+  if (matches_first == matches_second)
+    return {};
+  return string(matches_first ? second : first);
+}
+
 prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
     int spelling_id,
     uint32_t enabled_fuzzy,
@@ -644,9 +658,13 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
                                ExactSpellingSyllables(id, 0, nullptr));
     if (enabled_fuzzy && !confirmation && !is_refinement(source, syllables))
       continue;
-    string alias =
-        syllables.size() == 1 ? GetSyllableById(syllables.front()) : string{};
-    layer.push_back({string(code), std::move(alias), false, confirmation});
+    prism::CodeChoiceDisplay display{};
+    if (!syllables.empty() && syllables.size() <= 2) {
+      display.first = SyllableView(syllables.front());
+      if (syllables.size() == 2)
+        display.second = SyllableView(syllables.back());
+    }
+    layer.push_back({string(code), display, false, confirmation});
     if (enabled_fuzzy) {
       effective_sets.push_back(std::move(syllables));
     } else {
@@ -732,6 +750,10 @@ bool Prism::GetSyllabary(Syllabary* result) const {
 }
 
 string Prism::GetSyllableById(SyllableId id) const {
+  return string(SyllableView(id));
+}
+
+std::string_view Prism::SyllableView(SyllableId id) const {
   if (!IsOpen() || !metadata_ || id < 0 ||
       static_cast<size_t>(id) >= metadata_->syllabary.size)
     return {};

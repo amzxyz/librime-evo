@@ -76,10 +76,18 @@ class CodeChoiceView {
   size_t size_ = 0;
 };
 
+struct CodeChoiceDisplay {
+  // Dictionary codes borrowed from the Prism mapping during layer preparation.
+  std::string_view first;
+  std::string_view second;
+
+  string Resolve(std::string_view source) const;
+};
+
 // A read-only selection of descriptors in a particular Prism mapping.
 struct CodeChoiceLayerEntry {
   string code;
-  string display_code;
+  CodeChoiceDisplay display;
   bool nested;
   bool confirmation = false;
 };
@@ -228,6 +236,7 @@ class Prism : public MappedFile {
   prism::SpellingMap* spelling_map_ = nullptr;
 
  private:
+  std::string_view SyllableView(SyllableId id) const;
   void ResetSpellingViews();
   bool MatchesSpellingView(const prism::SpellingView* view,
                            uint32_t enabled_fuzzy) const;

@@ -92,7 +92,8 @@ Context::ReplaceInput 保留已确认前缀及剩余输入、调整光标并只�
 
 每条 `RimeCodeChoiceDetail` 都携带原始 `choice`，以及可空的
 `display_code`。所有参与的内置翻译器合计对应唯一词库码时，使用该词库码作为显示名。
-若对应多个词库码，`display_code` 为空，选项使用原始编码。
+若有两个词库码，且其中仅一个和当前输入码相同（忽略 ASCII 大小写），显示另一个。
+其余情况 `display_code` 为空，选项使用原始编码。
 前端可以自行选择原始标签或 `display_code`，选中时始终使用同一个
 `choice` 的区间和替换文本。释放时调用 `free_code_choice_details`。
 旧接口继续返回平铺结果，也适用同一套有效性校验。

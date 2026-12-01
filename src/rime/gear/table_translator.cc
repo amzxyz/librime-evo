@@ -295,7 +295,7 @@ void TableTranslator::GetCodeChoiceDetails(const string& input,
     for (const auto& item : *layer) {
       result->push_back(
           {{segment.start, segment.start + code.size(), item.code, item.code},
-           item.display_code,
+           item.display.Resolve(code),
            item.nested,
            false,
            item.confirmation});

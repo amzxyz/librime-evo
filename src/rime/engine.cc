@@ -517,17 +517,24 @@ void ReconcileCodeChoices(const string& input,
       std::remove_if(
           choices->begin(), choices->end(),
           [&](CodeChoiceDetail& choice) {
-            const auto& source =
-                lookup(choice.start, choice.end,
-                       input.substr(choice.start, choice.end - choice.start));
+            const auto source_code =
+                input.substr(choice.start, choice.end - choice.start);
+            const auto& source = lookup(choice.start, choice.end, source_code);
             const auto& target = lookup(choice.start, choice.end, choice.label);
             if (!IsRefinement(source, target, choice.confirmation))
               return true;
             set<string> display;
             for (const auto& syllables : target)
               display.insert(syllables.begin(), syllables.end());
-            choice.display_code =
-                display.size() == 1 ? *display.begin() : string{};
+            if (display.size() == 1) {
+              choice.display_code = *display.begin();
+            } else if (display.size() == 2) {
+              choice.display_code =
+                  prism::CodeChoiceDisplay{*display.begin(), *display.rbegin()}
+                      .Resolve(source_code);
+            } else {
+              choice.display_code.clear();
+            }
             return false;
           }),
       choices->end());

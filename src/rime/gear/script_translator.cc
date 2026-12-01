@@ -531,7 +531,7 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
       if (layer) {
         const bool additional_prefix = has_refinements;
         for (const auto& item : *layer) {
-          result->push_back({make_choice(item.code), item.display_code,
+          result->push_back({make_choice(item.code), item.display.Resolve(code),
                              item.nested, additional_prefix,
                              item.confirmation});
           has_refinements |= !item.confirmation;

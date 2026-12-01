@@ -33,7 +33,7 @@ engine:
   segmentors: [abc_segmentor]
   translators: [script_translator]
 speller:
-  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  alphabet: "abcdefghijklmnopqrstuvwxyzU0123456789"
   delimiter: "'"
 translator:
   dictionary: choice_layers_test
@@ -62,6 +62,10 @@ build:
       - xform/^nc$/n8/
       - xform/^nd$/n9/
       - fuzzy/^xc$/m0/variant
+      - derive/^(bu|bù|bū|bi)$/28/shared_key/
+      - derive/^(bu|bù|bū)$/bU/
+      - xform/^(bu|bù)$/bU0/
+      - xform/^bū$/bU7/
 )YAML";
   std::ofstream("choice_layers_test.dict.yaml") << R"DICT(---
 name: choice_layers_test
@@ -77,6 +81,10 @@ use_preset_vocabulary: false
 七	nc	100
 八	nd	100
 九	xc	100
+不	bù	100
+呗	bu	100
+逋	bū	100
+比	bi	100
 )DICT";
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
   auto* api = rime_get_api();
@@ -108,6 +116,30 @@ use_preset_vocabulary: false
       api->select_setting(session_id, kSchema, "fuzzy_types", nullptr, 0));
   RimeCodeChoiceDetail* layer = nullptr;
   size_t count = 0;
+  auto verify_dictionary_display = [&] {
+    ASSERT_TRUE(api->set_input(session_id, "28"));
+    ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+    ASSERT_EQ(2u, count);
+    EXPECT_STREQ("bU", layer[0].choice.label);
+    EXPECT_EQ(nullptr, layer[0].display_code);
+    ASSERT_TRUE(api->select_code_choice(session_id, layer[0].choice.start,
+                                        layer[0].choice.end,
+                                        layer[0].choice.replacement));
+    api->free_code_choice_details(layer, count);
+
+    ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
+    ASSERT_EQ(2u, count);
+    EXPECT_STREQ("bU0", layer[0].choice.label);
+    EXPECT_STREQ("bù", layer[0].display_code);
+    EXPECT_STREQ("bū", layer[1].display_code);
+    ASSERT_TRUE(api->select_code_choice(session_id, layer[0].choice.start,
+                                        layer[0].choice.end,
+                                        layer[0].choice.replacement));
+    api->free_code_choice_details(layer, count);
+    EXPECT_STREQ("bU0'", api->get_input(session_id));
+  };
+  verify_dictionary_display();
+
   ASSERT_TRUE(api->set_input(session_id, "640"));
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
@@ -128,6 +160,8 @@ use_preset_vocabulary: false
   ASSERT_TRUE(api->prepare_code_choice_layers(session_id));
   api->release_prewarm();
   ASSERT_TRUE(api->prepare_code_choice_layers(session_id));
+  verify_dictionary_display();
+  ASSERT_TRUE(api->set_input(session_id, "64"));
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
   EXPECT_STREQ("mi", layer[0].choice.label);
