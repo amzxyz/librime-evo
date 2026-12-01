@@ -35,8 +35,6 @@ engine:
 speller:
   alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
   delimiter: "'"
-  code_choice_format:
-    - xlit/mi/MI/
 translator:
   dictionary: choice_layers_test
   user_dict_mode: off
@@ -122,7 +120,8 @@ use_preset_vocabulary: false
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
   EXPECT_STREQ("mi", layer[0].choice.label);
-  EXPECT_STREQ("MI", layer[0].display_code);
+  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_EQ(nullptr, layer[1].display_code);
   EXPECT_STREQ("ni", layer[1].choice.label);
   api->free_code_choice_details(layer, count);
 
@@ -132,7 +131,8 @@ use_preset_vocabulary: false
   ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
   ASSERT_EQ(2u, count);
   EXPECT_STREQ("mi", layer[0].choice.label);
-  EXPECT_STREQ("MI", layer[0].display_code);
+  EXPECT_EQ(nullptr, layer[0].display_code);
+  EXPECT_EQ(nullptr, layer[1].display_code);
   EXPECT_STREQ("ni", layer[1].choice.label);
 
   const auto& parent = layer[0].choice;

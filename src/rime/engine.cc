@@ -11,7 +11,6 @@
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/context.h>
-#include <rime/algo/algebra.h>
 #include <rime/config/config_types.h>
 #include <rime/engine.h>
 #include <rime/config/resource_config.h>
@@ -140,7 +139,6 @@ class ConcreteEngine : public Engine {
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
   vector<CodeChoiceDetail> code_choices_;
-  the<Projection> code_choice_format_;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -502,7 +500,6 @@ bool IsRefinement(const TranslatorSpellings& broad,
 
 void ReconcileCodeChoices(const string& input,
                           const vector<CodeChoiceDetailsProvider*>& providers,
-                          Projection* display_format,
                           const Segment& segment,
                           vector<CodeChoiceDetail>* choices) {
   using Query = std::tuple<size_t, size_t, string>;
@@ -531,19 +528,6 @@ void ReconcileCodeChoices(const string& input,
               display.insert(syllables.begin(), syllables.end());
             choice.display_code =
                 display.size() == 1 ? *display.begin() : string{};
-            if (display_format && display.size() > 1) {
-              string common;
-              for (const auto& spelling : display) {
-                string label = spelling;
-                display_format->Apply(&label);
-                if (label.empty() || (!common.empty() && label != common)) {
-                  common.clear();
-                  break;
-                }
-                common = std::move(label);
-              }
-              choice.display_code = std::move(common);
-            }
             return false;
           }),
       choices->end());
@@ -607,10 +591,8 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
           code_choices_.push_back({std::move(choice), {}});
       }
     }
-    if ((providers.size() > 1 || code_choice_format_) &&
-        !dictionary_choices.empty()) {
-      ReconcileCodeChoices(input, providers, code_choice_format_.get(), segment,
-                           &dictionary_choices);
+    if (providers.size() > 1 && !dictionary_choices.empty()) {
+      ReconcileCodeChoices(input, providers, segment, &dictionary_choices);
     }
     for (auto& choice : dictionary_choices)
       code_choices_.push_back(std::move(choice));
@@ -659,16 +641,6 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
     std::stable_partition(
         code_choices_.begin(), code_choices_.end(),
         [](const auto& choice) { return choice.preferred && !choice.nested; });
-  }
-  if (code_choice_format_) {
-    for (auto& choice : code_choices_) {
-      if (!choice.display_code.empty())
-        continue;
-      string label = choice.label;
-      if (code_choice_format_->Apply(&label) && !label.empty() &&
-          label != choice.label)
-        choice.display_code = std::move(label);
-    }
   }
   code_choices_current_ = true;
   return code_choices_;
@@ -1152,7 +1124,6 @@ void ConcreteEngine::InitializeComponents() {
   filters_.clear();
   formatters_.clear();
   post_processors_.clear();
-  code_choice_format_.reset();
   context_->ClearSchemaOptions(schema_switches_);
   schema_switches_.clear();
 
@@ -1170,12 +1141,6 @@ void ConcreteEngine::InitializeComponents() {
   Config* config = schema_->config();
   if (!config)
     return;
-
-  if (auto rules = config->GetList("speller/code_choice_format")) {
-    auto format = make_unique<Projection>();
-    if (format->Load(rules))
-      code_choice_format_ = std::move(format);
-  }
 
   InitializeRuntimeSettings();
   InitializeOptions();

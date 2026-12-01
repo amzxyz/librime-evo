@@ -36,9 +36,9 @@ Script 的键按字典序排列，Darts Trie 的值与键序号（Spelling ID）
 无映射表、一对一或无严格子集的 Prism 不生成关联数据。普通词库、用户词、
 音节图、候选排序及辅助码匹配仍走原有链路。
 
-## Prism 7.0 二进制契约
+## Prism 中的编码筛选索引
 
-Metadata 原有字段保持原位，尾部新增两个 List（共 16 字节）：
+Prism 元数据用两个 List 保存筛选索引（共 16 字节），分别是
 `List<uint32_t> code_choices` 和 `List<char> code_choice_strings`。
 List 的 size 是元素数，at 为相对自身地址的 OffsetPtr。
 两个 List 均为空表示没有关联，属于已编译的合法状态。
@@ -51,8 +51,8 @@ List 的 size 是元素数，at 为相对自身地址的 OffsetPtr。
 关联数据直接保存在 Prism 内，无独立文件或反向 Trie 枚举。
 关联区大小随有效关系数量而变，索引存在时额外使用 4*N 字节的直接寻址表。
 
-旧格式仍可读取但无关联能力。部署检查 has_code_choice_format()，
-只升级旧 Prism，不因格式升级重建 Table / Reverse。切换 Prism 自动切换关联区。
+内核读取当前版本的 Prism。部署重建版本不匹配的 Prism，并复用有效的 Table 和 Reverse。
+切换 Prism 时同时切换关联区。
 
 ## C++ 接口
 
@@ -92,9 +92,7 @@ Context::ReplaceInput 保留已确认前缀及剩余输入、调整光标并只�
 
 每条 `RimeCodeChoiceDetail` 都携带原始 `choice`，以及可空的
 `display_code`。所有参与的内置翻译器合计对应唯一词库码时，使用该词库码作为显示名。
-多个词库码可以通过 `speller/code_choice_format` 投影到同一个显示名，
-例如 `vf` 对应的四种读音都显示成 `zhen`。如果仍有不同读音，
-该配置仍可直接转换选项的输入编码。
+若对应多个词库码，`display_code` 为空，选项使用原始编码。
 前端可以自行选择原始标签或 `display_code`，选中时始终使用同一个
 `choice` 的区间和替换文本。释放时调用 `free_code_choice_details`。
 旧接口继续返回平铺结果，也适用同一套有效性校验。
@@ -123,6 +121,6 @@ Context::ReplaceInput 保留已确认前缀及剩余输入、调整光标并只�
 ## 回归验证
 
 test/prism_test.cc：严格子集、交集拒绝、等价集合、不同长度、共享源、
-无关联、持久化读取以及旧格式读取；test/code_choice_test.cc：原始输入替换、
+无关联、持久化读取以及拒绝旧格式；test/code_choice_test.cc：原始输入替换、
 光标与尾部保留、通知次数。Android 需用 EVO SDK 的真实部署与 JNI 选择验证，
 不能将旧 SDK 返回空选项视为测试通过。

@@ -156,7 +156,6 @@ TEST_F(RimePrismTest, CodeChoicesUseCompiledSyllableSubsets) {
   EXPECT_EQ(expected, ReadChoices(prism.QueryCodeChoices("986")));
   ASSERT_TRUE(prism.Save());
   ASSERT_TRUE(prism.Load());
-  EXPECT_TRUE(prism.has_code_choice_format());
   EXPECT_TRUE(prism.HasCodeChoices());
   EXPECT_EQ(expected, ReadChoices(prism.QueryCodeChoices("986")));
   EXPECT_EQ(expected, ReadChoices(prism.QueryCodeChoices("alias")));
@@ -169,15 +168,19 @@ TEST_F(RimePrismTest, CodeChoicesUseCompiledSyllableSubsets) {
   ASSERT_TRUE(prism.GetValue("zuo", &id));
   EXPECT_TRUE(prism.QueryCodeChoices(id).empty());
 
-  // Older flags layouts must be rebuilt by the compiler.
+  // The loader only exposes indexes with the supported file layout.
   prism.Close();
-  {
-    std::fstream file(prism.file_path().c_str(),
-                      std::ios::in | std::ios::out | std::ios::binary);
-    ASSERT_TRUE(file);
-    file.write("Rime::Prism/6.0", 15);
+  for (const auto* format : {"Rime::Prism/7.0", "Rime::Prism/9.0"}) {
+    {
+      std::fstream file(prism.file_path().c_str(),
+                        std::ios::in | std::ios::out | std::ios::binary);
+      ASSERT_TRUE(file);
+      file.write(format, 15);
+    }
+    EXPECT_FALSE(prism.Load()) << format;
+    EXPECT_FALSE(prism.HasCodeChoices());
+    EXPECT_TRUE(prism.QueryCodeChoices("986").empty());
   }
-  EXPECT_FALSE(prism.Load());
   prism.Remove();
 }
 
@@ -229,7 +232,6 @@ TEST_F(RimePrismTest, NoCodeChoicesForIdentityOrEqualSets) {
   ASSERT_TRUE(prism.Build(syllables, &script));
   ASSERT_TRUE(prism.Save());
   ASSERT_TRUE(prism.Load());
-  EXPECT_TRUE(prism.has_code_choice_format());
   EXPECT_FALSE(prism.HasCodeChoices());
   EXPECT_TRUE(prism.QueryCodeChoices("23").empty());
   EXPECT_TRUE(prism.QueryCodeChoices("ab").empty());

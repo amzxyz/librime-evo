@@ -813,9 +813,7 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
         continue;
       string remaining_code;
       if (match.length > code_length) {
-        string syllable = prism_->has_syllabary()
-                              ? prism_->GetSyllableById(syllable_id)
-                              : primary_table()->GetSyllableById(syllable_id);
+        string syllable = prism_->GetSyllableById(syllable_id);
         if (syllable.length() > code_length)
           remaining_code = syllable.substr(code_length);
       }
@@ -862,8 +860,7 @@ bool Dictionary::Decode(const Code& code, vector<string>* result) {
     return false;
   result->clear();
   for (SyllableId c : code) {
-    string s = prism_->has_syllabary() ? prism_->GetSyllableById(c)
-                                       : primary_table()->GetSyllableById(c);
+    string s = prism_->GetSyllableById(c);
     if (s.empty())
       return false;
     result->push_back(s);
@@ -940,7 +937,7 @@ bool Dictionary::LoadBindings(Prism* prism, TableBindings* bindings) {
     return true;
   }
   Syllabary canonical;
-  if (prism->has_syllabary() && !prism->GetSyllabary(&canonical))
+  if (!prism->GetSyllabary(&canonical))
     return false;
   hash_map<string, SyllableId> ids;
   SyllableId next = 0;
@@ -953,7 +950,7 @@ bool Dictionary::LoadBindings(Prism* prism, TableBindings* bindings) {
     if (!tables[i]->GetSyllabary(&local))
       return false;
     actual.insert(local.begin(), local.end());
-    if (canonical.empty() || canonical == local)
+    if (canonical == local)
       continue;
     auto& mapping = code_maps[i];
     mapping.to_local.resize(canonical.size(), -1);
@@ -969,7 +966,7 @@ bool Dictionary::LoadBindings(Prism* prism, TableBindings* bindings) {
       mapping.to_local[found->second] = local_id++;
     }
   }
-  if (prism->has_syllabary() && canonical != actual) {
+  if (canonical != actual) {
     LOG(ERROR) << "table and prism code sets differ for dictionary '" << name_
                << "'";
     return false;

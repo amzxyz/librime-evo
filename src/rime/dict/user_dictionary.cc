@@ -395,9 +395,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
             DLOG(INFO) << "prefix match found for '" << prefix << "'.";
             if (syllabary_.empty()) {
               Syllabary syllabary;
-              if (!(prism_ && prism_->has_syllabary()
-                        ? prism_->GetSyllabary(&syllabary)
-                        : table_->GetSyllabary(&syllabary))) {
+              if (!prism_->GetSyllabary(&syllabary)) {
                 LOG(ERROR) << "failed to get syllabary for user dict: "
                            << name();
                 break;
@@ -804,15 +802,13 @@ bool UserDictionary::AbortPendingTransaction() {
 }
 
 bool UserDictionary::TranslateCodeToString(const Code& code, string* result) {
-  if (!table_ || !result)
+  if (!prism_ || !result)
     return false;
   result->clear();
   for (const SyllableId& syllable_id : code) {
     auto [found, inserted] = rev_syllabary_.try_emplace(syllable_id);
     if (inserted) {
-      found->second = prism_ && prism_->has_syllabary()
-                          ? prism_->GetSyllableById(syllable_id)
-                          : table_->GetSyllableById(syllable_id);
+      found->second = prism_->GetSyllableById(syllable_id);
     }
     const string& spelling = found->second;
     if (spelling.empty()) {

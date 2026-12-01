@@ -6,7 +6,6 @@
 // 2012-01-26 GONG Chen <chen.sst@gmail.com>  spelling algebra support
 //
 #include <algorithm>
-#include <cfloat>
 #include <cstring>
 #include <limits>
 #include <queue>
@@ -218,12 +217,6 @@ bool BuildCodeChoiceData(const Script* script,
 }  // namespace
 
 const char kPrismFormat[] = "Rime::Prism/8.0";
-const double kPrismFormatVersion = 8.0;
-
-const char kPrismFormatPrefix[] = "Rime::Prism/";
-const size_t kPrismFormatPrefixLen = sizeof(kPrismFormatPrefix) - 1;
-
-const char kDefaultAlphabet[] = "abcdefghijklmnopqrstuvwxyz";
 
 SpellingAccessor::SpellingAccessor(prism::SpellingMap* spelling_map,
                                    SyllableId spelling_id,
@@ -343,7 +336,6 @@ bool Prism::Load() {
   ResetSpellingViews();
   metadata_ = nullptr;
   spelling_map_ = nullptr;
-  format_ = 0.0;
   LOG(INFO) << "loading prism file: " << file_path();
 
   if (IsOpen())
@@ -354,41 +346,29 @@ bool Prism::Load() {
     return false;
   }
 
-  metadata_ = Find<prism::Metadata>(0);
-  if (!metadata_) {
+  auto* metadata = Find<prism::Metadata>(0);
+  if (!metadata) {
     LOG(ERROR) << "metadata not found.";
     Close();
     return false;
   }
-  if (strncmp(metadata_->format, kPrismFormatPrefix, kPrismFormatPrefixLen)) {
-    LOG(ERROR) << "invalid metadata.";
+  if (std::memcmp(metadata->format, kPrismFormat, sizeof(kPrismFormat)) != 0) {
+    LOG(INFO) << "unsupported prism format; expected " << kPrismFormat;
     Close();
     return false;
   }
-  format_ = atof(&metadata_->format[kPrismFormatPrefixLen]);
-
-  // 版本檢查: 強制重構舊版本
-  if (format_ < kPrismFormatVersion - DBL_EPSILON) {
-    LOG(INFO) << "prism format " << format_ << " is too old. upgrading to "
-              << kPrismFormatVersion;
-    Close();
-    return false;
-  }
-
-  char* array = metadata_->double_array.get();
+  char* array = metadata->double_array.get();
   if (!array) {
     LOG(ERROR) << "double array image not found.";
     Close();
     return false;
   }
-  size_t array_size = metadata_->double_array_size;
+  size_t array_size = metadata->double_array_size;
   LOG(INFO) << "found double array image of size " << array_size << ".";
   trie_->set_array(array, array_size);
 
-  spelling_map_ = NULL;
-  if (format_ > 1.0 - DBL_EPSILON) {
-    spelling_map_ = metadata_->spelling_map.get();
-  }
+  metadata_ = metadata;
+  spelling_map_ = metadata->spelling_map.get();
   return true;
 }
 
@@ -409,7 +389,6 @@ bool Prism::Build(const Syllabary& syllabary,
   ResetSpellingViews();
   metadata_ = nullptr;
   spelling_map_ = nullptr;
-  format_ = 0.0;
   // building double-array trie
   size_t num_syllables = syllabary.size();
   size_t num_spellings = script ? script->size() : syllabary.size();
@@ -493,7 +472,6 @@ bool Prism::Build(const Syllabary& syllabary,
   metadata->num_syllables = num_syllables;
   metadata->num_spellings = num_spellings;
   metadata->max_key_length = max_key_length;
-  metadata_ = metadata;
   metadata->has_packs = has_packs;
   auto codes = Allocate<String>(syllabary.size());
   if (!codes)
@@ -598,7 +576,6 @@ bool Prism::Build(const Syllabary& syllabary,
       }
     }
     metadata->spelling_map = spelling_map;
-    spelling_map_ = spelling_map;
   }
   if (!choice_data.words.empty()) {
     auto words = Allocate<uint32_t>(choice_data.words.size());
@@ -618,7 +595,8 @@ bool Prism::Build(const Syllabary& syllabary,
   // at last, complete the metadata
   std::strncpy(metadata->format, kPrismFormat,
                prism::Metadata::kFormatMaxLength);
-  format_ = 8.0;
+  metadata_ = metadata;
+  spelling_map_ = metadata->spelling_map.get();
   return true;
 }
 
@@ -746,7 +724,7 @@ const prism::CodeChoiceLayer* Prism::QueryPreparedCodeChoiceLayer(
 }
 
 bool Prism::GetSyllabary(Syllabary* result) const {
-  if (!result || !IsOpen() || !has_syllabary())
+  if (!result || !IsOpen() || !metadata_)
     return false;
   for (const auto& code : metadata_->syllabary)
     result->insert(code.c_str());
@@ -754,7 +732,7 @@ bool Prism::GetSyllabary(Syllabary* result) const {
 }
 
 string Prism::GetSyllableById(SyllableId id) const {
-  if (!IsOpen() || !has_syllabary() || id < 0 ||
+  if (!IsOpen() || !metadata_ || id < 0 ||
       static_cast<size_t>(id) >= metadata_->syllabary.size)
     return {};
   return metadata_->syllabary.at[id].c_str();
@@ -802,6 +780,8 @@ void Prism::ExpandSearch(std::string_view key,
   if (!result)
     return;
   result->clear();
+  if (!IsOpen() || !metadata_)
+    return;
   const bool conditional = HasConditionalSpellings();
   const bool prepared = MatchesSpellingView(view, enabled_fuzzy);
   auto eligible = [&](int id) {
@@ -829,8 +809,7 @@ void Prism::ExpandSearch(std::string_view key,
     if (limit && ++count >= limit)
       return;
   }
-  const char* alphabet =
-      (format_ > 1.0 - DBL_EPSILON) ? metadata_->alphabet : kDefaultAlphabet;
+  const char* alphabet = metadata_->alphabet;
   std::queue<node_t> q;
   q.emplace(node_pos, key_pos);
   while (!q.empty()) {
@@ -854,7 +833,7 @@ void Prism::ExpandSearch(std::string_view key,
 }
 
 bool Prism::HasCodeChoices() const {
-  return IsOpen() && has_code_choice_format() && metadata_ &&
+  return IsOpen() && metadata_ &&
          metadata_->code_choices.size > metadata_->num_spellings &&
          metadata_->code_choices.at && metadata_->code_choice_strings.at;
 }

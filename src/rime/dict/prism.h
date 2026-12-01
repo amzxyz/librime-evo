@@ -200,8 +200,7 @@ class Prism : public MappedFile {
       const prism::CodeChoiceLayers* layers) const;
   RIME_DLL uint32_t FuzzyMask(const vector<string>& groups) const;
   bool HasConditionalSpellings() const {
-    return IsOpen() && format_ >= 8.0 && metadata_ &&
-           metadata_->fuzzy_groups.size > 0;
+    return IsOpen() && metadata_ && metadata_->fuzzy_groups.size > 0;
   }
   RIME_DLL SpellingAccessor QuerySpelling(SyllableId spelling_id,
                                           uint32_t enabled_fuzzy = 0);
@@ -212,10 +211,8 @@ class Prism : public MappedFile {
       uint32_t enabled_fuzzy);
   size_t spelling_generation() const { return spelling_generation_; }
 
-  bool has_syllabary() const { return format_ >= 6.0; }
-  bool has_code_choice_format() const { return format_ >= 7.0; }
   bool has_packs() const {
-    return has_syllabary() && metadata_ && metadata_->has_packs;
+    return IsOpen() && metadata_ && metadata_->has_packs;
   }
   RIME_DLL bool GetSyllabary(Syllabary* result) const;
   RIME_DLL string GetSyllableById(SyllableId id) const;
@@ -229,7 +226,6 @@ class Prism : public MappedFile {
   the<Darts::DoubleArray> trie_;
   prism::Metadata* metadata_ = nullptr;
   prism::SpellingMap* spelling_map_ = nullptr;
-  double format_ = 0.0;
 
  private:
   void ResetSpellingViews();
