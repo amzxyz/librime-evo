@@ -619,10 +619,12 @@ bool DictCompiler::Compile(const path& schema_file) {
         const auto& formula = rule->str();
         checksum.process_bytes(formula.c_str(), formula.size() + 1);
         // Older compilers could accept xlit's trailing field without using it.
-        if (!uses_shared_key && formula.size() > 4 &&
-            formula.compare(0, 4, "xlit") == 0) {
-          const auto delimiter = formula[4];
-          auto end = formula.find(delimiter, 5);
+        const size_t op = formula.compare(0, 4, "xlit") == 0     ? 4
+                          : formula.compare(0, 6, "derive") == 0 ? 6
+                                                                 : 0;
+        if (!uses_shared_key && op && formula.size() > op) {
+          const auto delimiter = formula[op];
+          auto end = formula.find(delimiter, op + 1);
           if (end != string::npos)
             end = formula.find(delimiter, end + 1);
           if (end != string::npos) {
@@ -635,7 +637,7 @@ bool DictCompiler::Compile(const path& schema_file) {
       }
     }
     if (uses_shared_key) {
-      constexpr char kSharedKeyIndex[] = "shared_key";
+      constexpr char kSharedKeyIndex[] = "shared_key_confirmations";
       checksum.process_bytes(kSharedKeyIndex, sizeof(kSharedKeyIndex));
     }
     const uint32_t algebra_checksum = checksum.checksum();

@@ -61,20 +61,25 @@ bool BuildCodeChoiceData(const Script* script,
                          const map<string, SyllableId>& syllable_to_id,
                          const vector<const char*>& keys,
                          CodeChoiceData* data) {
-  if (!script || std::none_of(script->begin(), script->end(),
-                              [](const Script::value_type& entry) {
-                                return entry.second.size() > 1;
-                              }))
+  if (!script ||
+      std::none_of(script->begin(), script->end(),
+                   [](const Script::value_type& entry) {
+                     return entry.second.size() > 1 ||
+                            (!entry.second.empty() &&
+                             entry.second.front().properties.shared_key);
+                   }))
     return true;
 
   struct Group {
     vector<SyllableId> ids;
     vector<size_t> refinements;
     size_t representative;
+    bool has_shared_key = false;
   };
   const size_t invalid = static_cast<size_t>(-1);
   const size_t max_offset = (std::numeric_limits<uint32_t>::max)();
   vector<size_t> group_by_spelling(keys.size(), invalid);
+  vector<bool> shared_keys(keys.size());
   vector<Group> groups;
   hash_map<vector<SyllableId>, size_t> group_ids;
   size_t spelling_id = 0;
@@ -107,6 +112,10 @@ bool BuildCodeChoiceData(const Script* script,
     const auto group = inserted.first->second;
     if (selectable && groups[group].representative == invalid)
       groups[group].representative = index;
+    if (!selectable) {
+      groups[group].has_shared_key = true;
+      shared_keys[index] = true;
+    }
     group_by_spelling[index] = group;
   }
 
@@ -143,7 +152,10 @@ bool BuildCodeChoiceData(const Script* script,
       }
     }
   }
-  if (!has_refinements)
+  if (!has_refinements &&
+      std::none_of(groups.begin(), groups.end(), [invalid](const auto& group) {
+        return group.has_shared_key && group.representative != invalid;
+      }))
     return true;
   if (keys.size() >= max_offset)
     return false;
@@ -153,16 +165,18 @@ bool BuildCodeChoiceData(const Script* script,
   // Equal source sets and repeated target strings share storage.
   data->words.resize(keys.size());
   vector<uint32_t> list_offsets(groups.size());
+  vector<uint32_t> shared_offsets(groups.size());
   vector<size_t> string_offsets(groups.size(), invalid);
-  for (size_t i = 0; i < groups.size(); ++i) {
-    const auto& targets = groups[i].refinements;
-    if (targets.empty())
-      continue;
-    if (targets.size() >= max_offset - data->words.size())
+  auto write_list = [&](const vector<size_t>& targets, size_t confirmation,
+                        uint32_t& list_offset) {
+    const size_t count = targets.size() + (confirmation != invalid);
+    if (!count)
+      return true;
+    if (count >= max_offset - data->words.size())
       return false;
-    list_offsets[i] = static_cast<uint32_t>(data->words.size());
-    data->words.push_back(static_cast<uint32_t>(targets.size()));
-    for (size_t target : targets) {
+    list_offset = static_cast<uint32_t>(data->words.size());
+    data->words.push_back(static_cast<uint32_t>(count));
+    auto append = [&](size_t target) {
       auto& offset = string_offsets[target];
       if (offset == invalid) {
         const char* key = keys[groups[target].representative];
@@ -173,12 +187,30 @@ bool BuildCodeChoiceData(const Script* script,
         data->strings.insert(data->strings.end(), key, key + bytes);
       }
       data->words.push_back(static_cast<uint32_t>(offset));
+      return true;
+    };
+    if (confirmation != invalid && !append(confirmation))
+      return false;
+    for (size_t target : targets) {
+      if (!append(target))
+        return false;
     }
+    return true;
+  };
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    if (!write_list(group.refinements, invalid, list_offsets[i]))
+      return false;
+    if (group.has_shared_key && group.representative != invalid &&
+        !write_list(group.refinements, i, shared_offsets[i]))
+      return false;
   }
   for (size_t i = 0; i < keys.size(); ++i) {
     const size_t group = group_by_spelling[i];
     if (group != invalid)
-      data->words[i] = list_offsets[group];
+      data->words[i] = shared_keys[i] && shared_offsets[group]
+                           ? shared_offsets[group]
+                           : list_offsets[group];
   }
   return true;
 }
@@ -613,9 +645,7 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
   const auto choices = QueryCodeChoices(spelling_id);
   if (choices.empty())
     return {};
-  const auto source =
-      enabled_fuzzy ? ExactSpellingSyllables(spelling_id, enabled_fuzzy, view)
-                    : vector<SyllableId>{};
+  const auto source = ExactSpellingSyllables(spelling_id, enabled_fuzzy, view);
   auto is_refinement = [](const auto& broad, const auto& narrow) {
     return !narrow.empty() && broad.size() > narrow.size() &&
            std::includes(broad.begin(), broad.end(), narrow.begin(),
@@ -630,11 +660,15 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
     if (!GetValue(code, &id))
       continue;
     auto syllables = ExactSpellingSyllables(id, enabled_fuzzy, view);
-    if (enabled_fuzzy && !is_refinement(source, syllables))
+    const bool confirmation =
+        !source.empty() && syllables == source &&
+        (!enabled_fuzzy || ExactSpellingSyllables(spelling_id, 0, nullptr) ==
+                               ExactSpellingSyllables(id, 0, nullptr));
+    if (enabled_fuzzy && !confirmation && !is_refinement(source, syllables))
       continue;
     string alias =
         syllables.size() == 1 ? GetSyllableById(syllables.front()) : string{};
-    layer.push_back({string(code), std::move(alias), false});
+    layer.push_back({string(code), std::move(alias), false, confirmation});
     if (enabled_fuzzy) {
       effective_sets.push_back(std::move(syllables));
     } else {
@@ -644,6 +678,8 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
     }
   }
   for (size_t i = 0; i < layer.size(); ++i) {
+    if (layer[i].confirmation)
+      continue;
     if (enabled_fuzzy) {
       layer[i].nested =
           std::any_of(effective_sets.begin(), effective_sets.end(),

@@ -21,6 +21,7 @@
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/rewrite_store.h>
 #include <rime/gear/grammar.h>
+#include <rime/gear/translator_commons.h>
 #include <rime/filter.h>
 #include <rime/formatter.h>
 #include <rime/key_event.h>
@@ -462,8 +463,31 @@ bool ConcreteEngine::HasCodeChoice(size_t start,
 namespace {
 using TranslatorSpellings = vector<vector<string>>;
 
-bool IsStrictRefinement(const TranslatorSpellings& broad,
-                        const TranslatorSpellings& narrow) {
+struct PreferredChoice {
+  size_t start = 0;
+  size_t end = 0;
+  string reading;
+};
+
+PreferredChoice GetPreferredChoice(const Segment& segment, size_t start) {
+  auto phrase = As<Phrase>(
+      Candidate::GetGenuineCandidate(segment.GetSelectedCandidate()));
+  if (phrase) {
+    const auto spans = phrase->spans();
+    const auto& vertices = spans.vertices();
+    // The graph consumes leading delimiters as part of the next edge.
+    const auto end = std::upper_bound(vertices.begin(), vertices.end(), start);
+    if (end != vertices.begin() && end != vertices.end()) {
+      return {start, *end,
+              phrase->SyllableReading(std::prev(end) - vertices.begin())};
+    }
+  }
+  return {};
+}
+
+bool IsRefinement(const TranslatorSpellings& broad,
+                  const TranslatorSpellings& narrow,
+                  bool allow_equivalent = false) {
   bool strict = false;
   bool has_target = false;
   for (size_t i = 0; i < broad.size(); ++i) {
@@ -473,11 +497,13 @@ bool IsStrictRefinement(const TranslatorSpellings& broad,
                        narrow[i].end()))
       return false;
   }
-  return strict && has_target;
+  return has_target && (strict || allow_equivalent);
 }
 
 void ReconcileCodeChoices(const string& input,
                           const vector<CodeChoiceDetailsProvider*>& providers,
+                          Projection* display_format,
+                          const Segment& segment,
                           vector<CodeChoiceDetail>* choices) {
   using Query = std::tuple<size_t, size_t, string>;
   map<Query, TranslatorSpellings> spellings;
@@ -498,24 +524,52 @@ void ReconcileCodeChoices(const string& input,
                 lookup(choice.start, choice.end,
                        input.substr(choice.start, choice.end - choice.start));
             const auto& target = lookup(choice.start, choice.end, choice.label);
-            if (!IsStrictRefinement(source, target))
+            if (!IsRefinement(source, target, choice.confirmation))
               return true;
             set<string> display;
             for (const auto& syllables : target)
               display.insert(syllables.begin(), syllables.end());
             choice.display_code =
                 display.size() == 1 ? *display.begin() : string{};
+            if (display_format && display.size() > 1) {
+              string common;
+              for (const auto& spelling : display) {
+                string label = spelling;
+                display_format->Apply(&label);
+                if (label.empty() || (!common.empty() && label != common)) {
+                  common.clear();
+                  break;
+                }
+                common = std::move(label);
+              }
+              choice.display_code = std::move(common);
+            }
             return false;
           }),
       choices->end());
+  if (choices->empty())
+    return;
+  const auto first = std::min_element(
+      choices->begin(), choices->end(),
+      [](const auto& a, const auto& b) { return a.start < b.start; });
+  const auto preferred = GetPreferredChoice(segment, first->start);
   for (auto& choice : *choices) {
     const auto& target = lookup(choice.start, choice.end, choice.label);
+    choice.preferred =
+        !preferred.reading.empty() && choice.start == preferred.start &&
+        choice.end == preferred.end &&
+        std::any_of(target.begin(), target.end(), [&](const auto& readings) {
+          return std::binary_search(readings.begin(), readings.end(),
+                                    preferred.reading);
+        });
+    if (choice.confirmation)
+      continue;
     choice.nested =
         std::any_of(choices->begin(), choices->end(), [&](const auto& parent) {
           return choice.start == parent.start && choice.end == parent.end &&
                  (choice.additional_prefix || !parent.additional_prefix) &&
-                 IsStrictRefinement(
-                     lookup(parent.start, parent.end, parent.label), target);
+                 IsRefinement(lookup(parent.start, parent.end, parent.label),
+                              target);
         });
   }
 }
@@ -553,8 +607,11 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
           code_choices_.push_back({std::move(choice), {}});
       }
     }
-    if (providers.size() > 1 && !dictionary_choices.empty())
-      ReconcileCodeChoices(input, providers, &dictionary_choices);
+    if ((providers.size() > 1 || code_choice_format_) &&
+        !dictionary_choices.empty()) {
+      ReconcileCodeChoices(input, providers, code_choice_format_.get(), segment,
+                           &dictionary_choices);
+    }
     for (auto& choice : dictionary_choices)
       code_choices_.push_back(std::move(choice));
     if (!code_choices_.empty())
@@ -583,6 +640,8 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
           previous.display_code.clear();
         previous.nested &= it->nested;
         previous.additional_prefix &= it->additional_prefix;
+        previous.confirmation |= it->confirmation;
+        previous.preferred |= it->preferred;
       } else {
         if (unique_end != it)
           *unique_end = std::move(*it);
@@ -593,6 +652,13 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
     std::stable_partition(
         code_choices_.begin(), code_choices_.end(),
         [](const auto& choice) { return !choice.additional_prefix; });
+    std::stable_partition(
+        code_choices_.begin(), code_choices_.end(), [](const auto& choice) {
+          return choice.confirmation && !choice.additional_prefix;
+        });
+    std::stable_partition(
+        code_choices_.begin(), code_choices_.end(),
+        [](const auto& choice) { return choice.preferred && !choice.nested; });
   }
   if (code_choice_format_) {
     for (auto& choice : code_choices_) {

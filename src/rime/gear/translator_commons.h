@@ -47,6 +47,7 @@ class PhraseSyllabifier {
   virtual ~PhraseSyllabifier() = default;
 
   virtual Spans Syllabify(const Phrase* phrase) = 0;
+  virtual string SyllableReading(SyllableId) { return {}; }
 };
 
 //
@@ -88,6 +89,11 @@ class Phrase : public Candidate {
   }
   Spans spans() {
     return syllabifier_ ? syllabifier_->Syllabify(this) : Spans();
+  }
+  string SyllableReading(size_t index) {
+    return syllabifier_ && index < matching_code_size()
+               ? syllabifier_->SyllableReading(code()[index])
+               : string{};
   }
 
  protected:

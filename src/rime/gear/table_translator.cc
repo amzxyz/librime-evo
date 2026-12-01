@@ -296,7 +296,9 @@ void TableTranslator::GetCodeChoiceDetails(const string& input,
       result->push_back(
           {{segment.start, segment.start + code.size(), item.code, item.code},
            item.display_code,
-           item.nested});
+           item.nested,
+           false,
+           item.confirmation});
     }
   }
 }

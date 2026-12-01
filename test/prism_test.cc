@@ -201,8 +201,12 @@ TEST_F(RimePrismTest, SharedKeySpellingsAreSourcesWithOrdinaryTargets) {
   ASSERT_TRUE(prism.Load());
   EXPECT_EQ((vector<string>{"a", "b", "z"}),
             ReadChoices(prism.QueryCodeChoices("2")));
-  EXPECT_EQ((vector<string>{"a", "b"}),
+  EXPECT_EQ((vector<string>{"z", "a", "b"}),
             ReadChoices(prism.QueryCodeChoices("20")));
+  EXPECT_EQ((vector<string>{"z", "a", "b"}),
+            ReadChoices(prism.QueryCodeChoices("21")));
+  EXPECT_EQ((vector<string>{"a", "b"}),
+            ReadChoices(prism.QueryCodeChoices("z")));
   int id = -1;
   ASSERT_TRUE(prism.GetValue("2", &id));
   set<SyllableId> readings;

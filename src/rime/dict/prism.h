@@ -81,6 +81,7 @@ struct CodeChoiceLayerEntry {
   string code;
   string display_code;
   bool nested;
+  bool confirmation = false;
 };
 
 using CodeChoiceLayer = vector<CodeChoiceLayerEntry>;

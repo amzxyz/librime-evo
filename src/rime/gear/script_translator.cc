@@ -8,6 +8,7 @@
 //
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <stack>
 #include <cmath>
 #include <string_view>
@@ -247,6 +248,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   }
 
   virtual Spans Syllabify(const Phrase* phrase);
+  string SyllableReading(SyllableId id) override;
   size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
   string GetPreeditString(const Phrase& cand) const;
   string GetOriginalSpelling(const Phrase& cand) const;
@@ -482,6 +484,7 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
   for (const auto& start : graph.edges) {
     const size_t initial_count = result->size();
+    bool has_refinements = false;
     size_t begin = start.first;
     while (begin < input.size() &&
            delimiters_.find(input[begin]) != string::npos)
@@ -499,6 +502,9 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
         --end;
       if (end <= begin)
         continue;
+      const bool delimited =
+          end != edge->first ||
+          (end < input.size() && delimiters_.find(input[end]) != string::npos);
       const auto code = std::string_view(input).substr(begin, end - begin);
       auto make_choice = [&](std::string_view label) {
         string replacement;
@@ -512,12 +518,17 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
       };
       prism::CodeChoiceLayer unprepared;
       const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared);
-      if (!layer || layer->empty())
-        continue;
-      const bool additional_prefix = result->size() != initial_count;
-      for (const auto& item : *layer)
-        result->push_back({make_choice(item.code), item.display_code,
-                           item.nested, additional_prefix});
+      if (layer) {
+        const bool additional_prefix = has_refinements;
+        for (const auto& item : *layer) {
+          result->push_back({make_choice(item.code), item.display_code,
+                             item.nested, additional_prefix,
+                             item.confirmation});
+          has_refinements |= !item.confirmation;
+        }
+      }
+      if (delimited)
+        break;
     }
     if (result->size() != initial_count)
       return;
@@ -883,6 +894,19 @@ Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
   return result;
 }
 
+string ScriptSyllabifier::SyllableReading(SyllableId id) {
+  return translator_->SyllableReading(id);
+}
+
+string ScriptTranslator::SyllableReading(SyllableId id) {
+  Code code;
+  code.push_back(id);
+  vector<string> syllables;
+  return dict_ && dict_->Decode(code, &syllables) && !syllables.empty()
+             ? std::move(syllables.front())
+             : string{};
+}
+
 vector<size_t> ScriptSyllabifier::SyllableVertices(const Code& code,
                                                    size_t begin,
                                                    size_t end,
@@ -1107,6 +1131,63 @@ static void RemoveExhaustedBuckets(const an<Collector>& collector) {
   }
 }
 
+static std::optional<SyllableGraph> BoundAmbiguousInitials(
+    const SyllableGraph& graph) {
+  if (graph.has_auxiliary)
+    return std::nullopt;
+  constexpr size_t kMinAmbiguousReadings = 32;
+  constexpr size_t kMaxConsecutiveInitials = 3;
+  constexpr size_t kLookupInitials = 2;
+  auto has_complete_spelling = [](const auto& end) {
+    return std::any_of(end.second.begin(), end.second.end(),
+                       [](const auto& spelling) {
+                         return spelling.second.type < kCompletion;
+                       });
+  };
+  size_t run = 0;
+  size_t previous = 0;
+  size_t limit = 0;
+  for (const auto& [start, ends] : graph.edges) {
+    const auto shortest = ends.find(start + 1);
+    if (shortest == ends.end() ||
+        shortest->second.size() < kMinAmbiguousReadings ||
+        std::any_of(ends.upper_bound(start + 1), ends.end(),
+                    has_complete_spelling)) {
+      run = 0;
+      continue;
+    }
+    run = run && previous + 1 == start ? run + 1 : 1;
+    previous = start;
+    if (run == kMaxConsecutiveInitials) {
+      limit = start + 1 - run + kLookupInitials;
+      break;
+    }
+  }
+  if (!limit || limit >= graph.interpreted_length)
+    return std::nullopt;
+  // A complete spelling crossing the cutoff keeps the ordinary lookup path.
+  for (const auto& [start, ends] : graph.edges) {
+    if (start >= limit)
+      break;
+    if (std::any_of(ends.upper_bound(limit), ends.end(), has_complete_spelling))
+      return std::nullopt;
+  }
+  SyllableGraph prefix;
+  prefix.input_length = prefix.interpreted_length = limit;
+  for (const auto& [start, index] : graph.indices) {
+    if (start >= limit)
+      break;
+    auto& target = prefix.indices[start];
+    for (const auto& [id, spellings] : index) {
+      for (const auto* spelling : spellings) {
+        if (spelling->end_pos <= limit)
+          target[id].push_back(spelling);
+      }
+    }
+  }
+  return prefix;
+}
+
 static void RankUserPhrases(Dictionary& dictionary,
                             const an<DictEntryCollector>& system,
                             const an<UserDictEntryCollector>& users,
@@ -1145,17 +1226,21 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
       start_ + consumed + word_auxiliary_length() != end_of_input_) {
     return false;
   }
-  bool predict_word = !word_auxiliary_ &&
+  const auto bounded = word_auxiliary_ || auxiliary_words_only_
+                           ? std::nullopt
+                           : BoundAmbiguousInitials(syllable_graph);
+  const auto& lookup_graph = bounded ? *bounded : syllable_graph;
+  bool predict_word = !word_auxiliary_ && !bounded &&
                       translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
   phrase_ =
-      dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word);
+      dict->Lookup(lookup_graph, 0, &translator_->blacklist(), predict_word);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
     user_phrase_ =
-        user_dict->Lookup(syllable_graph, 0, kUnlimitedDepth,
+        user_dict->Lookup(lookup_graph, 0, kUnlimitedDepth,
                           predict_word ? kNumSyllablesToPredictWord : 0);
   }
   if (phrase_ && charset_) {
@@ -1209,7 +1294,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  if (word_auxiliary_ || auxiliary_words_only_)
+  if (word_auxiliary_ || auxiliary_words_only_ || bounded)
     return !CheckEmpty();
 
   auto has_reliable_match = [&](const auto& collector, auto iter) {
