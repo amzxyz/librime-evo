@@ -134,10 +134,13 @@ CodeMatch match_extra_code(const table::Code* extra_code,
                            size_t depth,
                            const SyllableGraph& syll_graph,
                            size_t current_pos,
-                           bool predict_word) {
+                           bool predict_word,
+                           size_t* last_dependency = nullptr) {
   const CodeMatch kFailed{false, 0, 0};
   if (!extra_code || depth >= extra_code->size)
     return {true, depth, current_pos};
+  if (last_dependency)
+    *last_dependency = (std::max)(*last_dependency, current_pos);
   if (current_pos >= syll_graph.interpreted_length) {
     if (predict_word)
       return {true, depth, syll_graph.interpreted_length};
@@ -157,7 +160,7 @@ CodeMatch match_extra_code(const table::Code* extra_code,
   for (const SpellingProperties* props : spellings->second) {
     CodeMatch match =
         match_extra_code(extra_code, code_map, depth + 1, syll_graph,
-                         props->end_pos, predict_word);
+                         props->end_pos, predict_word, last_dependency);
     if (!match.success)
       continue;
     if (match.end_pos > best_match.end_pos)
@@ -628,9 +631,12 @@ static void collect_table_entries(Table* table,
                                   DictEntryCollector* collector,
                                   const SyllableGraph& syllable_graph,
                                   bool predict_word,
-                                  double initial_credibility) {
-  for (const auto& [end_pos, accessors] : result) {
-    for (const auto& accessor : accessors) {
+                                  double initial_credibility,
+                                  size_t* last_dependency = nullptr) {
+  // copy result
+  for (const auto& v : result) {
+    size_t end_pos = v.first;
+    for (const auto& accessor : v.second) {
       double cr = initial_credibility + accessor.credibility();
       if (accessor.extra_code()) {
         auto a = accessor;
@@ -638,7 +644,7 @@ static void collect_table_entries(Table* table,
           if (!syllable_graph.has_auxiliary) {
             dictionary::CodeMatch match = dictionary::match_extra_code(
                 a.extra_code(), a.code_map(), 0, syllable_graph, end_pos,
-                predict_word);
+                predict_word, last_dependency);
             if (!match.success)
               continue;
             size_t matching_code_size = a.index_code().size() + match.depth;
@@ -681,6 +687,23 @@ static void collect_table_entries(Table* table,
   }
 }
 
+static an<DictEntryCollector> finish_lookup(an<DictEntryCollector> collector,
+                                            const hash_set<string>* blacklist) {
+  for (auto it = collector->begin(); it != collector->end();) {
+    it->second.Sort();
+    if (blacklist && !blacklist->empty()) {
+      it->second.AddFilter([blacklist](an<DictEntry> entry) {
+        return entry && !blacklist->count(entry->text);
+      });
+    }
+    if (it->second.exhausted())
+      it = collector->erase(it);
+    else
+      ++it;
+  }
+  return collector->empty() ? nullptr : collector;
+}
+
 bool Dictionary::Contains(const Code& code, const string& text) {
   if (!loaded() || code.empty())
     return false;
@@ -701,56 +724,158 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                                           const hash_set<string>* blacklist,
                                           bool predict_word,
                                           double initial_credibility) {
-  return LookupImpl(syllable_graph, start_pos, blacklist, predict_word,
-                    initial_credibility, nullptr);
-}
-
-an<DictEntryCollector> Dictionary::LookupCache::Lookup(
-    const hash_set<string>* blacklist,
-    bool predict_word) {
-  return dictionary_.LookupImpl(graph_, start_pos_, blacklist, predict_word,
-                                0.0, &table_results_);
-}
-
-an<DictEntryCollector> Dictionary::LookupImpl(
-    const SyllableGraph& syllable_graph,
-    size_t start_pos,
-    const hash_set<string>* blacklist,
-    bool predict_word,
-    double initial_credibility,
-    vector<TableQueryResult>* table_results) {
   if (!loaded())
     return nullptr;
   auto collector = New<DictEntryCollector>();
-  const bool reuse = table_results && !table_results->empty();
-  if (table_results && !reuse)
-    table_results->resize(tables_.size());
   for (size_t i = 0; i < tables_.size(); ++i) {
     const auto& table = tables_[i];
     if (!table->IsOpen())
       continue;
-    TableQueryResult uncached;
-    auto& result = table_results ? (*table_results)[i] : uncached;
-    if (!reuse &&
-        !table->Query(syllable_graph, start_pos, &result, &code_maps_[i]))
-      continue;
-    collect_table_entries(table.get(), result, collector.get(), syllable_graph,
-                          predict_word, initial_credibility);
-  }
-  // Every returned iterator must contain a candidate after filtering.
-  for (auto it = collector->begin(); it != collector->end();) {
-    it->second.Sort();
-    if (blacklist && !blacklist->empty()) {
-      it->second.AddFilter([blacklist](an<DictEntry> entry) {
-        return entry && !blacklist->count(entry->text);
-      });
+    TableQueryResult result;
+    if (table->Query(syllable_graph, start_pos, &result, &code_maps_[i])) {
+      collect_table_entries(table.get(), result, collector.get(),
+                            syllable_graph, predict_word, initial_credibility);
     }
-    if (it->second.exhausted())
-      it = collector->erase(it);
-    else
-      ++it;
   }
-  return collector->empty() ? nullptr : collector;
+  return finish_lookup(std::move(collector), blacklist);
+}
+
+struct Dictionary::LookupCache::State {
+  using Spelling = std::tuple<SyllableId, size_t, SpellingType, double>;
+  struct Matches {
+    an<DictEntryCollector> entries;
+    size_t dependency = 0;
+    bool dirty = true;
+  };
+  struct Start {
+    vector<TableQueryResult> tables;
+    size_t table_dependency = 0;
+    bool tables_dirty = true;
+    bool exact_changed = false;
+    Matches exact;
+    Matches predictive;
+  };
+
+  explicit State(Dictionary& dict) : dictionary(dict) {}
+  Dictionary& dictionary;
+  const SyllableGraph* graph = nullptr;
+  size_t interpreted_length = 0;
+  size_t default_start = 0;
+  map<size_t, vector<Spelling>> spellings;
+  map<size_t, Start> starts;
+};
+
+Dictionary::LookupCache::LookupCache(Dictionary& dictionary)
+    : state_(std::make_unique<State>(dictionary)) {}
+
+Dictionary::LookupCache::LookupCache(Dictionary& dictionary,
+                                     const SyllableGraph& graph,
+                                     size_t start_pos)
+    : LookupCache(dictionary) {
+  state_->graph = &graph;
+  state_->default_start = start_pos;
+}
+
+Dictionary::LookupCache::~LookupCache() = default;
+
+an<DictEntryCollector> Dictionary::LookupCache::Lookup(
+    const hash_set<string>* blacklist,
+    bool predict_word) {
+  return Lookup(state_->default_start, blacklist, predict_word);
+}
+
+void Dictionary::LookupCache::Refresh(const SyllableGraph& graph) {
+  auto& state = *state_;
+  map<size_t, vector<State::Spelling>> next;
+  set<size_t> changed;
+  for (const auto& [pos, index] : graph.indices) {
+    auto& spellings = next[pos];
+    for (const auto& [id, edges] : index) {
+      for (const auto* edge : edges)
+        spellings.emplace_back(id, edge->end_pos, edge->type,
+                               edge->credibility);
+    }
+    auto old = state.spellings.find(pos);
+    if (old == state.spellings.end() || old->second != spellings)
+      changed.insert(pos);
+  }
+  for (const auto& [pos, spellings] : state.spellings) {
+    if (!next.count(pos))
+      changed.insert(pos);
+  }
+  // The table walk and the long-entry matcher can both stop at the old end.
+  if (state.interpreted_length != graph.interpreted_length)
+    changed.insert(
+        std::min(state.interpreted_length, graph.interpreted_length));
+  state.starts.erase(state.starts.lower_bound(graph.input_length),
+                     state.starts.end());
+  for (auto& [pos, start] : state.starts) {
+    auto change = changed.lower_bound(pos);
+    if (change != changed.end()) {
+      start.tables_dirty |= *change <= start.table_dependency;
+      start.exact.dirty |= *change <= start.exact.dependency;
+      start.predictive.dirty |= *change <= start.predictive.dependency;
+    }
+    start.exact_changed = start.exact.dirty || start.tables_dirty;
+  }
+  state.graph = &graph;
+  state.interpreted_length = graph.interpreted_length;
+  state.spellings = std::move(next);
+}
+
+an<DictEntryCollector> Dictionary::LookupCache::Lookup(
+    size_t pos,
+    const hash_set<string>* blacklist,
+    bool predict_word) {
+  auto& state = *state_;
+  if (!state.graph || !state.dictionary.loaded())
+    return nullptr;
+  auto& start = state.starts[pos];
+  auto& matches = predict_word ? start.predictive : start.exact;
+  if (start.tables_dirty) {
+    const auto& dictionary = state.dictionary;
+    start.table_dependency = pos;
+    start.tables.resize(dictionary.tables_.size());
+    for (size_t i = 0; i < start.tables.size(); ++i) {
+      auto* table = dictionary.tables_[i].get();
+      start.tables[i].clear();
+      if (table->IsOpen()) {
+        table->Query(*state.graph, pos, &start.tables[i],
+                     &dictionary.code_maps_[i], &start.table_dependency);
+      }
+    }
+    start.exact.dirty = start.predictive.dirty = true;
+    start.tables_dirty = false;
+  }
+  if (matches.dirty) {
+    matches.dependency = start.table_dependency;
+    auto results = New<DictEntryCollector>();
+    for (size_t i = 0; i < start.tables.size(); ++i) {
+      collect_table_entries(state.dictionary.tables_[i].get(), start.tables[i],
+                            results.get(), *state.graph, predict_word, 0,
+                            &matches.dependency);
+    }
+    // Candidate rendering and user ranking may modify a materialized entry.
+    // Keep unconsumed table chunks in the cache and filter each live cursor.
+    matches.entries = finish_lookup(std::move(results), nullptr);
+    matches.dirty = false;
+  }
+  if (!matches.entries)
+    return nullptr;
+  return finish_lookup(New<DictEntryCollector>(*matches.entries), blacklist);
+}
+
+vector<size_t> Dictionary::LookupCache::ChangedWordStarts(size_t before) const {
+  vector<size_t> positions;
+  const auto& indices = state_->graph->indices;
+  for (auto edge = indices.begin();
+       edge != indices.end() && edge->first < before; ++edge) {
+    const auto pos = edge->first;
+    auto start = state_->starts.find(pos);
+    if (start == state_->starts.end() || start->second.exact_changed)
+      positions.push_back(pos);
+  }
+  return positions;
 }
 
 void Dictionary::SetFuzzyTypes(const vector<string>& groups) {

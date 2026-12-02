@@ -258,6 +258,11 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool HasTwoSingleLetterSyllables(const DictEntry& entry,
                                    size_t spelling_end) const;
 
+  bool CanSpellWord(const DictEntry& word, size_t begin, size_t end) const {
+    return !SyllableVertices(word.code, begin, end, word.text).empty();
+  }
+
+  const string& input() const { return input_; }
   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
   bool charset_rejected_auxiliary() const {
     return charset_rejected_auxiliary_;
@@ -277,7 +282,29 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool charset_rejected_auxiliary_ = false;
 };
 
-constexpr size_t kMinPrunedRunLength = 7;
+class SentenceWindow {
+ public:
+  static constexpr size_t kTailSyllables = 5;
+  explicit SentenceWindow(Dictionary& dictionary, size_t start)
+      : cache(dictionary), start(start) {}
+
+  void Remember(const string& input, const Sentence& sentence) {
+    if (sentence.code().size() < kTailSyllables) {
+      previous.reset();
+      return;
+    }
+    previous_input = input;
+    previous = New<Sentence>(sentence);
+    previous->set_syllabifier(nullptr);
+  }
+
+  Dictionary::LookupCache cache;
+  size_t start;
+  string previous_input;
+  an<Sentence> previous;
+};
+
+constexpr size_t kMinPrunedRunLength = 5;
 
 struct AmbiguousInitialRun {
   size_t start;
@@ -322,7 +349,9 @@ class ScriptTranslation : public Translation {
         charset_(std::move(charset)) {
     set_exhausted(true);
   }
-  bool Evaluate(Dictionary* dict, UserDictionary* user_dict);
+  bool Evaluate(Dictionary* dict,
+                UserDictionary* user_dict,
+                SentenceWindow* window = nullptr);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }
@@ -354,7 +383,12 @@ class ScriptTranslation : public Translation {
       Dictionary* dict,
       UserDictionary* user_dict,
       const vector<AmbiguousInitialRun>& ambiguous_runs,
-      Dictionary::LookupCache* first_lookup);
+      Dictionary::LookupCache* first_lookup,
+      SentenceWindow* window);
+  size_t ReuseSentencePrefix(Dictionary& dict,
+                             SentenceWindow& window,
+                             const vector<AmbiguousInitialRun>& ambiguous_runs,
+                             WordGraph* graph);
   an<Sentence> MakeSentence(const WordGraph& graph);
   deque<an<Sentence>> MakeSentences(const WordGraph& graph);
 
@@ -450,6 +484,20 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     if (auto* corrector = Corrector::Require("corrector")) {
       corrector_.reset(corrector->Create(ticket));
     }
+  }
+  if (auto* context = engine_ ? engine_->context() : nullptr) {
+    window_input_connection_ = context->update_notifier().connect(
+        [this](Context* ctx) {
+          if (ctx->input().empty())
+            sentence_window_.reset();
+        },
+        boost::signals2::at_front);
+    window_option_connection_ = context->option_update_notifier().connect(
+        [this](Context*, const string&) { sentence_window_.reset(); },
+        boost::signals2::at_front);
+    window_delete_connection_ = context->delete_notifier().connect(
+        [this](Context*) { sentence_window_.reset(); },
+        boost::signals2::at_front);
   }
 }
 
@@ -587,6 +635,15 @@ an<Translation> ScriptTranslator::Query(const string& input,
 
   const auto charset = MakeCharsetFilter(context, &segment);
   size_t end_of_input = suffix ? segment.end : context->input().length();
+  const bool use_window = max_sentences_ && !suffix && !corrector_ &&
+                          direct_aux_mode == DirectAuxMode::kOff &&
+                          segment.end == end_of_input &&
+                          context->caret_pos() == end_of_input;
+  if (!use_window) {
+    sentence_window_.reset();
+  } else if (!sentence_window_ || sentence_window_->start != segment.start) {
+    sentence_window_ = std::make_unique<SentenceWindow>(*dict_, segment.start);
+  }
   // the translator should survive translations it creates
   auto result = New<ScriptTranslation>(
       this, corrector_.get(), poet_.get(), input, segment.start, end_of_input,
@@ -594,7 +651,8 @@ an<Translation> ScriptTranslator::Query(const string& input,
       std::move(auxiliary_suffix), charset);
   an<Translation> ordinary;
   if (result->Evaluate(dict_.get(),
-                       user_dict_available ? user_dict_.get() : nullptr)) {
+                       user_dict_available ? user_dict_.get() : nullptr,
+                       sentence_window_.get())) {
     ordinary = New<DistinctTranslation>(result);
     if (contextual_suggestions_)
       ordinary =
@@ -687,8 +745,10 @@ bool ScriptTranslator::SelectPrism() {
                                       user_dict_.get(), &changed)) {
     return false;
   }
-  if (changed)
+  if (changed) {
     auxiliary_matcher_.reset();
+    sentence_window_.reset();
+  }
 
   return true;
 }
@@ -718,6 +778,7 @@ bool ScriptTranslator::PrepareAuxiliary(const string& value) {
 
 bool ScriptTranslator::PrepareSetting(const string& group,
                                       const vector<string>& values) {
+  sentence_window_.reset();
   return PreparePrismSetting(dict_.get(), group, values) &&
          (group != auxiliary_setting_ ||
           (values.size() == 1 && PrepareAuxiliary(values.front())));
@@ -1178,28 +1239,32 @@ static vector<AmbiguousInitialRun> FindAmbiguousInitialRuns(
   return runs;
 }
 
-static std::optional<SyllableGraph> LimitWordLookup(
-    const SyllableGraph& graph,
-    size_t start,
-    const vector<AmbiguousInitialRun>& runs) {
+static size_t WordLookupEnd(const SyllableGraph& graph,
+                            size_t start,
+                            const vector<AmbiguousInitialRun>& runs) {
   auto next = std::upper_bound(
       runs.begin(), runs.end(), start,
       [](size_t pos, const AmbiguousInitialRun& run) { return pos < run.end; });
-  // Seven-key runs only disable predictive completions.
+  // At the minimum run length, only disable predictive completions.
   while (next != runs.end() && next->length() == kMinPrunedRunLength)
     ++next;
   if (next == runs.end())
-    return std::nullopt;
+    return 0;
   const size_t window = next->length() == kMinPrunedRunLength + 1 ? 2 : 1;
   const size_t end = std::min(next->end, std::max(start, next->start) + window);
   if (end >= graph.interpreted_length)
-    return std::nullopt;
+    return 0;
   for (auto it = graph.edges.lower_bound(start);
        it != graph.edges.end() && it->first < end; ++it) {
     if (HasCompleteSpellingAfter(it->second, end))
-      return std::nullopt;
+      return 0;
   }
-  // Bound the dictionary query; Poet still receives words from every position.
+  return end;
+}
+
+static SyllableGraph PrefixForLookup(const SyllableGraph& graph,
+                                     size_t start,
+                                     size_t end) {
   SyllableGraph slice;
   slice.input_length = slice.interpreted_length = end;
   for (auto it = graph.indices.lower_bound(start);
@@ -1243,7 +1308,9 @@ static void RankUserPhrases(Dictionary& dictionary,
 
 // ScriptTranslation implementation
 
-bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+bool ScriptTranslation::Evaluate(Dictionary* dict,
+                                 UserDictionary* user_dict,
+                                 SentenceWindow* window) {
   size_t consumed =
       syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
   const auto& syllable_graph = syllabifier_->syllable_graph();
@@ -1256,23 +1323,32 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
           ? vector<AmbiguousInitialRun>{}
           : FindAmbiguousInitialRuns(syllable_graph);
   const bool allow_prediction = ambiguous_runs.empty();
-  const auto limited = LimitWordLookup(syllable_graph, 0, ambiguous_runs);
-  if (!limited)
+  const auto lookup_end = WordLookupEnd(syllable_graph, 0, ambiguous_runs);
+  if (!lookup_end)
     ambiguous_runs.clear();
-  const auto& lookup_graph = limited ? *limited : syllable_graph;
+  const auto prefix = lookup_end
+                          ? PrefixForLookup(syllable_graph, 0, lookup_end)
+                          : SyllableGraph{};
+  const auto& lookup_graph = lookup_end ? prefix : syllable_graph;
   bool predict_word = !word_auxiliary_ && allow_prediction &&
                       translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
   const bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
-  Dictionary::LookupCache first_lookup(*dict, syllable_graph, 0);
-  const bool reuse_first_lookup =
-      max_sentences_ && has_at_least_two_syllables && !word_auxiliary_ &&
-      !auxiliary_words_only_ && !limited;
+  if (window && syllable_graph.has_auxiliary)
+    window = nullptr;
+  if (window)
+    window->cache.Refresh(syllable_graph);
+
+  std::optional<Dictionary::LookupCache> first_lookup;
+  auto* lookup = window && !lookup_end ? &window->cache : nullptr;
+  if (!lookup && max_sentences_ && has_at_least_two_syllables &&
+      !word_auxiliary_ && !auxiliary_words_only_) {
+    lookup = &first_lookup.emplace(*dict, lookup_graph, 0);
+  }
   const auto* blacklist = &translator_->blacklist();
-  phrase_ = reuse_first_lookup
-                ? first_lookup.Lookup(blacklist, predict_word)
-                : dict->Lookup(lookup_graph, 0, blacklist, predict_word);
+  phrase_ = lookup ? lookup->Lookup(blacklist, predict_word)
+                   : dict->Lookup(lookup_graph, 0, blacklist, predict_word);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
@@ -1366,9 +1442,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   // Make sentences when there is no reliable exact-matching phrase candidate.
   if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
-    const auto graph =
-        PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
-                                 reuse_first_lookup ? &first_lookup : nullptr);
+    const auto graph = PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
+                                                lookup, window);
     if (max_sentences_ > 1)
       sentences_ = MakeSentences(graph);
     else {
@@ -1389,7 +1464,23 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
     }
   }
 
-  return !CheckEmpty();
+  if (CheckEmpty())
+    return false;
+  if (window) {
+    const auto& input = syllabifier_->input();
+    if (!sentences_.empty()) {
+      window->Remember(input, *sentences_.front());
+    } else if ((has_reliable_phrase || has_reliable_user_phrase) &&
+               PrepareCandidate() && candidate_->end() == end_of_input_ &&
+               candidate_->is_exact_match() &&
+               !candidate_->entry().remaining_code_length) {
+      Sentence exact(translator_->language());
+      exact.Extend(candidate_->entry(), candidate_->end() - start_,
+                   candidate_->weight());
+      window->Remember(input, exact);
+    }
+  }
+  return true;
 }
 
 bool ScriptTranslation::Next() {
@@ -1597,29 +1688,126 @@ void ScriptTranslation::EnrollEntries(
   }
 }
 
+size_t ScriptTranslation::ReuseSentencePrefix(
+    Dictionary& dict,
+    SentenceWindow& window,
+    const vector<AmbiguousInitialRun>& ambiguous_runs,
+    WordGraph* graph) {
+  if (!window.previous)
+    return 0;
+
+  const auto& spellings = syllabifier_->syllable_graph();
+  const auto end = spellings.interpreted_length;
+  const auto& input = syllabifier_->input();
+  const size_t unchanged =
+      std::mismatch(input.begin(), input.end(), window.previous_input.begin(),
+                    window.previous_input.end())
+          .first -
+      input.begin();
+  constexpr size_t kTail = SentenceWindow::kTailSyllables;
+  const size_t unreachable = end + kTail + 1;
+  vector<size_t> remaining(end + 1, unreachable);
+  remaining[end] = 0;
+  for (auto pos = spellings.edges.rbegin(); pos != spellings.edges.rend();
+       ++pos) {
+    if (pos->first >= end)
+      continue;
+    for (const auto& [target, readings] : pos->second) {
+      if (target <= end && !readings.empty())
+        remaining[pos->first] =
+            std::min(remaining[pos->first], 1 + remaining[target]);
+    }
+  }
+
+  size_t boundary = 0;
+  const auto& words = window.previous->components();
+  // The window starts at a whole word. Reuse words whose spellings are still
+  // present; a changed spelling reopens its word, including any part before
+  // the nominal syllable boundary.
+  for (size_t n = 0; n < words.size(); ++n) {
+    const auto& word = words[n];
+    const size_t target = boundary + window.previous->word_lengths()[n];
+    if (target > unchanged || target >= end || remaining[target] < kTail ||
+        remaining[target] == unreachable ||
+        !syllabifier_->CanSpellWord(word, boundary, target))
+      break;
+    const auto lookup_end = WordLookupEnd(spellings, boundary, ambiguous_runs);
+    if (lookup_end && target > lookup_end)
+      break;
+    (*graph)[boundary][target].push_back(New<DictEntry>(word));
+    boundary = target;
+  }
+
+  if (!boundary ||
+      (end <= unchanged && input.size() >= window.previous_input.size()))
+    return boundary;
+
+  // Revisit only old starts whose cached matches may have changed. A
+  // dictionary entry that has just completed across the cut reopens the
+  // whole affected word, so it can compete with the old segmentation.
+  const size_t changed_end =
+      (std::max)(boundary, (std::min)(unchanged, end - 1));
+  const auto* blacklist = &translator_->blacklist();
+  for (auto from : window.cache.ChangedWordStarts(boundary)) {
+    const auto limit = WordLookupEnd(spellings, from, ambiguous_runs);
+    if (limit && limit <= changed_end)
+      continue;
+    auto exact = limit ? dict.Lookup(PrefixForLookup(spellings, from, limit),
+                                     from, blacklist)
+                       : window.cache.Lookup(from, blacklist);
+    if (!exact)
+      continue;
+    auto bucket = exact->upper_bound(changed_end);
+    for (; bucket != exact->end(); ++bucket) {
+      if (charset_)
+        bucket->second.AddTextFilter(charset_);
+      auto word = bucket->second.Peek();
+      if (word && word->IsExactMatch())
+        break;
+    }
+    if (bucket == exact->end())
+      continue;
+    auto affected = std::prev(graph->upper_bound(from));
+    boundary = affected->first;
+    graph->erase(affected, graph->end());
+    break;
+  }
+  return boundary;
+}
+
 WordGraph ScriptTranslation::PrepareForMakingSentence(
     Dictionary* dict,
     UserDictionary* user_dict,
     const vector<AmbiguousInitialRun>& ambiguous_runs,
-    Dictionary::LookupCache* first_lookup) {
+    Dictionary::LookupCache* first_lookup,
+    SentenceWindow* window) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
-  set<size_t> reachable{0};
+  const size_t boundary =
+      window ? ReuseSentencePrefix(*dict, *window, ambiguous_runs, &graph) : 0;
+  set<size_t> reachable{boundary};
   const auto* blacklist = &translator_->blacklist();
-  for (const auto& [start, edges] : syllable_graph.edges) {
+  for (auto pos = syllable_graph.edges.lower_bound(boundary);
+       pos != syllable_graph.edges.end(); ++pos) {
+    const auto start = pos->first;
     if (!reachable.count(start))
       continue;
-    const auto limited = LimitWordLookup(syllable_graph, start, ambiguous_runs);
-    const auto& lookup_graph = limited ? *limited : syllable_graph;
+    const auto lookup_end =
+        WordLookupEnd(syllable_graph, start, ambiguous_runs);
+    const auto prefix = lookup_end
+                            ? PrefixForLookup(syllable_graph, start, lookup_end)
+                            : SyllableGraph{};
+    const auto& lookup_graph = lookup_end ? prefix : syllable_graph;
     auto& same_start_pos = graph[start];
     auto user_results = user_dict
                             ? user_dict->Lookup(lookup_graph, start,
                                                 kMaxSyllablesForUserPhraseQuery)
                             : nullptr;
-    auto system_results = start == 0 && first_lookup && !limited
-                              ? first_lookup->Lookup(blacklist)
-                              : dict->Lookup(lookup_graph, start, blacklist);
+    auto system_results =
+        start == 0 && first_lookup ? first_lookup->Lookup(blacklist)
+        : window && !lookup_end ? window->cache.Lookup(start, blacklist)
+                                : dict->Lookup(lookup_graph, start, blacklist);
     if (system_results && charset_) {
       for (auto& [end, entries] : *system_results)
         entries.AddTextFilter(charset_);

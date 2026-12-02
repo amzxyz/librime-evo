@@ -24,6 +24,7 @@ class AuxiliaryDb;
 struct DictEntry;
 class Dictionary;
 class Poet;
+class SentenceWindow;
 class UserDictionary;
 struct SyllableGraph;
 
@@ -94,6 +95,10 @@ class ScriptTranslator : public Translator,
   bool LearnFromCommit(Context* ctx, Memory* writer) override;
 
  private:
+  the<SentenceWindow> sentence_window_;
+  boost::signals2::scoped_connection window_input_connection_;
+  boost::signals2::scoped_connection window_option_connection_;
+  boost::signals2::scoped_connection window_delete_connection_;
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
   DirectAuxMode GetDirectAuxMode() const;

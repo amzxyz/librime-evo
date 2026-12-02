@@ -83,23 +83,27 @@ struct Ticket;
 
 class Dictionary : public Class<Dictionary, const Ticket&> {
  public:
-  // Reuse the table traversal for a graph and offset within a translation.
-  // Each lookup still creates its own filtered candidate iterators.
+  // A query can share its table traversal with sentence assembly. A
+  // composition can also keep results for spelling edges that stay valid.
   class LookupCache {
    public:
-    LookupCache(Dictionary& dictionary,
-                const SyllableGraph& graph,
-                size_t start_pos)
-        : dictionary_(dictionary), graph_(graph), start_pos_(start_pos) {}
+    explicit LookupCache(Dictionary& dictionary);
+    RIME_DLL LookupCache(Dictionary& dictionary,
+                         const SyllableGraph& graph,
+                         size_t start_pos);
+    RIME_DLL ~LookupCache();
 
+    void Refresh(const SyllableGraph& graph);
     RIME_DLL an<DictEntryCollector> Lookup(const hash_set<string>* blacklist,
                                            bool predict_word = false);
+    an<DictEntryCollector> Lookup(size_t start_pos,
+                                  const hash_set<string>* blacklist,
+                                  bool predict_word = false);
+    vector<size_t> ChangedWordStarts(size_t before) const;
 
    private:
-    Dictionary& dictionary_;
-    const SyllableGraph& graph_;
-    size_t start_pos_;
-    vector<TableQueryResult> table_results_;
+    struct State;
+    the<State> state_;
   };
 
   RIME_DLL Dictionary(string name,
@@ -159,12 +163,6 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   }
 
  private:
-  an<DictEntryCollector> LookupImpl(const SyllableGraph& graph,
-                                    size_t start_pos,
-                                    const hash_set<string>* blacklist,
-                                    bool predict_word,
-                                    double initial_credibility,
-                                    vector<TableQueryResult>* table_results);
   struct TableBindings {
     vector<of<Table>> tables;
     vector<SyllableIdMap> code_maps;

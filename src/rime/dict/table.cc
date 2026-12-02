@@ -689,6 +689,14 @@ bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
                   TableQueryResult* result,
                   const SyllableIdMap* code_map) {
+  return Query(syll_graph, start_pos, result, code_map, nullptr);
+}
+
+bool Table::Query(const SyllableGraph& syll_graph,
+                  size_t start_pos,
+                  TableQueryResult* result,
+                  const SyllableIdMap* code_map,
+                  size_t* last_dependency) {
   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
     return false;
   result->clear();
@@ -702,6 +710,8 @@ bool Table::Query(const SyllableGraph& syll_graph,
   q.push({start_pos, initial_state, nullptr});
   while (!q.empty()) {
     size_t current_pos = q.front().position;
+    if (last_dependency)
+      *last_dependency = (std::max)(*last_dependency, current_pos);
     TableQuery query(std::move(q.front().query));
     auto auxiliary_path = std::move(q.front().auxiliary_path);
     q.pop();
@@ -754,8 +764,13 @@ bool Table::Query(const SyllableGraph& syll_graph,
           accessor.set_auxiliary_path(path);
           (*result)[end_pos].push_back(std::move(accessor));
         }
-        if (!next_index || end_pos >= syll_graph.interpreted_length)
+        if (!next_index)
           continue;
+        if (end_pos >= syll_graph.interpreted_length) {
+          if (last_dependency)
+            *last_dependency = (std::max)(*last_dependency, end_pos);
+          continue;
+        }
         if (query.level() == 0)
           query.lv2_index_ = &next_index->trunk();
         else if (query.level() == 1)
