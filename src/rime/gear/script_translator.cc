@@ -149,6 +149,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
       this, legacy_corrector, poet_.get(), input, segment.start, end_of_input,
       max_sentences_, sentence_cutoff_threshold_, use_direct_char_aux,
       std::move(auxiliary_suffix), charset);
+  const bool try_key_edits = use_key_correction && !suffix &&
+                             segment.start + input.size() == segment.end &&
+                             segment.end == end_of_input &&
+                             context->caret_pos() == end_of_input;
+  if (try_key_edits && use_direct_char_aux)
+    result->CacheAuxiliaryMatches();
   an<Translation> ordinary;
   if (result->Evaluate(dict_.get(),
                        user_dict_available ? user_dict_.get() : nullptr,
@@ -175,10 +181,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     }
   }
   auto with_key_correction = [&]() -> an<Translation> {
-    if (!use_key_correction || suffix ||
-        result->syllable_graph().has_auxiliary ||
-        segment.start + input.size() != segment.end ||
-        segment.end != end_of_input || context->caret_pos() != end_of_input)
+    if (!try_key_edits)
       return ordinary;
     return ApplyKeyCorrection(
         input, segment.start, *result, std::move(ordinary),

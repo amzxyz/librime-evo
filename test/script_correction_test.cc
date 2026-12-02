@@ -17,12 +17,8 @@ namespace {
 
 class ScriptCorrectionTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    std::ofstream("script_correction.dict.yaml") << R"YAML(---
-name: script_correction
-version: "1.0"
-...
-甲	aa	100
+  virtual const char* Entries() const {
+    return R"YAML(甲	aa	100
 乙	ab	100
 丙	bc	100
 丁	ac	100
@@ -34,11 +30,23 @@ version: "1.0"
 掉	ef	100
 二调	ed ef	1000
 )YAML";
+  }
+
+  void SetUp() override {
+    std::ofstream("script_correction.dict.yaml")
+        << "---\nname: script_correction\nversion: '1.0'\n...\n"
+        << Entries();
     std::ofstream("script_correction.schema.yaml") << R"YAML(build:
   $script_correction:
     type: dictionary
     prism:
-      $plain: []
+      $plain:
+        - xform/^qian[12]$/qm/
+  $script_correction_aux:
+    type: auxiliary
+    aux:
+      $script_correction_aux:
+        - 'aux|^(.*)$|$1|'
 engine:
   segmentors: [abc_segmentor, fallback_segmentor]
   translators: [script_translator]
@@ -56,10 +64,17 @@ translator:
         path{"script_correction.schema.yaml"}));
   }
 
-  void Open(bool correction) {
+  void Open(bool correction, bool auxiliary = false) {
     auto config = std::make_unique<Config>();
     ASSERT_TRUE(config->LoadFromFile(path{"script_correction.schema.yaml"}));
     ASSERT_TRUE(config->SetBool("translator/enable_correction", correction));
+    if (auxiliary) {
+      std::ofstream("script_correction_aux.yaml") << "橥\tqm\n祝\txx\n";
+      ASSERT_TRUE(DictCompiler::CompileAuxiliary(
+          path{"script_correction.schema.yaml"}));
+      ASSERT_TRUE(config->SetString("translator/aux", "script_correction_aux"));
+      ASSERT_TRUE(config->SetString("translator/direct_aux_mode", "char"));
+    }
     engine_.reset(Engine::Create());
     engine_->ApplySchema(new Schema("script_correction", config.release()));
   }
@@ -69,7 +84,8 @@ translator:
     for (const auto* file :
          {"script_correction.dict.yaml", "script_correction.schema.yaml",
           "script_correction.table.bin", "script_correction.reverse.bin",
-          "script_correction.plain.prism.bin"}) {
+          "script_correction.plain.prism.bin", "script_correction_aux.yaml",
+          "script_correction_aux.aux.bin"}) {
       std::remove(file);
     }
   }
@@ -147,6 +163,71 @@ TEST_F(ScriptCorrectionTest, ConfirmedPrefixIsOutsideEditedSegment) {
   EXPECT_EQ(2u, CandidateAt(0)->start());
   EXPECT_EQ("乙丁", CandidateAt(0)->text());
   EXPECT_EQ("aaaabc", context->input());
+}
+
+class ScriptCorrectionAuxiliaryTest : public ScriptCorrectionTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(竹	vu	100000
+祝	vu	1000
+橥	vu	10
+之	vi	100000
+签	qian1	80000
+前	qian2	100000
+的	de	100000
+人	dr	10000
+外	dw	1000
+色	se	1000
+年	qn	1000
+拽	vy	1000
+竹签	vu qian1	100000
+之前	vi qian2	600000
+之前的	vi qian2 de	74044
+祝的	vu de	10000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionAuxiliaryTest,
+       NeighborWordSurvivesOtherReadingsAndAuxiliary) {
+  for (bool auxiliary : {false, true}) {
+    Open(true, auxiliary);
+    engine_->context()->set_input("vuqmde");
+    ASSERT_TRUE(CandidateAt(0));
+    ASSERT_TRUE(CandidateAt(1));
+    EXPECT_EQ("竹签的", CandidateAt(0)->text());
+    EXPECT_EQ("之前的", CandidateAt(1)->text());
+    EXPECT_EQ("vu qm de", CandidateAt(1)->preedit());
+    EXPECT_EQ("vuqmde", engine_->context()->input());
+  }
+  Open(false, true);
+  engine_->context()->set_input("vuqmde");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("竹签的", CandidateAt(0)->text());
+  for (size_t i = 1; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("之前的", candidate->text());
+
+  engine_->context()->set_input("viqmde");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("之前的", CandidateAt(0)->text());
+}
+
+TEST_F(ScriptCorrectionAuxiliaryTest,
+       UneditedAuxiliaryStillSelectsItsCharacter) {
+  Open(true, true);
+  engine_->context()->set_input("vuxx");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("祝", CandidateAt(0)->text());
+
+  engine_->context()->set_input("vuxxdr");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("祝人", CandidateAt(0)->text());
+  EXPECT_EQ("祝的", CandidateAt(1)->text());
+
+  engine_->context()->set_input("vuqmdr");
+  for (size_t i = 0; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("祝的", candidate->text());
 }
 
 }  // namespace

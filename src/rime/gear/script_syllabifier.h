@@ -37,6 +37,14 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool HasCompleteCorrection(const Phrase& phrase,
                              size_t begin,
                              size_t end) const;
+  using AuxiliaryMatches = map<size_t, vector<AuxGraphMatch>>;
+  void CacheAuxiliaryMatches() {
+    auxiliary_matches_ = std::make_unique<AuxiliaryMatches>();
+  }
+  auto TakeAuxiliaryMatches() { return std::move(auxiliary_matches_); }
+  void SetAuxiliaryLookup(AuxMatchProvider lookup) {
+    syllabifier_.SetAuxiliaryLookup(std::move(lookup));
+  }
   void SetRawPreedit(const string& input) { raw_preedit_ = input; }
 
   bool CanSpellWord(const DictEntry& word, size_t begin, size_t end) const {
@@ -61,6 +69,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   size_t word_auxiliary_length_;
   Syllabifier syllabifier_;
   SyllableGraph syllable_graph_;
+  std::unique_ptr<AuxiliaryMatches> auxiliary_matches_;
   bool charset_rejected_auxiliary_ = false;
 };
 

@@ -107,7 +107,7 @@ class ScriptTranslator : public Translator,
   bool LoadAuxiliaryMatcher();
   an<Translation> ApplyKeyCorrection(const string& input,
                                      size_t start,
-                                     const ScriptTranslation& original,
+                                     ScriptTranslation& original,
                                      an<Translation> ordinary,
                                      UserDictionary* user_dict,
                                      const DictTextFilter& charset);

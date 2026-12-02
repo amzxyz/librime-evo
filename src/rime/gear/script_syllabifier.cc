@@ -115,6 +115,8 @@ ScriptSyllabifier::ScriptSyllabifier(
                               return false;
                             })
                                     : DictTextFilter{});
+          if (auxiliary_matches_)
+            auxiliary_matches_->emplace(input_.size() - input.size(), *out);
         });
   }
 }
@@ -229,6 +231,8 @@ bool ScriptSyllabifier::HasCompleteCorrection(const Phrase& phrase,
                      push, pop};
   task.correction_begin = begin;
   task.correction_end = end;
+  if (syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(phrase.text());
   return syllabify_dfs(&task, 0, phrase.start() - start_);
 }
 
