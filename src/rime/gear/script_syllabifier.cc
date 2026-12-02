@@ -1,0 +1,296 @@
+//
+// Copyright RIME Developers
+// Distributed under the BSD License
+//
+#include <rime/gear/script_syllabifier.h>
+#include <stack>
+#include <string_view>
+#include <utf8.h>
+#include <rime/dict/prism.h>
+#include <rime/gear/auxiliary_matcher.h>
+#include <rime/gear/script_translator.h>
+
+namespace rime {
+
+namespace {
+
+struct SyllabifyTask {
+  const Code& code;
+  const SyllableGraph& graph;
+  size_t target_pos;
+  function<void(SyllabifyTask* task,
+                size_t depth,
+                size_t current_pos,
+                size_t next_pos)>
+      push;
+  function<void(SyllabifyTask* task, size_t depth)> pop;
+  vector<string> characters{};
+  bool require_complete_tail = false;
+};
+
+static vector<string> SplitCharacters(const string& text) {
+  vector<string> result;
+  for (auto p = text.begin(); p != text.end();) {
+    const auto begin = p;
+    utf8::next(p, text.end());
+    result.emplace_back(begin, p);
+  }
+  return result;
+}
+
+static bool syllabify_dfs(SyllabifyTask* task,
+                          size_t depth,
+                          size_t current_pos) {
+  if (depth == task->code.size()) {
+    return current_pos == task->target_pos;
+  }
+  SyllableId syllable_id = task->code.at(depth);
+  auto index = task->graph.indices.find(current_pos);
+  if (index == task->graph.indices.end())
+    return false;
+  auto spellings = index->second.find(syllable_id);
+  if (spellings == index->second.end())
+    return false;
+  // The spelling index lists longer interpretations first.
+  for (const auto* props : spellings->second) {
+    if (props->end_pos > task->target_pos)
+      continue;
+    // Earlier syllables may be abbreviated. Only the newly completed
+    // syllable decides whether ordinary input should outrank word AUX.
+    if (task->require_complete_tail &&
+        (props->is_correction ||
+         (depth + 1 == task->code.size() && props->type >= kAbbreviation)))
+      continue;
+    if (props->auxiliary_chars && !task->characters.empty() &&
+        (depth >= task->characters.size() ||
+         !props->auxiliary_chars->count(task->characters[depth])))
+      continue;
+    task->push(task, depth, current_pos, props->end_pos);
+    if (syllabify_dfs(task, depth + 1, props->end_pos))
+      return true;
+    task->pop(task, depth);
+  }
+  return false;
+}
+
+}  // namespace
+
+ScriptSyllabifier::ScriptSyllabifier(
+    ScriptTranslator* translator,
+    Corrector* corrector,
+    const string& input,
+    size_t start,
+    std::shared_ptr<AuxiliaryMatcher> auxiliary,
+    const DictTextFilter& charset,
+    size_t word_auxiliary_length)
+    : translator_(translator),
+      input_(input),
+      start_(start),
+      word_auxiliary_length_(word_auxiliary_length),
+      syllabifier_(translator->delimiters(),
+                   !word_auxiliary_length && translator->enable_completion(),
+                   translator->strict_spelling(),
+                   translator->canonicalizer()) {
+  syllabifier_.SetFuzzyMask(translator->fuzzy_mask());
+  if (corrector) {
+    syllabifier_.EnableCorrection(corrector);
+  }
+  if (auxiliary) {
+    syllabifier_.SetAuxiliaryLookup(
+        [this, auxiliary, charset](std::string_view input,
+                                   const vector<Prism::Match>& prefixes,
+                                   vector<AuxGraphMatch>* out) {
+          auxiliary->Lookup(input, prefixes, out,
+                            charset ? DictTextFilter([&](const string& text) {
+                              if (charset(text))
+                                return true;
+                              charset_rejected_auxiliary_ = true;
+                              return false;
+                            })
+                                    : DictTextFilter{});
+        });
+  }
+}
+
+Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
+  Spans result;
+  auto vertices = SyllableVertices(
+      phrase->code(), phrase->start() - start_,
+      phrase->end() - start_ - word_auxiliary_length_, phrase->text());
+  if (!vertices.empty()) {
+    if (word_auxiliary_length_) {
+      // The suffix advances the phrase's end without adding a syllable.
+      vertices.back() = phrase->end();
+    }
+    result.set_vertices(std::move(vertices));
+  }
+  return result;
+}
+
+string ScriptSyllabifier::SyllableReading(SyllableId id) {
+  return translator_->SyllableReading(id);
+}
+
+vector<size_t> ScriptSyllabifier::SyllableVertices(const Code& code,
+                                                   size_t begin,
+                                                   size_t end,
+                                                   const string& text) const {
+  vector<size_t> vertices;
+  vertices.reserve(code.size() + 1);
+  vertices.push_back(start_);
+  SyllabifyTask task{code, syllable_graph_, end,
+                     [&](SyllabifyTask*, size_t, size_t, size_t next_pos) {
+                       vertices.push_back(start_ + next_pos);
+                     },
+                     [&](SyllabifyTask*, size_t) { vertices.pop_back(); }};
+  if (syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(text);
+  if (!syllabify_dfs(&task, 0, begin))
+    vertices.clear();
+  return vertices;
+}
+
+bool ScriptSyllabifier::HasTwoSingleLetterSyllables(const DictEntry& entry,
+                                                    size_t spelling_end) const {
+  if (entry.code.size() < 2)
+    return false;
+  const auto vertices =
+      SyllableVertices(entry.code, 0, spelling_end, entry.text);
+  const auto& delimiters = translator_->delimiters();
+  size_t count = 0;
+  for (size_t i = 1; i < vertices.size(); ++i) {
+    const auto spelling = std::string_view(input_).substr(
+        vertices[i - 1] - start_, vertices[i] - vertices[i - 1]);
+    const auto first = spelling.find_first_not_of(delimiters);
+    if (first == std::string_view::npos ||
+        spelling.find_first_not_of(delimiters, first + 1) !=
+            std::string_view::npos) {
+      continue;
+    }
+    const auto letter = spelling[first];
+    if ((('a' <= letter && letter <= 'z') ||
+         ('A' <= letter && letter <= 'Z')) &&
+        ++count == 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism,
+                                             const prism::SpellingView* view) {
+  if (!word_auxiliary_length_)
+    return syllabifier_.BuildSyllableGraph(input_, prism, &syllable_graph_,
+                                           view);
+  return syllabifier_.BuildSyllableGraph(
+      input_.substr(0, input_.size() - word_auxiliary_length_), prism,
+      &syllable_graph_, view);
+}
+
+bool ScriptSyllabifier::CanHaveCompleteTail() const {
+  if (syllable_graph_.interpreted_length != input_.size())
+    return false;
+  for (const auto& vertex : syllable_graph_.indices) {
+    for (const auto& spelling : vertex.second) {
+      for (const auto* props : spelling.second) {
+        if (props->end_pos == input_.size() && props->type < kAbbreviation &&
+            !props->is_correction)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
+  auto push = [](SyllabifyTask*, size_t, size_t, size_t) {};
+  auto pop = [](SyllabifyTask*, size_t) {};
+  const size_t target = phrase.end() - start_;
+  SyllabifyTask task{phrase.code(), syllable_graph_, target, push, pop};
+  task.require_complete_tail = true;
+  if (syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(phrase.text());
+  return syllabify_dfs(&task, 0, phrase.start() - start_);
+}
+
+bool ScriptSyllabifier::IsCorrection(const Code& code,
+                                     size_t code_length) const {
+  vector<bool> path_attributes;
+  path_attributes.reserve(8);
+
+  SyllabifyTask task{
+      code, syllable_graph_, code_length,
+      // push
+      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
+          size_t next_pos) {
+        auto id = task->code[depth];
+
+        auto start_iter = syllable_graph_.edges.find(current_pos);
+        if (start_iter != syllable_graph_.edges.end()) {
+          auto end_iter = start_iter->second.find(next_pos);
+          if (end_iter != start_iter->second.end()) {
+            auto prop_iter = end_iter->second.find(id);
+            if (prop_iter != end_iter->second.end()) {
+              path_attributes.push_back(prop_iter->second.is_correction);
+              return;
+            }
+          }
+        }
+        // edge not found
+        path_attributes.push_back(false);
+      },
+      // pop
+      [&](SyllabifyTask*, size_t) { path_attributes.pop_back(); }};
+
+  if (syllabify_dfs(&task, 0, 0)) {
+    for (bool is_correction : path_attributes) {
+      if (is_correction)
+        return true;
+    }
+  }
+  return false;
+}
+
+string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
+  const auto& delimiters = translator_->delimiters();
+  std::stack<size_t> lengths;
+  string output;
+  SyllabifyTask task{
+      cand.matching_code(), syllable_graph_,
+      cand.end() - start_ - word_auxiliary_length_,
+      [&](SyllabifyTask*, size_t depth, size_t current_pos, size_t next_pos) {
+        size_t len = output.length();
+        if (depth > 0 && len > 0 &&
+            delimiters.find(output[len - 1]) == string::npos) {
+          output += delimiters.at(0);
+        }
+        output += input_.substr(current_pos, next_pos - current_pos);
+        lengths.push(len);
+      },
+      [&](SyllabifyTask*, size_t) {
+        output.resize(lengths.top());
+        lengths.pop();
+      }};
+  if (syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(cand.text());
+  if (syllabify_dfs(&task, 0, cand.start() - start_)) {
+    if (word_auxiliary_length_) {
+      if (!output.empty() && delimiters.find(output.back()) == string::npos)
+        output += delimiters.at(0);
+      output.append(input_, task.target_pos, word_auxiliary_length_);
+    }
+    return translator_->FormatPreedit(output);
+  } else {
+    return string();
+  }
+}
+
+string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
+  if (translator_ &&
+      static_cast<int>(cand.code().size()) <= translator_->spelling_hints()) {
+    return translator_->Spell(cand.code());
+  }
+  return string();
+}
+
+}  // namespace rime

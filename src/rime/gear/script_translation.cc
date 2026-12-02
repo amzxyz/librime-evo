@@ -1,0 +1,499 @@
+//
+// Copyright RIME Developers
+// Distributed under the BSD License
+//
+#include <rime/gear/script_translation.h>
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <optional>
+#include <utf8.h>
+#include <rime/gear/auxiliary_matcher.h>
+#include <rime/gear/script_translator.h>
+#include <rime/gear/user_rank.h>
+
+namespace rime {
+
+ScriptTranslation::ScriptTranslation(
+    ScriptTranslator* translator,
+    Corrector* corrector,
+    Poet* poet,
+    const string& input,
+    size_t start,
+    size_t end_of_input,
+    int max_sentences,
+    double sentence_cutoff_threshold,
+    bool use_direct_char_aux,
+    string auxiliary_suffix,
+    DictTextFilter charset,
+    an<const DirectWordAuxiliary> word_auxiliary,
+    bool auxiliary_words_only)
+    : translator_(translator),
+      poet_(poet),
+      start_(start),
+      end_of_input_(end_of_input),
+      syllabifier_(New<ScriptSyllabifier>(
+          translator,
+          corrector,
+          input,
+          start,
+          use_direct_char_aux ? translator->auxiliary_matcher() : nullptr,
+          auxiliary_words_only ? DictTextFilter{} : charset,
+          word_auxiliary ? word_auxiliary->code.size() : 0)),
+      max_sentences_(max_sentences),
+      sentence_cutoff_threshold_(sentence_cutoff_threshold),
+      enable_correction_(corrector),
+      auxiliary_suffix_(std::move(auxiliary_suffix)),
+      word_auxiliary_(std::move(word_auxiliary)),
+      auxiliary_words_only_(auxiliary_words_only),
+      charset_(std::move(charset)) {
+  set_exhausted(true);
+}
+
+template <class Ptr, class Iter>
+static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
+  // AUX 过滤后候选可能为空，不能直接取 rbegin()。
+  if (!ptr || iter == ptr->rend())
+    return false;
+  if (iter->first != consumed || iter->second.exhausted())
+    return false;
+  const auto entry = iter->second.Peek();
+  return entry && entry->IsExactMatch();
+}
+
+template <class Collector>
+static void FilterAuxiliarySuffixEntries(
+    const an<Collector>& collector,
+    const std::shared_ptr<AuxiliaryMatcher>& matcher,
+    const string& suffix) {
+  if (!collector || !matcher || suffix.empty())
+    return;
+  for (auto it = collector->begin(); it != collector->end();) {
+    it->second.AddFilter([matcher, suffix](an<DictEntry> entry) {
+      const bool keep = entry && matcher->Match(entry->text, suffix);
+      return keep;
+    });
+    if (it->second.exhausted())
+      it = collector->erase(it);
+    else
+      ++it;
+  }
+}
+
+template <class Collector>
+static void FilterDirectWordAuxiliaryEntries(
+    const an<Collector>& collector,
+    size_t spelling_end,
+    const an<const DirectWordAuxiliary>& auxiliary,
+    const an<ScriptSyllabifier>& syllabifier) {
+  if (!collector)
+    return;
+  auto exact = collector->find(spelling_end);
+  collector->erase(collector->begin(), exact);
+  if (exact != collector->end()) {
+    collector->erase(std::next(exact), collector->end());
+    exact->second.AddFilter([auxiliary, syllabifier,
+                             spelling_end](an<DictEntry> entry) {
+      return entry && auxiliary->Matches(*entry) &&
+             !syllabifier->HasTwoSingleLetterSyllables(*entry, spelling_end);
+    });
+  }
+}
+
+template <class Collector>
+static void RemoveExhaustedBuckets(const an<Collector>& collector) {
+  if (!collector)
+    return;
+  for (auto it = collector->begin(); it != collector->end();) {
+    if (it->second.exhausted())
+      it = collector->erase(it);
+    else
+      ++it;
+  }
+}
+
+void ScriptTranslation::RankUserPhrases(Dictionary& dictionary,
+                                        const an<DictEntryCollector>& system,
+                                        const an<UserDictEntryCollector>& users,
+                                        bool use_automatic,
+                                        bool isolate_code) {
+  if (!users)
+    return;
+  for (auto& [end, entries] : *users) {
+    if (!use_automatic) {
+      // Keep a fixed word's original ranking when the user copy has no pin.
+      auto& words = entries.entries();
+      words.erase(std::remove_if(words.begin(), words.end(),
+                                 [&](const an<DictEntry>& word) {
+                                   return word->manual_position == 0 &&
+                                          dictionary.Contains(word->code,
+                                                              word->text);
+                                 }),
+                  words.end());
+    }
+    DictEntryIterator* fixed = nullptr;
+    if (system) {
+      if (auto found = system->find(end); found != system->end())
+        fixed = &found->second;
+    }
+    user_rank::Apply(fixed, &entries, isolate_code);
+  }
+}
+
+bool ScriptTranslation::Evaluate(Dictionary* dict,
+                                 UserDictionary* user_dict,
+                                 SentenceWindow* window) {
+  size_t consumed =
+      syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
+  const auto& syllable_graph = syllabifier_->syllable_graph();
+  if (word_auxiliary_ &&
+      start_ + consumed + word_auxiliary_length() != end_of_input_) {
+    return false;
+  }
+  auto ambiguous_runs =
+      word_auxiliary_ || !auxiliary_suffix_.empty() || auxiliary_words_only_
+          ? vector<AmbiguousInitialRun>{}
+          : FindAmbiguousInitialRuns(syllable_graph);
+  const bool allow_prediction = ambiguous_runs.empty();
+  const auto lookup_end = WordLookupEnd(syllable_graph, 0, ambiguous_runs);
+  if (!lookup_end)
+    ambiguous_runs.clear();
+  const auto prefix = lookup_end
+                          ? PrefixForLookup(syllable_graph, 0, lookup_end)
+                          : SyllableGraph{};
+  const auto& lookup_graph = lookup_end ? prefix : syllable_graph;
+  bool predict_word = !word_auxiliary_ && allow_prediction &&
+                      translator_->enable_word_completion() &&
+                      start_ + consumed == end_of_input_;
+
+  const bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
+  if (window && syllable_graph.has_auxiliary)
+    window = nullptr;
+  if (window)
+    window->cache.Refresh(syllable_graph);
+
+  std::optional<Dictionary::LookupCache> first_lookup;
+  auto* lookup = window && !lookup_end ? &window->cache : nullptr;
+  if (!lookup && max_sentences_ && has_at_least_two_syllables &&
+      !word_auxiliary_ && !auxiliary_words_only_) {
+    lookup = &first_lookup.emplace(*dict, lookup_graph, 0);
+  }
+  const auto* blacklist = &translator_->blacklist();
+  phrase_ = lookup ? lookup->Lookup(blacklist, predict_word)
+                   : dict->Lookup(lookup_graph, 0, blacklist, predict_word);
+  if (user_dict) {
+    const size_t kUnlimitedDepth = 0;
+    const size_t kNumSyllablesToPredictWord = 4;
+    user_phrase_ =
+        user_dict->Lookup(lookup_graph, 0, kUnlimitedDepth,
+                          predict_word ? kNumSyllablesToPredictWord : 0);
+  }
+  if (phrase_ && charset_) {
+    for (auto& [end, entries] : *phrase_)
+      entries.AddTextFilter(charset_);
+  }
+  if (auxiliary_words_only_) {
+    auto multi_character = [](an<DictEntry> entry) {
+      return entry &&
+             utf8::distance(entry->text.begin(), entry->text.end()) > 1;
+    };
+    if (phrase_) {
+      for (auto& [end, entries] : *phrase_)
+        entries.AddFilter(multi_character);
+    }
+    if (user_phrase_) {
+      for (auto& [end, entries] : *user_phrase_)
+        entries.AddFilter(multi_character);
+    }
+  }
+  if (word_auxiliary_) {
+    FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_,
+                                     syllabifier_);
+    FilterDirectWordAuxiliaryEntries(user_phrase_, consumed, word_auxiliary_,
+                                     syllabifier_);
+  } else if (!auxiliary_suffix_.empty()) {
+    FilterAuxiliarySuffixEntries(phrase_, translator_->auxiliary_matcher(),
+                                 auxiliary_suffix_);
+    FilterAuxiliarySuffixEntries(user_phrase_, translator_->auxiliary_matcher(),
+                                 auxiliary_suffix_);
+  }
+  // Display priority must not affect the candidates admitted to sentence
+  // search.
+  if (phrase_) {
+    for (auto& [end, entries] : *phrase_)
+      entries.ApplyAuxiliaryOrdering();
+  }
+  // AUX 过滤后再计算手排位置。
+  if (user_dict)
+    RankUserPhrases(*dict, phrase_, user_phrase_,
+                    user_dict->automatic_learning_enabled());
+  // 手排过滤只会耗尽桶内迭代器，不会删除外层编码桶；这里统一清理。
+  RemoveExhaustedBuckets(phrase_);
+  RemoveExhaustedBuckets(user_phrase_);
+  if ((!phrase_ || phrase_->empty()) &&
+      (!user_phrase_ || user_phrase_->empty()))
+    return false;
+
+  if (phrase_)
+    phrase_iter_ = phrase_->rbegin();
+  if (user_phrase_)
+    user_phrase_iter_ = user_phrase_->rbegin();
+
+  if (word_auxiliary_ || auxiliary_words_only_)
+    return !CheckEmpty();
+
+  auto has_reliable_match = [&](const auto& collector, auto iter) {
+    if (!has_exact_match_phrase(collector, iter, consumed))
+      return false;
+    auto& entries = iter->second;
+    const auto head = entries.Peek();
+    if (!head->abbreviated_auxiliary)
+      return !syllabifier_->IsCorrection(head->code, consumed);
+    // AUX display order can put a weak match before a reliable exact word.
+    // Inspect the remaining exact matches without advancing the live cursor.
+    auto scan = entries;
+    while (scan.Next()) {
+      const auto entry = scan.Peek();
+      if (!entry->IsExactMatch())
+        break;
+      if (!entry->abbreviated_auxiliary &&
+          !syllabifier_->IsCorrection(entry->code, consumed))
+        return true;
+    }
+    return false;
+  };
+
+  bool has_reliable_phrase = has_reliable_match(phrase_, phrase_iter_);
+  bool has_reliable_user_phrase =
+      has_reliable_match(user_phrase_, user_phrase_iter_);
+
+  DLOG(INFO) << "consumed: " << consumed
+             << ", has_reliable_phrase: " << has_reliable_phrase
+             << ", has_reliable_user_phrase: " << has_reliable_user_phrase
+             << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
+  // Make sentences when there is no reliable exact-matching phrase candidate.
+  if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
+      !has_reliable_user_phrase) {
+    const auto graph = PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
+                                                lookup, window);
+    if (max_sentences_ > 1)
+      sentences_ = MakeSentences(graph);
+    else {
+      auto sentence = MakeSentence(graph);
+      if (sentence)
+        sentences_ = {sentence};
+      else
+        sentences_.clear();
+    }
+  }
+  if (!auxiliary_suffix_.empty() && translator_->auxiliary_matcher()) {
+    for (auto it = sentences_.begin(); it != sentences_.end();) {
+      if (!translator_->auxiliary_matcher()->Match((*it)->text(),
+                                                   auxiliary_suffix_))
+        it = sentences_.erase(it);
+      else
+        ++it;
+    }
+  }
+
+  if (CheckEmpty())
+    return false;
+  if (window) {
+    const auto& input = syllabifier_->input();
+    if (!sentences_.empty()) {
+      window->Remember(input, *sentences_.front());
+    } else if ((has_reliable_phrase || has_reliable_user_phrase) &&
+               PrepareCandidate() && candidate_->end() == end_of_input_ &&
+               candidate_->is_exact_match() &&
+               !candidate_->entry().remaining_code_length) {
+      Sentence exact(translator_->language());
+      exact.Extend(candidate_->entry(), candidate_->end() - start_,
+                   candidate_->weight());
+      window->Remember(input, exact);
+    }
+  }
+  return true;
+}
+
+bool ScriptTranslation::Next() {
+  do {
+    if (exhausted())
+      return false;
+    if (candidate_source_ == kUninitialized) {
+      PrepareCandidate();  // to determine candidate_source_
+    }
+    switch (candidate_source_) {
+      case kUninitialized:
+        break;
+      case kSentence:
+        if (!sentences_.empty())
+          sentences_.pop_front();
+        break;
+      case kUserPhrase: {
+        UserDictEntryIterator& uter(user_phrase_iter_->second);
+        if (!uter.Next()) {
+          ++user_phrase_iter_;
+        }
+      } break;
+      case kSysPhrase: {
+        DictEntryIterator& iter(phrase_iter_->second);
+        if (!iter.Next()) {
+          ++phrase_iter_;
+        }
+      } break;
+    }
+    candidate_.reset();
+    candidate_source_ = kUninitialized;
+    if (enable_correction_) {
+      // populate next candidate and skip it if it's a correction beyond max
+      // numbers.
+      if (!PrepareCandidate()) {
+        break;
+      }
+    }
+  } while (enable_correction_ &&
+           syllabifier_->IsCorrection(candidate_->code(),
+                                      candidate_->end() - start_) &&
+           // limit the number of correction candidates
+           ++correction_count_ > max_corrections_);
+  if (!CheckEmpty()) {
+    ++candidate_index_;
+    return true;
+  }
+  return false;
+}
+
+an<Candidate> ScriptTranslation::Peek() {
+  if (candidate_source_ == kUninitialized && !PrepareCandidate()) {
+    return nullptr;
+  }
+  if (candidate_->preedit().empty()) {
+    candidate_->set_preedit(syllabifier_->GetPreeditString(*candidate_));
+  }
+  if (candidate_->comment().empty()) {
+    auto spelling = syllabifier_->GetOriginalSpelling(*candidate_);
+    if (!spelling.empty() && (translator_->always_show_comments() ||
+                              spelling != candidate_->preedit())) {
+      candidate_->set_comment(spelling);
+    }
+  }
+  candidate_->set_syllabifier(syllabifier_);
+  return candidate_;
+}
+
+template <typename T>
+inline static bool prefer_user_phrase(T user_phrase_weight,
+                                      T sys_phrase_weight,
+                                      function<bool()> compare_on_tie) {
+  return user_phrase_weight > sys_phrase_weight ||
+         (user_phrase_weight == sys_phrase_weight && compare_on_tie());
+}
+
+bool ScriptTranslation::PrepareCandidate() {
+iter_incremented:
+  if (exhausted()) {
+    candidate_source_ = kUninitialized;
+    candidate_ = nullptr;
+    return false;
+  }
+  if (!sentences_.empty()) {
+    candidate_source_ = kSentence;
+    candidate_ = sentences_[0];
+    return true;
+  }
+  if (CheckEmpty()) {
+    candidate_source_ = kUninitialized;
+    candidate_ = nullptr;
+    return false;
+  }
+  const size_t full_code_length = end_of_input_ - start_;
+  size_t user_phrase_code_length = 0;
+  if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend()) {
+    user_phrase_code_length = user_phrase_iter_->first;
+  }
+  size_t phrase_code_length = 0;
+  if (phrase_ && phrase_iter_ != phrase_->rend()) {
+    phrase_code_length = phrase_iter_->first;
+  }
+  if (user_phrase_code_length > 0 &&
+      prefer_user_phrase(
+          user_phrase_code_length, phrase_code_length,
+          // 編碼長度相同時, 用戶詞優先
+          [this, full_code_length, phrase_code_length]() {
+            UserDictEntryIterator& uter = user_phrase_iter_->second;
+            DictEntryIterator& iter = phrase_iter_->second;
+            const auto user_entry = uter.Peek();
+            const auto system_entry = iter.Peek();
+            if (!user_entry)
+              return false;
+            if (!system_entry)
+              return true;
+            // 但若用戶詞爲糾錯結果, 則免去優先權, 回歸權重比較
+            bool user_is_correction = syllabifier_->IsCorrection(
+                user_entry->code, phrase_code_length);
+            if (user_is_correction) {
+              // 因對糾錯候選施加了較大懲罰, 通常結果爲 系統原文 > 用戶糾錯
+              // 兩者皆糾錯時, 用戶詞的動態權重有助達成 用戶糾錯 > 系統糾錯
+              return user_rank::PreferUser(*user_entry, *system_entry,
+                                           candidate_index_ + 1);
+            }
+            // 長詞聯想之前須至少出一個嚴格匹配的候選
+            // 故確定首選之際, 系統嚴格匹配 > 用戶長詞聯想
+            const int kNumExactMatchOnTop = 1;
+            if (candidate_index_ < kNumExactMatchOnTop &&
+                !has_exact_match_phrase(user_phrase_, user_phrase_iter_,
+                                        full_code_length) &&
+                has_exact_match_phrase(phrase_, phrase_iter_, full_code_length))
+              return false;
+            return user_rank::PreferUser(*user_entry, *system_entry,
+                                         candidate_index_ + 1);
+          })) {
+    UserDictEntryIterator& uter = user_phrase_iter_->second;
+    const auto entry = uter.Peek();
+    if (!entry) {
+      ++user_phrase_iter_;
+      goto iter_incremented;
+    }
+    DLOG(INFO) << "user phrase '" << entry->text
+               << "', code length: " << user_phrase_code_length;
+    candidate_source_ = kUserPhrase;
+    candidate_ = New<Phrase>(
+        translator_->language(),
+        entry->IsPredictiveMatch() ? "completion" : "user_phrase", start_,
+        start_ + user_phrase_code_length + word_auxiliary_length(), entry);
+    candidate_->set_quality(std::exp(entry->weight) +
+                            translator_->initial_quality() +
+                            (entry->quality_len / full_code_length));
+    return true;
+  } else if (phrase_code_length > 0) {
+    DictEntryIterator& iter = phrase_iter_->second;
+    const auto entry = iter.Peek();
+    if (!entry) {
+      ++phrase_iter_;
+      goto iter_incremented;
+    }
+    DLOG(INFO) << "phrase '" << entry->text
+               << "', code length: " << phrase_code_length;
+    candidate_source_ = kSysPhrase;
+    candidate_ = New<Phrase>(
+        translator_->language(),
+        entry->IsPredictiveMatch() ? "completion" : "phrase", start_,
+        start_ + phrase_code_length + word_auxiliary_length(), entry);
+    candidate_->set_quality(std::exp(entry->weight) +
+                            translator_->initial_quality() +
+                            (entry->quality_len / full_code_length));
+    return true;
+  } else {
+    candidate_source_ = kUninitialized;
+    candidate_ = nullptr;
+    return false;
+  }
+}
+
+bool ScriptTranslation::CheckEmpty() {
+  set_exhausted((!phrase_ || phrase_iter_ == phrase_->rend()) &&
+                (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend()));
+  return exhausted();
+}
+
+}  // namespace rime
