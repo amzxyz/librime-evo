@@ -237,12 +237,15 @@ build:
       $full:
         - erase/^na$/
         - derive/^ma$/64/shared_key/
+        - derive/^ma$/84/shared_key/
         - derive/^[op]$/6/shared_key/
         - derive/^h$/4/shared_key/
       $short:
         - derive/^[mn]a$/64/shared_key/
-        - derive/^([mn]).$/$1/
+        - derive/^[mn]a$/84/shared_key/
+        - abbrev/^([mn]).$/$1/
         - derive/^[mnop]$/6/shared_key/
+        - derive/^[mn]$/8/shared_key/
         - derive/^h$/4/shared_key/
 )YAML";
   std::ofstream("choice_prefix_test.dict.yaml") << R"DICT(---
@@ -283,6 +286,23 @@ use_preset_vocabulary: false
   EXPECT_FALSE(api->select_code_choice(session_id, 0, 2, "m'"));
   EXPECT_TRUE(api->select_code_choice(session_id, 0, 1, "m'"));
   EXPECT_STREQ("m'4", api->get_input(session_id));
+
+  // The shorter edge here has only abbreviated spellings.
+  api->clear_composition(session_id);
+  ASSERT_TRUE(api->set_input(session_id, "84"));
+  ASSERT_TRUE(api->get_code_choice_details(session_id, &choices, &count));
+  labels.clear();
+  for (size_t i = 0; i < count; ++i) {
+    const auto& choice = choices[i].choice;
+    EXPECT_EQ(0u, choice.start);
+    labels.emplace_back(choice.label, choice.end);
+  }
+  api->free_code_choice_details(choices, count);
+  const vector<std::pair<string, size_t>> abbreviated_prefix = {
+      {"ma", 2}, {"na", 2}, {"m", 1}, {"n", 1}};
+  EXPECT_EQ(abbreviated_prefix, labels);
+  EXPECT_TRUE(api->select_code_choice(session_id, 0, 1, "n'"));
+  EXPECT_STREQ("n'4", api->get_input(session_id));
   api->destroy_session(session_id);
   for (const char* suffix : {".schema.yaml", ".dict.yaml", ".full.prism.bin",
                              ".short.prism.bin", ".table.bin", ".reverse.bin"})

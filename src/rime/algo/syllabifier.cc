@@ -46,7 +46,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                                     Prism& prism,
                                     SyllableGraph* graph,
                                     const prism::SpellingView* view,
-                                    bool keep_sequence_paths) {
+                                    bool keep_sequence_paths,
+                                    SpellingType minimum_path_type) {
   if (input.empty())
     return 0;
 
@@ -241,8 +242,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   DLOG(INFO) << "remove stale vertices and edges";
   set<int> good;
   good.insert(farthest);
-  // weak spellings are immune to invalidation by normal spellings
-  SpellingType last_type = (std::max)(graph->vertices[farthest], kWeakSpelling);
+  const SpellingType last_type =
+      (std::max)(graph->vertices[farthest], minimum_path_type);
   for (int i = farthest - 1; i >= 0; --i) {
     if (graph->vertices.find(i) == graph->vertices.end())
       continue;

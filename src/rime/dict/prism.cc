@@ -94,7 +94,7 @@ bool BuildCodeChoiceData(const Script* script,
       if (spelling.properties.fuzzy_mask)
         continue;
       if (spelling.properties.is_correction ||
-          spelling.properties.type >= kAbbreviation) {
+          spelling.properties.type >= kCompletion) {
         ids.clear();
         break;
       }

@@ -635,6 +635,8 @@ bool DictCompiler::Compile(const path& schema_file) {
           }
         }
       }
+      constexpr char kCodeChoiceIndex[] = "abbreviation_code_choices";
+      checksum.process_bytes(kCodeChoiceIndex, sizeof(kCodeChoiceIndex));
     }
     if (uses_shared_key) {
       constexpr char kSharedKeyIndex[] = "shared_key_confirmations";

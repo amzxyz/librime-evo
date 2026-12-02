@@ -43,11 +43,12 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
   auto& prism = *dict_->prism();
   if (!prism.HasCodeChoices())
     return;
-  // Only complete edges on a viable native syllable path are selectable.
+  // Keep explicit abbreviated prefixes on viable paths for code selection.
   Syllabifier syllabifier(delimiters_, enable_completion_, strict_spelling_);
   SyllableGraph graph;
   syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
-  syllabifier.BuildSyllableGraph(input, prism, &graph, dict_->spelling_view());
+  syllabifier.BuildSyllableGraph(input, prism, &graph, dict_->spelling_view(),
+                                 false, kAbbreviation);
   const char delimiter =
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
   for (const auto& start : graph.edges) {

@@ -26,7 +26,7 @@ void SpellingProperties::Update(const SpellingProperties& other) {
   if (shared_key != other.shared_key) {
     // An eligible ordinary path to the same reading can stand on its own.
     const auto& ordinary = shared_key ? other : *this;
-    shared_key = ordinary.type >= kAbbreviation || ordinary.is_correction;
+    shared_key = ordinary.type >= kCompletion || ordinary.is_correction;
   }
   // 類型相同, 以權重高者爲主, 同步糾錯標記
   if (type == other.type) {
