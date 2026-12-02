@@ -9,12 +9,73 @@
 #include <rime/context.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/engine.h>
+#include <rime/gear/script_sentence.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/schema.h>
 
 #if !defined(_WIN32) || !defined(RIME_IMPORTS)
 namespace rime {
 namespace {
+
+Sentence MakeWindowCandidate(const char* text,
+                             SyllableId reading,
+                             size_t first_end,
+                             size_t end) {
+  DictEntry first;
+  first.text = text;
+  first.code.push_back(reading);
+  DictEntry rest;
+  rest.text = "后文";
+  rest.code.assign(4, 3);
+  Sentence sentence(nullptr);
+  sentence.Extend(first, first_end, 0);
+  sentence.Extend(rest, end, 0);
+  return sentence;
+}
+
+TEST(SentenceWindowStateTest, RequiresAgreementOnAnAppend) {
+  Dictionary dict("sentence_window", {}, {}, nullptr);
+  SentenceWindow window(dict, 0);
+  const auto first = MakeWindowCandidate("甲", 1, 2, 6);
+  window.Remember("abcdef", first);
+  window.Remember("abcdef", first);
+  EXPECT_EQ(0u, window.stable_prefix_end);
+
+  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
+  EXPECT_EQ(2u, window.stable_prefix_end);
+  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
+  EXPECT_EQ(2u, window.stable_prefix_end);
+
+  window.Remember("abcdefgh", MakeWindowCandidate("乙", 1, 2, 8));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+  window.Remember("abcdefghi", MakeWindowCandidate("甲", 1, 2, 9));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+  window.Remember("abcdefghij", MakeWindowCandidate("甲", 1, 2, 10));
+  EXPECT_EQ(2u, window.stable_prefix_end);
+}
+
+TEST(SentenceWindowStateTest, RechecksReadingSpanAndEdits) {
+  Dictionary dict("sentence_window", {}, {}, nullptr);
+  SentenceWindow window(dict, 0);
+  window.Remember("abcdef", MakeWindowCandidate("甲", 1, 2, 6));
+  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
+  ASSERT_EQ(2u, window.stable_prefix_end);
+
+  window.Remember("abcdefg", MakeWindowCandidate("甲", 2, 2, 7));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+  window.Remember("abcdefgh", MakeWindowCandidate("甲", 2, 3, 8));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+  window.Remember("abcdefghi", MakeWindowCandidate("甲", 2, 3, 9));
+  ASSERT_EQ(3u, window.stable_prefix_end);
+
+  window.Remember("abcdefg", MakeWindowCandidate("甲", 2, 3, 7));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+  window.Remember("abcdefgh", MakeWindowCandidate("甲", 2, 3, 8));
+  ASSERT_EQ(3u, window.stable_prefix_end);
+
+  window.Remember("abcxefghi", MakeWindowCandidate("甲", 2, 3, 9));
+  EXPECT_EQ(0u, window.stable_prefix_end);
+}
 
 class SentenceWindowTest : public ::testing::Test {
  protected:

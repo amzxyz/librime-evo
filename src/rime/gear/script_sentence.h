@@ -21,6 +21,7 @@ class SentenceWindow {
   size_t start;
   string previous_input;
   an<Sentence> previous;
+  size_t stable_prefix_end = 0;
 };
 
 struct AmbiguousInitialRun {

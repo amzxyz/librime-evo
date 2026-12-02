@@ -16,8 +16,30 @@ SentenceWindow::SentenceWindow(Dictionary& dictionary, size_t start)
 void SentenceWindow::Remember(const string& input, const Sentence& sentence) {
   if (sentence.code().size() < kTailSyllables) {
     previous.reset();
+    stable_prefix_end = 0;
     return;
   }
+  size_t common_prefix_end = 0;
+  if (previous &&
+      input.compare(0, previous_input.size(), previous_input) == 0) {
+    const auto& old_words = previous->components();
+    const auto& new_words = sentence.components();
+    const auto& old_lengths = previous->word_lengths();
+    const auto& new_lengths = sentence.word_lengths();
+    for (size_t n = 0; n < std::min(old_words.size(), new_words.size()); ++n) {
+      if (old_lengths[n] != new_lengths[n] ||
+          old_words[n].text != new_words[n].text ||
+          old_words[n].code != new_words[n].code) {
+        break;
+      }
+      common_prefix_end += new_lengths[n];
+    }
+  }
+  // Only an append can establish stability. Re-querying the same input can
+  // invalidate a previously stable word but cannot make a new word stable.
+  stable_prefix_end = input == previous_input
+                          ? std::min(stable_prefix_end, common_prefix_end)
+                          : common_prefix_end;
   previous_input = input;
   previous = New<Sentence>(sentence);
   previous->set_syllabifier(nullptr);
@@ -133,7 +155,7 @@ size_t ScriptTranslation::ReuseSentencePrefix(
     SentenceWindow& window,
     const vector<AmbiguousInitialRun>& ambiguous_runs,
     WordGraph* graph) {
-  if (!window.previous)
+  if (!window.previous || !window.stable_prefix_end)
     return 0;
 
   const auto& spellings = syllabifier_->syllable_graph();
@@ -167,7 +189,8 @@ size_t ScriptTranslation::ReuseSentencePrefix(
   for (size_t n = 0; n < words.size(); ++n) {
     const auto& word = words[n];
     const size_t target = boundary + window.previous->word_lengths()[n];
-    if (target > unchanged || target >= end || remaining[target] < kTail ||
+    if (target > window.stable_prefix_end || target > unchanged ||
+        target >= end || remaining[target] < kTail ||
         remaining[target] == unreachable ||
         !syllabifier_->CanSpellWord(word, boundary, target))
       break;
