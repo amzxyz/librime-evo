@@ -52,6 +52,12 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     return 0;
 
   size_t farthest = 0;
+  struct Abbreviation {
+    size_t start;
+    size_t end;
+    SyllableId spelling;
+  };
+  vector<Abbreviation> abbreviations;
   VertexQueue queue;
   queue.push(Vertex{0, kNormalSpelling});  // start
 
@@ -140,9 +146,6 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       for (const auto& m : matches) {
         if (m.length == 0)
           continue;
-        auto accessor = prism.QuerySpelling(m.value, fuzzy_mask_, view);
-        if (accessor.exhausted())
-          continue;
         size_t end_pos = current_pos + leading_gap + m.length;
         // consume trailing delimiters
         while (end_pos < input.length() &&
@@ -150,6 +153,22 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           ++end_pos;
         DLOG(INFO) << "end_pos: " << end_pos;
         bool matches_input = (current_pos == 0 && end_pos == input.length());
+        // Retain the vertex for reachability. Expand a pure abbreviation's
+        // readings only if the final path quality admits abbreviations.
+        // Delimiter-coalesced and AUX edges can merge with another spelling.
+        if (view && !keep_sequence_paths && !corrector_ &&
+            aux_matches.empty() && end_pos == begin_pos + m.length &&
+            delimiters_.find(input[end_pos - 1]) == string::npos &&
+            prism.HasOnlyAbbreviations(m.value, fuzzy_mask_, view)) {
+          if (!(strict_spelling_ && matches_input)) {
+            abbreviations.push_back({current_pos, end_pos, m.value});
+            queue.push({end_pos, std::max(vertex.second, kAbbreviation)});
+          }
+          continue;
+        }
+        auto accessor = prism.QuerySpelling(m.value, fuzzy_mask_, view);
+        if (accessor.exhausted())
+          continue;
         SpellingMap& spellings(end_vertices[end_pos]);
         SpellingType end_vertex_type = kInvalidSpelling;
         // when spelling algebra is enabled,
@@ -244,6 +263,17 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   good.insert(farthest);
   const SpellingType last_type =
       (std::max)(graph->vertices[farthest], minimum_path_type);
+  if (last_type >= kAbbreviation) {
+    for (const auto& edge : abbreviations) {
+      auto& spellings = graph->edges[edge.start][edge.end];
+      for (auto reading = prism.QuerySpelling(edge.spelling, fuzzy_mask_, view);
+           !reading.exhausted(); reading.Next()) {
+        auto props = reading.properties();
+        props.end_pos = edge.end;
+        spellings.emplace(reading.syllable_id(), std::move(props));
+      }
+    }
+  }
   for (int i = farthest - 1; i >= 0; --i) {
     if (graph->vertices.find(i) == graph->vertices.end())
       continue;

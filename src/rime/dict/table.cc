@@ -689,7 +689,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
                   TableQueryResult* result,
                   const SyllableIdMap* code_map) {
-  return Query(syll_graph, start_pos, result, code_map, nullptr);
+  return Query(syll_graph, start_pos, result, code_map, nullptr, 0);
 }
 
 bool Table::Query(const SyllableGraph& syll_graph,
@@ -697,6 +697,15 @@ bool Table::Query(const SyllableGraph& syll_graph,
                   TableQueryResult* result,
                   const SyllableIdMap* code_map,
                   size_t* last_dependency) {
+  return Query(syll_graph, start_pos, result, code_map, last_dependency, 0);
+}
+
+bool Table::Query(const SyllableGraph& syll_graph,
+                  size_t start_pos,
+                  TableQueryResult* result,
+                  const SyllableIdMap* code_map,
+                  size_t* last_dependency,
+                  size_t required_end) {
   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
     return false;
   result->clear();
@@ -754,7 +763,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
             props->type == kNormalSpelling ? end_pos - current_pos : 0.0;
         const bool abbreviated_auxiliary =
             props->auxiliary_chars && props->type == kAbbreviation;
-        if (has_entries) {
+        if (has_entries && (!required_end || end_pos == required_end)) {
           TableAccessor accessor(
               query.IndexCode(id), &entries,
               query.credibility_sum() + credibility,

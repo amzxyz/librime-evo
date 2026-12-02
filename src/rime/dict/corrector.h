@@ -30,6 +30,8 @@ class SymDeleteCollector {
 };
 
 namespace corrector {
+const hash_set<char>& KeyboardNeighbors(char key);
+
 using Distance = size_t;
 struct Correction {
   size_t distance;

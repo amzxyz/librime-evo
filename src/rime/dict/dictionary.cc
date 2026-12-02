@@ -632,7 +632,8 @@ static void collect_table_entries(Table* table,
                                   const SyllableGraph& syllable_graph,
                                   bool predict_word,
                                   double initial_credibility,
-                                  size_t* last_dependency = nullptr) {
+                                  size_t* last_dependency = nullptr,
+                                  size_t required_end = 0) {
   // copy result
   for (const auto& v : result) {
     size_t end_pos = v.first;
@@ -645,7 +646,8 @@ static void collect_table_entries(Table* table,
             dictionary::CodeMatch match = dictionary::match_extra_code(
                 a.extra_code(), a.code_map(), 0, syllable_graph, end_pos,
                 predict_word, last_dependency);
-            if (!match.success)
+            if (!match.success ||
+                (required_end && match.end_pos != required_end))
               continue;
             size_t matching_code_size = a.index_code().size() + match.depth;
             (*collector)[match.end_pos].AddChunk({table, a.code(), a.entry(),
@@ -673,6 +675,8 @@ static void collect_table_entries(Table* table,
               a.abbreviated_auxiliary(), &matches, &seen);
           for (const auto& item : matches) {
             const auto& match = item.second;
+            if (required_end && match.end_pos != required_end)
+              continue;
             const size_t matching = a.index_code().size() + match.depth;
             (*collector)[match.end_pos].AddChunk({table, code, a.entry(),
                                                   matching, match.credibility,
@@ -724,6 +728,16 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                                           const hash_set<string>* blacklist,
                                           bool predict_word,
                                           double initial_credibility) {
+  return Lookup(syllable_graph, start_pos, blacklist, predict_word,
+                initial_credibility, 0);
+}
+
+an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
+                                          size_t start_pos,
+                                          const hash_set<string>* blacklist,
+                                          bool predict_word,
+                                          double initial_credibility,
+                                          size_t required_end) {
   if (!loaded())
     return nullptr;
   auto collector = New<DictEntryCollector>();
@@ -732,9 +746,11 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
     if (!table->IsOpen())
       continue;
     TableQueryResult result;
-    if (table->Query(syllable_graph, start_pos, &result, &code_maps_[i])) {
+    if (table->Query(syllable_graph, start_pos, &result, &code_maps_[i],
+                     nullptr, required_end)) {
       collect_table_entries(table.get(), result, collector.get(),
-                            syllable_graph, predict_word, initial_credibility);
+                            syllable_graph, predict_word, initial_credibility,
+                            nullptr, required_end);
     }
   }
   return finish_lookup(std::move(collector), blacklist);

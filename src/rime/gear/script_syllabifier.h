@@ -34,6 +34,10 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool HasCompleteTail(const Phrase& phrase) const;
   bool HasTwoSingleLetterSyllables(const DictEntry& entry,
                                    size_t spelling_end) const;
+  bool HasCompleteCorrection(const Phrase& phrase,
+                             size_t begin,
+                             size_t end) const;
+  void SetRawPreedit(const string& input) { raw_preedit_ = input; }
 
   bool CanSpellWord(const DictEntry& word, size_t begin, size_t end) const {
     return !SyllableVertices(word.code, begin, end, word.text).empty();
@@ -52,6 +56,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                                   const string& text) const;
   ScriptTranslator* translator_;
   string input_;
+  string raw_preedit_;
   size_t start_;
   size_t word_auxiliary_length_;
   Syllabifier syllabifier_;

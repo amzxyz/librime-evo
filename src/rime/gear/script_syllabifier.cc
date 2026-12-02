@@ -26,6 +26,8 @@ struct SyllabifyTask {
   function<void(SyllabifyTask* task, size_t depth)> pop;
   vector<string> characters{};
   bool require_complete_tail = false;
+  size_t correction_begin = string::npos;
+  size_t correction_end = 0;
 };
 
 static vector<string> SplitCharacters(const string& text) {
@@ -60,6 +62,11 @@ static bool syllabify_dfs(SyllabifyTask* task,
     if (task->require_complete_tail &&
         (props->is_correction ||
          (depth + 1 == task->code.size() && props->type >= kAbbreviation)))
+      continue;
+    if (props->end_pos > task->correction_begin &&
+        current_pos < task->correction_end &&
+        (props->type >= kAbbreviation || props->is_correction ||
+         props->fuzzy_mask))
       continue;
     if (props->auxiliary_chars && !task->characters.empty() &&
         (depth >= task->characters.size() ||
@@ -213,6 +220,18 @@ bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
   return syllabify_dfs(&task, 0, phrase.start() - start_);
 }
 
+bool ScriptSyllabifier::HasCompleteCorrection(const Phrase& phrase,
+                                              size_t begin,
+                                              size_t end) const {
+  auto push = [](SyllabifyTask*, size_t, size_t, size_t) {};
+  auto pop = [](SyllabifyTask*, size_t) {};
+  SyllabifyTask task{phrase.code(), syllable_graph_, phrase.end() - start_,
+                     push, pop};
+  task.correction_begin = begin;
+  task.correction_end = end;
+  return syllabify_dfs(&task, 0, phrase.start() - start_);
+}
+
 bool ScriptSyllabifier::IsCorrection(const Code& code,
                                      size_t code_length) const {
   vector<bool> path_attributes;
@@ -253,6 +272,7 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
 
 string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
   const auto& delimiters = translator_->delimiters();
+  const auto& display_input = raw_preedit_.empty() ? input_ : raw_preedit_;
   std::stack<size_t> lengths;
   string output;
   SyllabifyTask task{
@@ -264,7 +284,7 @@ string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
             delimiters.find(output[len - 1]) == string::npos) {
           output += delimiters.at(0);
         }
-        output += input_.substr(current_pos, next_pos - current_pos);
+        output.append(display_input, current_pos, next_pos - current_pos);
         lengths.push(len);
       },
       [&](SyllabifyTask*, size_t) {

@@ -117,6 +117,7 @@ class SpellingView {
     uint32_t begin = kDirect;
     uint32_t end = 0;
     uint8_t min_type = uint8_t(-1);
+    bool plain_abbreviations = true;
   };
 
   const Prism* owner_ = nullptr;
@@ -217,6 +218,9 @@ class Prism : public MappedFile {
                                           const prism::SpellingView* view);
   RIME_DLL an<const prism::SpellingView> PrepareSpellingView(
       uint32_t enabled_fuzzy);
+  bool HasOnlyAbbreviations(SyllableId id,
+                            uint32_t enabled_fuzzy,
+                            const prism::SpellingView* view) const;
   size_t spelling_generation() const { return spelling_generation_; }
 
   bool has_packs() const {

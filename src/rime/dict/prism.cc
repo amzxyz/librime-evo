@@ -779,9 +779,12 @@ bool Prism::GetValue(std::string_view key, int* value) const {
 void Prism::CommonPrefixSearch(std::string_view key, vector<Match>* result) {
   if (!result || key.empty())
     return;
-  result->resize(key.length());
-  size_t num_results = trie_->commonPrefixSearch(key.data(), &result->front(),
-                                                 key.length(), key.length());
+  const size_t length = std::min(key.size(), max_key_length());
+  result->resize(length);
+  if (!length)
+    return;
+  size_t num_results =
+      trie_->commonPrefixSearch(key.data(), &result->front(), length, length);
   result->resize(num_results);
 }
 
@@ -961,6 +964,9 @@ an<const prism::SpellingView> Prism::PrepareSpellingView(
     for (const auto& descriptor : descriptors) {
       key.min_type = (std::min)(key.min_type,
                                 uint8_t(descriptor.flags & kSpellingTypeMask));
+      key.plain_abbreviations &=
+          (descriptor.flags & (kSpellingTypeMask | kTypeIsCorrectionMask)) ==
+          kAbbreviation;
       requires_selection |=
           !Enabled(descriptor.flags, enabled_fuzzy) ||
           (previous && previous->syllable_id == descriptor.syllable_id);
@@ -981,6 +987,14 @@ an<const prism::SpellingView> Prism::PrepareSpellingView(
   }
   spelling_views_[enabled_fuzzy] = view;
   return view;
+}
+
+bool Prism::HasOnlyAbbreviations(SyllableId id,
+                                 uint32_t enabled_fuzzy,
+                                 const prism::SpellingView* view) const {
+  return MatchesSpellingView(view, enabled_fuzzy) &&
+         view->HasSpelling(id, kAbbreviation) &&
+         view->keys_[id].plain_abbreviations;
 }
 
 size_t Prism::array_size() const {

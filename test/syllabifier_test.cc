@@ -82,6 +82,48 @@ TEST_F(RimeSyllabifierTest, CaseFailure) {
   ASSERT_FALSE(sp.end() == sp.find(syllable_id_["an"]));
 }
 
+TEST(RimeSyllabifierAbbreviationTest, PreparedReadingsMatchOrdinaryGraph) {
+  Prism prism(path{"abbreviation_graph_test.bin"});
+  Script script;
+  script["a"] = {Spelling("alpha"), Spelling("alps")};
+  for (auto& reading : script["a"])
+    reading.properties.type = kAbbreviation;
+  script["a"][1].properties.fuzzy_mask = 1;
+  script["a'"] = {Spelling("beta")};
+  script["aa"] = {Spelling("alpha")};
+  script["b"] = {Spelling("beta")};
+  ASSERT_TRUE(prism.Build({"alpha", "alps", "beta"}, &script, 0, 0, false,
+                          {"variant"}));
+  auto readings = [](const SyllableGraph& graph) {
+    vector<std::tuple<size_t, size_t, SyllableId, SpellingType, uint32_t>>
+        result;
+    for (const auto& [start, index] : graph.indices)
+      for (const auto& [id, options] : index)
+        for (const auto* option : options)
+          result.emplace_back(start, option->end_pos, id, option->type,
+                              option->fuzzy_mask);
+    return result;
+  };
+  for (uint32_t mask : {0u, 1u}) {
+    const auto view = prism.PrepareSpellingView(mask);
+    ASSERT_TRUE(view);
+    for (bool strict : {false, true}) {
+      Syllabifier syllabifier(" '", true, strict);
+      syllabifier.SetFuzzyMask(mask);
+      for (const string input : {"a", "ab", "aab", "a'b", "'aab", "aaba"}) {
+        SCOPED_TRACE(input);
+        SyllableGraph expected, actual;
+        EXPECT_EQ(
+            syllabifier.BuildSyllableGraph(input, prism, &expected),
+            syllabifier.BuildSyllableGraph(input, prism, &actual, view.get()));
+        EXPECT_EQ(expected.vertices, actual.vertices);
+        EXPECT_EQ(readings(expected), readings(actual));
+      }
+    }
+  }
+  prism.Remove();
+}
+
 TEST_F(RimeSyllabifierTest, CaseChangan) {
   Syllabifier s;
   SyllableGraph g;

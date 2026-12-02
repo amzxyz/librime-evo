@@ -130,8 +130,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
       user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(input);
 
   const auto charset = MakeCharsetFilter(context, &segment);
+  const bool use_key_correction =
+      enable_correction_ &&
+      (!corrector_ || dynamic_cast<NearSearchCorrector*>(corrector_.get()));
+  auto* legacy_corrector = use_key_correction ? nullptr : corrector_.get();
   size_t end_of_input = suffix ? segment.end : context->input().length();
-  const bool use_window = max_sentences_ && !suffix && !corrector_ &&
+  const bool use_window = max_sentences_ && !suffix && !legacy_corrector &&
                           direct_aux_mode == DirectAuxMode::kOff &&
                           segment.end == end_of_input &&
                           context->caret_pos() == end_of_input;
@@ -142,7 +146,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
   }
   // the translator should survive translations it creates
   auto result = New<ScriptTranslation>(
-      this, corrector_.get(), poet_.get(), input, segment.start, end_of_input,
+      this, legacy_corrector, poet_.get(), input, segment.start, end_of_input,
       max_sentences_, sentence_cutoff_threshold_, use_direct_char_aux,
       std::move(auxiliary_suffix), charset);
   an<Translation> ordinary;
@@ -157,7 +161,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
   if (!suffix && result->charset_rejected_auxiliary()) {
     // Rejected single characters cannot prune the ordinary graph. Their AUX
     // paths may still match existing multi-character dictionary entries.
-    auto words = New<ScriptTranslation>(this, corrector_.get(), nullptr, input,
+    auto words = New<ScriptTranslation>(this, legacy_corrector, nullptr, input,
                                         segment.start, end_of_input, 0, 0.0,
                                         true, string{}, charset, nullptr, true);
     if (words->Evaluate(dict_.get(),
@@ -170,8 +174,18 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary = New<DistinctTranslation>(merged);
     }
   }
+  auto with_key_correction = [&]() -> an<Translation> {
+    if (!use_key_correction || suffix ||
+        result->syllable_graph().has_auxiliary ||
+        segment.start + input.size() != segment.end ||
+        segment.end != end_of_input || context->caret_pos() != end_of_input)
+      return ordinary;
+    return ApplyKeyCorrection(
+        input, segment.start, *result, std::move(ordinary),
+        user_dict_available ? user_dict_.get() : nullptr, charset);
+  };
   if (suffix || direct_aux_mode != DirectAuxMode::kWord)
-    return ordinary;
+    return with_key_correction();
 
   const size_t end = segment.start + input.size();
   // An exact abbreviation should not lose to a shorter spelling plus AUX.
@@ -187,11 +201,11 @@ an<Translation> ScriptTranslator::Query(const string& input,
     }
   }
   if (!LoadAuxiliaryMatcher())
-    return ordinary;
+    return with_key_correction();
 
   auto words = QueryDirectWordAuxiliary(input, segment.start, charset);
   if (!words)
-    return ordinary;
+    return with_key_correction();
   if (ordinary) {
     const bool complete = result->CanHaveCompleteTail();
     auto has_complete_tail = [result](const Phrase& phrase) {

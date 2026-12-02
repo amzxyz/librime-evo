@@ -122,6 +122,12 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
       const hash_set<string>* blacklist = nullptr,
       bool predict_word = false,
       double initial_credibility = 0.0);
+  RIME_DLL an<DictEntryCollector> Lookup(const SyllableGraph& graph,
+                                         size_t start,
+                                         const hash_set<string>* blacklist,
+                                         bool predict_word,
+                                         double initial_credibility,
+                                         size_t required_end);
   // if predictive is true, do an expand search with limit,
   // otherwise do an exact match.
   // return num of matching keys.

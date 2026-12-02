@@ -92,10 +92,10 @@ class Syllabifier {
   RIME_DLL int BuildSyllableGraph(const string& input,
                                   Prism& prism,
                                   SyllableGraph* graph);
-  int BuildSyllableGraph(const string& input,
-                         Prism& prism,
-                         SyllableGraph* graph,
-                         const prism::SpellingView* view);
+  RIME_DLL int BuildSyllableGraph(const string& input,
+                                  Prism& prism,
+                                  SyllableGraph* graph,
+                                  const prism::SpellingView* view);
   int BuildSyllableGraph(const string& input,
                          Prism& prism,
                          SyllableGraph* graph,

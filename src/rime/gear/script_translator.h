@@ -24,6 +24,7 @@ class AuxiliaryDb;
 struct DictEntry;
 class Dictionary;
 class Poet;
+class ScriptTranslation;
 class SentenceWindow;
 class UserDictionary;
 struct SyllableGraph;
@@ -104,6 +105,12 @@ class ScriptTranslator : public Translator,
   DirectAuxMode GetDirectAuxMode() const;
   bool PrepareAuxiliary(const string& value);
   bool LoadAuxiliaryMatcher();
+  an<Translation> ApplyKeyCorrection(const string& input,
+                                     size_t start,
+                                     const ScriptTranslation& original,
+                                     an<Translation> ordinary,
+                                     UserDictionary* user_dict,
+                                     const DictTextFilter& charset);
   an<Translation> QueryDirectWordAuxiliary(const string& input,
                                            size_t start,
                                            const DictTextFilter& charset);

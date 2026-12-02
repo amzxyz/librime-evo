@@ -143,6 +143,13 @@ void ScriptTranslation::RankUserPhrases(Dictionary& dictionary,
 bool ScriptTranslation::Evaluate(Dictionary* dict,
                                  UserDictionary* user_dict,
                                  SentenceWindow* window) {
+  return Evaluate(dict, user_dict, window, false);
+}
+
+bool ScriptTranslation::Evaluate(Dictionary* dict,
+                                 UserDictionary* user_dict,
+                                 SentenceWindow* window,
+                                 bool full_words_only) {
   size_t consumed =
       syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
   const auto& syllable_graph = syllabifier_->syllable_graph();
@@ -156,6 +163,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
           : FindAmbiguousInitialRuns(syllable_graph);
   const bool allow_prediction = ambiguous_runs.empty();
   const auto lookup_end = WordLookupEnd(syllable_graph, 0, ambiguous_runs);
+  if (full_words_only && (start_ + consumed != end_of_input_ || lookup_end))
+    return false;
   if (!lookup_end)
     ambiguous_runs.clear();
   const auto prefix = lookup_end
@@ -180,13 +189,17 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   }
   const auto* blacklist = &translator_->blacklist();
   phrase_ = lookup ? lookup->Lookup(blacklist, predict_word)
-                   : dict->Lookup(lookup_graph, 0, blacklist, predict_word);
+                   : dict->Lookup(lookup_graph, 0, blacklist, predict_word, 0.0,
+                                  full_words_only ? consumed : 0);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
     user_phrase_ =
         user_dict->Lookup(lookup_graph, 0, kUnlimitedDepth,
                           predict_word ? kNumSyllablesToPredictWord : 0);
+    if (full_words_only && user_phrase_)
+      user_phrase_->erase(user_phrase_->begin(),
+                          user_phrase_->lower_bound(consumed));
   }
   if (phrase_ && charset_) {
     for (auto& [end, entries] : *phrase_)
@@ -239,7 +252,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  if (word_auxiliary_ || auxiliary_words_only_)
+  if (word_auxiliary_ || auxiliary_words_only_ || (!max_sentences_ && !window))
     return !CheckEmpty();
 
   auto is_reliable_match = [&](const auto& collector, auto iter) {

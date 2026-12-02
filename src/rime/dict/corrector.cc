@@ -16,7 +16,7 @@
 using namespace rime;
 using namespace corrector;
 
-static hash_map<char, hash_set<char>> keyboard_map = {
+static const hash_map<char, hash_set<char>> keyboard_map = {
     {'1', {'2', 'q', 'w'}},
     {'2', {'1', '3', 'q', 'w', 'e'}},
     {'3', {'2', '4', 'w', 'e', 'r'}},
@@ -64,6 +64,12 @@ static hash_map<char, hash_set<char>> keyboard_map = {
     {'.', {',', '/'}},
     {'/', {'.'}},
 };
+
+const hash_set<char>& rime::corrector::KeyboardNeighbors(char key) {
+  static const hash_set<char> empty;
+  auto found = keyboard_map.find(key);
+  return found == keyboard_map.end() ? empty : found->second;
+}
 
 void DFSCollect(const string& origin,
                 const string& current,
@@ -152,7 +158,7 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
 inline uint8_t SubstCost(char left, char right) {
   if (left == right)
     return 0;
-  if (keyboard_map[left].find(right) != keyboard_map[left].end()) {
+  if (KeyboardNeighbors(left).count(right)) {
     return 1;
   }
   return 4;
@@ -260,7 +266,7 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
 
   std::queue<record> queue;
   queue.push({0, 0, 0, key[0]});
-  for (auto subst : keyboard_map[key[0]]) {
+  for (auto subst : KeyboardNeighbors(key[0])) {
     queue.push({0, 0, 1, subst});
   }
   for (; !queue.empty(); queue.pop()) {
@@ -280,7 +286,7 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
     if (rec.idx < key.size()) {
       queue.push({rec.node_pos, rec.idx, rec.distance, key[rec.idx]});
       if (rec.distance < threshold) {
-        for (auto subst : keyboard_map[key[rec.idx]]) {
+        for (auto subst : KeyboardNeighbors(key[rec.idx])) {
           queue.push({rec.node_pos, rec.idx, rec.distance + 1, subst});
         }
       }

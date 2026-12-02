@@ -139,6 +139,18 @@ TEST_F(RimeDictionaryTest, CachedScriptLookupKeepsPredictiveAndExactOrder) {
   EXPECT_EQ(candidates(dict_->Lookup(graph, 0, nullptr, true)), predictive);
   EXPECT_EQ(candidates(dict_->Lookup(graph, 0)), exact);
   EXPECT_EQ(candidates(cache.Lookup(nullptr, true)), predictive);
+  for (bool predict : {false, true}) {
+    for (size_t end = 1; end <= input.size(); ++end) {
+      auto expected = predict ? predictive : exact;
+      expected.erase(std::remove_if(expected.begin(), expected.end(),
+                                    [end](const auto& entry) {
+                                      return std::get<0>(entry) != end;
+                                    }),
+                     expected.end());
+      EXPECT_EQ(expected, candidates(dict_->Lookup(graph, 0, nullptr, predict,
+                                                   0.0, end)));
+    }
+  }
 }
 
 TEST(RimeAuxiliaryCompilationTest, SingleCharacterTableUsesPureCode) {

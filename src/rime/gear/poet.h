@@ -10,6 +10,7 @@
 #ifndef RIME_POET_H_
 #define RIME_POET_H_
 
+#include <optional>
 #include <rime/common.h>
 #include <rime/translation.h>
 #include <rime/gear/translator_commons.h>
@@ -47,6 +48,17 @@ class Poet {
                                     double cutoff_threshold,
                                     bool allow_model = true);
   bool HasExactCollocationModel() const;
+  struct PhraseScore {
+    double weight = 0.0;
+    double context = 0.0;
+  };
+  std::optional<PhraseScore> ScorePhrase(
+      const Phrase& phrase,
+      const string& preceding_text,
+      std::optional<std::pair<size_t, size_t>> correction = std::nullopt) const;
+  bool SupportsCorrectedWord(const Phrase& word,
+                             const Sentence& original,
+                             double minimum_gain) const;
   deque<an<Sentence>> MakeModelSupplements(const WordGraph& graph,
                                            size_t total_length,
                                            const string& preceding_text);

@@ -34,6 +34,10 @@ class ScriptTranslation : public Translation {
   bool Evaluate(Dictionary* dict,
                 UserDictionary* user_dict,
                 SentenceWindow* window = nullptr);
+  bool Evaluate(Dictionary* dict,
+                UserDictionary* user_dict,
+                SentenceWindow* window,
+                bool full_words_only);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }
@@ -47,6 +51,18 @@ class ScriptTranslation : public Translation {
     return syllabifier_->HasTwoSingleLetterSyllables(phrase.entry(),
                                                      phrase.end() - start_);
   }
+  const SyllableGraph& syllable_graph() const {
+    return syllabifier_->syllable_graph();
+  }
+  bool HasCompleteCorrection(const Phrase& phrase,
+                             size_t begin,
+                             size_t end) const {
+    return syllabifier_->HasCompleteCorrection(phrase, begin, end);
+  }
+  an<Phrase> GetCorrectionWord();
+  void FormatCorrection(const string& input, const an<Phrase>& phrase);
+  an<Sentence> MakeCorrectionSentence(Dictionary& dict,
+                                      UserDictionary* user_dict);
   virtual bool Next();
   virtual an<Candidate> Peek();
 
