@@ -83,6 +83,25 @@ struct Ticket;
 
 class Dictionary : public Class<Dictionary, const Ticket&> {
  public:
+  // Reuse the table traversal for a graph and offset within a translation.
+  // Each lookup still creates its own filtered candidate iterators.
+  class LookupCache {
+   public:
+    LookupCache(Dictionary& dictionary,
+                const SyllableGraph& graph,
+                size_t start_pos)
+        : dictionary_(dictionary), graph_(graph), start_pos_(start_pos) {}
+
+    RIME_DLL an<DictEntryCollector> Lookup(const hash_set<string>* blacklist,
+                                           bool predict_word = false);
+
+   private:
+    Dictionary& dictionary_;
+    const SyllableGraph& graph_;
+    size_t start_pos_;
+    vector<TableQueryResult> table_results_;
+  };
+
   RIME_DLL Dictionary(string name,
                       vector<string> packs,
                       vector<of<Table>> tables,
@@ -140,6 +159,12 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   }
 
  private:
+  an<DictEntryCollector> LookupImpl(const SyllableGraph& graph,
+                                    size_t start_pos,
+                                    const hash_set<string>* blacklist,
+                                    bool predict_word,
+                                    double initial_credibility,
+                                    vector<TableQueryResult>* table_results);
   struct TableBindings {
     vector<of<Table>> tables;
     vector<SyllableIdMap> code_maps;

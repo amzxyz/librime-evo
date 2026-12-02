@@ -9,6 +9,7 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <tuple>
 #include <rime_api.h>
 #include <rime/dict/dict_settings.h>
 #include <rime/dict/entry_collector.h>
@@ -107,6 +108,37 @@ TEST_F(RimeDictionaryTest, ScriptLookup) {
   EXPECT_EQ(3, e3->code.size());
   EXPECT_EQ(9, e3->text.length());
   EXPECT_FALSE(d7.Next());
+}
+
+TEST_F(RimeDictionaryTest, CachedScriptLookupKeepsPredictiveAndExactOrder) {
+  rime::SyllableGraph graph;
+  const rime::string input = "buhaoyisi";
+  ASSERT_EQ(input.size(), rime::Syllabifier().BuildSyllableGraph(
+                              input, *dict_->prism(), &graph));
+  rime::Dictionary::LookupCache cache(*dict_, graph, 0);
+  auto candidates = [](const rime::an<rime::DictEntryCollector>& result) {
+    std::vector<std::tuple<size_t, rime::string, rime::Code, size_t, double>>
+        entries;
+    if (result) {
+      for (auto& [end, words] : *result) {
+        for (; !words.exhausted(); words.Next()) {
+          const auto word = words.Peek();
+          entries.emplace_back(end, word->text, word->code,
+                               word->matching_code_size, word->weight);
+        }
+      }
+    }
+    return entries;
+  };
+
+  const auto predictive = candidates(cache.Lookup(nullptr, true));
+  const auto exact = candidates(cache.Lookup(nullptr));
+  ASSERT_TRUE(std::any_of(exact.begin(), exact.end(), [](const auto& entry) {
+    return std::get<2>(entry).size() > rime::Code::kIndexCodeMaxLength;
+  }));
+  EXPECT_EQ(candidates(dict_->Lookup(graph, 0, nullptr, true)), predictive);
+  EXPECT_EQ(candidates(dict_->Lookup(graph, 0)), exact);
+  EXPECT_EQ(candidates(cache.Lookup(nullptr, true)), predictive);
 }
 
 TEST(RimeAuxiliaryCompilationTest, SingleCharacterTableUsesPureCode) {

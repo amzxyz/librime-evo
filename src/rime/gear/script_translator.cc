@@ -353,7 +353,8 @@ class ScriptTranslation : public Translation {
   WordGraph PrepareForMakingSentence(
       Dictionary* dict,
       UserDictionary* user_dict,
-      const vector<AmbiguousInitialRun>& ambiguous_runs);
+      const vector<AmbiguousInitialRun>& ambiguous_runs,
+      Dictionary::LookupCache* first_lookup);
   an<Sentence> MakeSentence(const WordGraph& graph);
   deque<an<Sentence>> MakeSentences(const WordGraph& graph);
 
@@ -1263,8 +1264,15 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
                       translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
-  phrase_ =
-      dict->Lookup(lookup_graph, 0, &translator_->blacklist(), predict_word);
+  const bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
+  Dictionary::LookupCache first_lookup(*dict, syllable_graph, 0);
+  const bool reuse_first_lookup =
+      max_sentences_ && has_at_least_two_syllables && !word_auxiliary_ &&
+      !auxiliary_words_only_ && !limited;
+  const auto* blacklist = &translator_->blacklist();
+  phrase_ = reuse_first_lookup
+                ? first_lookup.Lookup(blacklist, predict_word)
+                : dict->Lookup(lookup_graph, 0, blacklist, predict_word);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
@@ -1351,7 +1359,6 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   bool has_reliable_user_phrase =
       has_reliable_match(user_phrase_, user_phrase_iter_);
 
-  bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
   DLOG(INFO) << "consumed: " << consumed
              << ", has_reliable_phrase: " << has_reliable_phrase
              << ", has_reliable_user_phrase: " << has_reliable_user_phrase
@@ -1360,7 +1367,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
     const auto graph =
-        PrepareForMakingSentence(dict, user_dict, ambiguous_runs);
+        PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
+                                 reuse_first_lookup ? &first_lookup : nullptr);
     if (max_sentences_ > 1)
       sentences_ = MakeSentences(graph);
     else {
@@ -1592,21 +1600,26 @@ void ScriptTranslation::EnrollEntries(
 WordGraph ScriptTranslation::PrepareForMakingSentence(
     Dictionary* dict,
     UserDictionary* user_dict,
-    const vector<AmbiguousInitialRun>& ambiguous_runs) {
+    const vector<AmbiguousInitialRun>& ambiguous_runs,
+    Dictionary::LookupCache* first_lookup) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
-  for (const auto& x : syllable_graph.edges) {
-    const auto limited =
-        LimitWordLookup(syllable_graph, x.first, ambiguous_runs);
+  set<size_t> reachable{0};
+  const auto* blacklist = &translator_->blacklist();
+  for (const auto& [start, edges] : syllable_graph.edges) {
+    if (!reachable.count(start))
+      continue;
+    const auto limited = LimitWordLookup(syllable_graph, start, ambiguous_runs);
     const auto& lookup_graph = limited ? *limited : syllable_graph;
-    auto& same_start_pos = graph[x.first];
+    auto& same_start_pos = graph[start];
     auto user_results = user_dict
-                            ? user_dict->Lookup(lookup_graph, x.first,
+                            ? user_dict->Lookup(lookup_graph, start,
                                                 kMaxSyllablesForUserPhraseQuery)
                             : nullptr;
-    auto system_results =
-        dict->Lookup(lookup_graph, x.first, &translator_->blacklist());
+    auto system_results = start == 0 && first_lookup && !limited
+                              ? first_lookup->Lookup(blacklist)
+                              : dict->Lookup(lookup_graph, start, blacklist);
     if (system_results && charset_) {
       for (auto& [end, entries] : *system_results)
         entries.AddTextFilter(charset_);
@@ -1630,6 +1643,12 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     if (syllable_graph.has_auxiliary) {
       EnrollEntries(same_start_pos, user_results, true);
       EnrollEntries(same_start_pos, system_results, true);
+    }
+    // Match Poet's state creation, including empty buckets after filtering.
+    for (const auto& [end, entries] : same_start_pos) {
+      if (start != 0 ||
+          static_cast<size_t>(end) != syllable_graph.interpreted_length)
+        reachable.insert(end);
     }
   }
   return graph;
