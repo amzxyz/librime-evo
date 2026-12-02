@@ -75,8 +75,8 @@ class ScriptTranslation : public Translation {
                              SentenceWindow& window,
                              const vector<AmbiguousInitialRun>& ambiguous_runs,
                              WordGraph* graph);
-  an<Sentence> MakeSentence(const WordGraph& graph);
-  deque<an<Sentence>> MakeSentences(const WordGraph& graph);
+  deque<an<Sentence>> MakeSentences(const WordGraph& graph,
+                                    bool supplement_dictionary);
 
   ScriptTranslator* translator_;
   Poet* poet_;
@@ -87,6 +87,7 @@ class ScriptTranslation : public Translation {
   an<DictEntryCollector> phrase_;
   an<UserDictEntryCollector> user_phrase_;
   deque<an<Sentence>> sentences_;
+  size_t supplements_remaining_ = 0;
 
   an<Phrase> candidate_ = nullptr;
   size_t candidate_index_ = 0;

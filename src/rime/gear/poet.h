@@ -19,6 +19,7 @@ namespace rime {
 
 using WordGraph = map<int, map<int, DictEntryList>>;
 
+class ExactCollocationGrammar;
 class Grammar;
 class Language;
 struct Line;
@@ -43,7 +44,12 @@ class Poet {
                                     size_t total_length,
                                     const string& preceding_text,
                                     size_t count,
-                                    double cutoff_threshold);
+                                    double cutoff_threshold,
+                                    bool allow_model = true);
+  bool HasExactCollocationModel() const;
+  deque<an<Sentence>> MakeModelSupplements(const WordGraph& graph,
+                                           size_t total_length,
+                                           const string& preceding_text);
 
   template <class TranslatorT>
   an<Translation> ContextualWeighted(an<Translation> translation,
@@ -63,9 +69,13 @@ class Poet {
 
  private:
   template <class Strategy>
-  an<Sentence> MakeSentenceWithStrategy(const WordGraph& graph,
-                                        size_t total_length,
-                                        const string& preceding_text);
+  an<Sentence> MakeSentenceWithStrategy(
+      const WordGraph& graph,
+      size_t total_length,
+      const string& preceding_text,
+      deque<an<Sentence>>* alternatives = nullptr,
+      size_t alternative_limit = 0,
+      const ExactCollocationGrammar* supplement_model = nullptr);
 
   const Language* language_;
   the<Grammar> grammar_;

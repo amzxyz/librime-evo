@@ -7,10 +7,13 @@
 // 2011-10-06 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/dict/vocabulary.h>
+#include <rime/gear/exact_collocation.h>
 #include <rime/gear/grammar.h>
 #include <rime/gear/poet.h>
 
@@ -49,6 +52,20 @@ struct Line {
   };
 
   Components components() const { return Components(this); }
+
+  string text() const {
+    string result;
+    for (const auto* part : components())
+      result += part->entry->text;
+    return result;
+  }
+
+  an<Sentence> ToSentence(const Language* language) const {
+    auto sentence = New<Sentence>(language);
+    for (const auto* part : components())
+      sentence->Extend(*part->entry, part->end_pos, part->weight);
+    return sentence;
+  }
 
   string context() const {
     // look back 2 words
@@ -187,16 +204,133 @@ struct DynamicProgramming {
   }
 };
 
+static void AppendSentenceAlternatives(const Language* language,
+                                       const WordGraph& graph,
+                                       const Line& best,
+                                       const Line::Components& parts,
+                                       Grammar* grammar,
+                                       Grammar* boundary_grammar,
+                                       const string& initial_context,
+                                       size_t limit,
+                                       deque<an<Sentence>>& alternatives) {
+  const auto* exact_grammar = dynamic_cast<ExactCollocationGrammar*>(grammar);
+  const auto& lines = parts.lines;  // last word first
+  if (!exact_grammar || lines.size() < 2)
+    return;
+  constexpr size_t kMaxWords = 5;
+  constexpr size_t kMaxTrialsPerWord = BeamSearch::kMaxLineCandidates;
+  constexpr size_t kRecomputedWords = 3;
+  struct Alternative {
+    const DictEntry* entry;
+    size_t position;
+    double weight;
+    double rank;
+    std::array<double, kRecomputedWords> affected_weights{};
+  };
+  vector<Alternative> ranked;
+  const double fallback = grammar->Query({}, {}, false);
+  for (size_t pos = 0; pos < std::min(kMaxWords, lines.size()); ++pos) {
+    const auto* original = lines[pos];
+    const auto* before = original->predecessor;
+    const auto& entries = graph.at(before->end_pos).at(original->end_pos);
+    const size_t affected = std::min(pos + 1, kRecomputedWords);
+    // A homophone-heavy suffix must not use up the earlier words' trials.
+    size_t tried = 0;
+    for (const auto& entry : entries) {
+      if (tried == kMaxTrialsPerWord)
+        break;
+      if (entry->text == original->entry->text)
+        continue;
+      ++tried;
+      const bool first_word = before->empty();
+      const auto joined = first_word
+                              ? exact_grammar->LookupExactCollocation(
+                                    entry->text, lines[pos - 1]->entry->text)
+                              : exact_grammar->LookupExactCollocation(
+                                    before->entry->text, entry->text);
+      if (!joined)
+        continue;
+      // The replaced word can only change its own score and the next two.
+      std::array<Line, kRecomputedWords> rescored{};
+      const Line* previous = before;
+      for (size_t i = 0; i < affected; ++i) {
+        const auto* part = lines[pos - i];
+        const auto* word = i == 0 ? entry.get() : part->entry;
+        const bool rear = pos == i;
+        const auto context =
+            previous->empty() ? initial_context : previous->context();
+        auto* scorer =
+            previous->empty() && boundary_grammar ? boundary_grammar : grammar;
+        const double link = scorer->Query(context, word->text, rear);
+        rescored[i] = {previous, word, part->end_pos,
+                       previous->weight + (word->weight + link)};
+        previous = &rescored[i];
+      }
+      const double weight =
+          best.weight + (previous->weight - lines[pos + 1 - affected]->weight);
+      double rank = weight;
+      if (!first_word && !before->predecessor->empty()) {
+        const auto longer = exact_grammar->LookupExactCollocation(
+            before->context(), entry->text);
+        if (longer) {
+          // Ordinary scoring already takes the strongest context. Add only
+          // the support of a second, distinct model entry when comparing
+          // alternatives.
+          rank += std::max(0.0, std::min(*joined, *longer) - fallback);
+        }
+      }
+      Alternative alternative{entry.get(), pos, weight, rank};
+      for (size_t i = 0; i < affected; ++i)
+        alternative.affected_weights[i] = rescored[i].weight;
+      ranked.push_back(alternative);
+    }
+  }
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](const Alternative& a, const Alternative& b) {
+                     return a.rank != b.rank ? a.rank > b.rank
+                                             : a.weight > b.weight;
+                   });
+  for (const auto& alternative : ranked) {
+    if (alternatives.size() == limit)
+      break;
+    auto sentence = New<Sentence>(language);
+    const double delta = alternative.weight - best.weight;
+    for (size_t pos = lines.size(); pos-- > 0;) {
+      const auto* part = lines[pos];
+      double weight = part->weight;
+      if (pos <= alternative.position) {
+        const size_t i = alternative.position - pos;
+        weight = i < kRecomputedWords ? alternative.affected_weights[i]
+                                      : weight + delta;
+      }
+      sentence->Extend(
+          pos == alternative.position ? *alternative.entry : *part->entry,
+          part->end_pos, weight);
+    }
+    if (std::none_of(alternatives.begin(), alternatives.end(),
+                     [&](const auto& other) {
+                       return other->text() == sentence->text();
+                     })) {
+      alternatives.push_back(std::move(sentence));
+    }
+  }
+}
+
 template <class Strategy>
-an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
-                                            size_t total_length,
-                                            const string& preceding_text) {
+an<Sentence> Poet::MakeSentenceWithStrategy(
+    const WordGraph& graph,
+    size_t total_length,
+    const string& preceding_text,
+    deque<an<Sentence>>* alternatives,
+    size_t alternative_limit,
+    const ExactCollocationGrammar* supplement_model) {
   const string empty_context;
   Grammar* boundary_grammar =
       preceding_text.empty() ? nullptr : contextual_grammar_.get();
   const string& initial_context =
       boundary_grammar ? preceding_text : empty_context;
   map<int, typename Strategy::State> states;
+  LineCandidates supplements;
   Strategy::Initiate(states[0]);
   for (const auto& sv : graph) {
     size_t start_pos = sv.first;
@@ -205,7 +339,7 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
     DLOG(INFO) << "start pos: " << start_pos;
     const auto& source_state = states[start_pos];
     const auto update = [this, &states, &sv, start_pos, total_length,
-                         &initial_context,
+                         &initial_context, supplement_model, &supplements,
                          boundary_grammar](const Line& candidate) {
       const bool starts_sentence = candidate.empty();
       const string& context =
@@ -218,10 +352,27 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
           continue;  // exclude single word from the result
         DLOG(INFO) << "end pos: " << end_pos;
         bool is_rear = end_pos == total_length;
+        const bool check_model = supplement_model && is_rear;
+        const string prefix = check_model ? candidate.text() : string{};
         auto& target_state = states[end_pos];
         // extend candidates with dict entries on a valid edge.
         const DictEntryList& entries = ev.second;
         for (const auto& entry : entries) {
+          if (check_model) {
+            const auto exact =
+                supplement_model->LookupExactCollocation(prefix, entry->text);
+            if (!exact)
+              continue;
+            const double link =
+                std::max(*exact, scorer->Query(context, entry->text, true));
+            Line line{&candidate, entry.get(), end_pos,
+                      candidate.weight + (entry->weight + link)};
+            // Distinct whole texts may share the same last word.
+            auto& best = supplements[prefix + entry->text];
+            if (best.empty() || compare_(best, line))
+              best = line;
+            continue;
+          }
           double weight = candidate.weight +
                           Grammar::Evaluate(context, entry->text, entry->weight,
                                             is_rear, scorer);
@@ -238,17 +389,23 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
     };
     Strategy::ForEachCandidate(source_state, compare_, update);
   }
+  if (supplement_model) {
+    for (const auto* line : find_top_candidates<BeamSearch::kMaxLineCandidates>(
+             supplements, compare_)) {
+      alternatives->push_back(line->ToSentence(language_));
+    }
+    return nullptr;
+  }
   auto found = states.find(total_length);
   if (found == states.end() || found->second.empty())
     return nullptr;
   const Line best = Strategy::BestLineInState(found->second, compare_);
-  auto sentence = New<Sentence>(language_);
-  for (const auto* c : best.components()) {
-    if (!c->entry)
-      continue;
-    sentence->Extend(*c->entry, c->end_pos, c->weight);
+  if (alternatives) {
+    AppendSentenceAlternatives(
+        language_, graph, best, best.components(), grammar_.get(),
+        boundary_grammar, initial_context, alternative_limit, *alternatives);
   }
-  return sentence;
+  return best.ToSentence(language_);
 }
 
 an<Sentence> Poet::MakeSentence(const WordGraph& graph,
@@ -260,14 +417,47 @@ an<Sentence> Poet::MakeSentence(const WordGraph& graph,
                         graph, total_length, preceding_text);
 }
 
-// Make `max_sentences` sentences using beam search and dp on word graph.
-//
-// There is no strategy because it unconditionally use grammar.
+bool Poet::HasExactCollocationModel() const {
+  const auto* model = dynamic_cast<ExactCollocationGrammar*>(grammar_.get());
+  return model && model->HasExactCollocationModel();
+}
+
+deque<an<Sentence>> Poet::MakeModelSupplements(const WordGraph& graph,
+                                               size_t total_length,
+                                               const string& preceding_text) {
+  deque<an<Sentence>> sentences;
+  const auto* model = dynamic_cast<ExactCollocationGrammar*>(grammar_.get());
+  if (model && model->HasExactCollocationModel()) {
+    MakeSentenceWithStrategy<BeamSearch>(graph, total_length, preceding_text,
+                                         &sentences, 0, model);
+  }
+  return sentences;
+}
+
 deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
                                         size_t total_length,
                                         const string& preceding_text,
                                         size_t max_sentences,
-                                        double cutoff_threshold) {
+                                        double cutoff_threshold,
+                                        bool allow_model) {
+  if (!max_sentences)
+    return {};
+  if (max_sentences == 1) {
+    if (auto first = MakeSentence(graph, total_length, preceding_text))
+      return {std::move(first)};
+    return {};
+  }
+  if (allow_model && HasExactCollocationModel()) {
+    deque<an<Sentence>> sentences;
+    if (auto first = MakeSentenceWithStrategy<BeamSearch>(
+            graph, total_length, preceding_text, &sentences,
+            max_sentences - 1)) {
+      sentences.push_front(std::move(first));
+    }
+    return sentences;
+  }
+
+  // Keep the existing multi-sentence search when exact scoring is unavailable.
   const string empty_context;
   Grammar* boundary_grammar =
       preceding_text.empty() ? nullptr : contextual_grammar_.get();

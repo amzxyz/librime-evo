@@ -242,7 +242,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   if (word_auxiliary_ || auxiliary_words_only_)
     return !CheckEmpty();
 
-  auto has_reliable_match = [&](const auto& collector, auto iter) {
+  auto is_reliable_match = [&](const auto& collector, auto iter) {
     if (!has_exact_match_phrase(collector, iter, consumed))
       return false;
     auto& entries = iter->second;
@@ -263,28 +263,27 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
     return false;
   };
 
-  bool has_reliable_phrase = has_reliable_match(phrase_, phrase_iter_);
+  bool has_reliable_phrase = is_reliable_match(phrase_, phrase_iter_);
   bool has_reliable_user_phrase =
-      has_reliable_match(user_phrase_, user_phrase_iter_);
+      is_reliable_match(user_phrase_, user_phrase_iter_);
 
   DLOG(INFO) << "consumed: " << consumed
              << ", has_reliable_phrase: " << has_reliable_phrase
              << ", has_reliable_user_phrase: " << has_reliable_user_phrase
              << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
-  // Make sentences when there is no reliable exact-matching phrase candidate.
-  if (max_sentences_ && has_at_least_two_syllables && !has_reliable_phrase &&
-      !has_reliable_user_phrase) {
+  const bool has_reliable_match =
+      has_reliable_phrase || has_reliable_user_phrase;
+  const bool supplement_dictionary =
+      has_reliable_match && max_sentences_ > 1 &&
+      start_ + consumed == end_of_input_ && auxiliary_suffix_.empty() &&
+      !syllable_graph.has_auxiliary && poet_->HasExactCollocationModel();
+  if (max_sentences_ && has_at_least_two_syllables &&
+      (!has_reliable_match || supplement_dictionary)) {
     const auto graph = PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
                                                 lookup, window);
-    if (max_sentences_ > 1)
-      sentences_ = MakeSentences(graph);
-    else {
-      auto sentence = MakeSentence(graph);
-      if (sentence)
-        sentences_ = {sentence};
-      else
-        sentences_.clear();
-    }
+    sentences_ = MakeSentences(graph, supplement_dictionary);
+    if (supplement_dictionary && !sentences_.empty())
+      supplements_remaining_ = max_sentences_ - 1;
   }
   if (!auxiliary_suffix_.empty() && translator_->auxiliary_matcher()) {
     for (auto it = sentences_.begin(); it != sentences_.end();) {
@@ -300,10 +299,10 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
     return false;
   if (window) {
     const auto& input = syllabifier_->input();
-    if (!sentences_.empty()) {
+    if (!sentences_.empty() && !supplement_dictionary) {
       window->Remember(input, *sentences_.front());
-    } else if ((has_reliable_phrase || has_reliable_user_phrase) &&
-               PrepareCandidate() && candidate_->end() == end_of_input_ &&
+    } else if (has_reliable_match && PrepareCandidate() &&
+               candidate_->end() == end_of_input_ &&
                candidate_->is_exact_match() &&
                !candidate_->entry().remaining_code_length) {
       Sentence exact(translator_->language());
@@ -322,12 +321,24 @@ bool ScriptTranslation::Next() {
     if (candidate_source_ == kUninitialized) {
       PrepareCandidate();  // to determine candidate_source_
     }
+    if (supplements_remaining_ && !sentences_.empty() && candidate_ &&
+        candidate_source_ != kSentence && candidate_->end() == end_of_input_) {
+      // A generated duplicate must not take up a supplement slot.
+      sentences_.erase(std::remove_if(sentences_.begin(), sentences_.end(),
+                                      [this](const auto& sentence) {
+                                        return sentence->text() ==
+                                               candidate_->text();
+                                      }),
+                       sentences_.end());
+    }
     switch (candidate_source_) {
       case kUninitialized:
         break;
       case kSentence:
         if (!sentences_.empty())
           sentences_.pop_front();
+        if (supplements_remaining_ && --supplements_remaining_ == 0)
+          sentences_.clear();
         break;
       case kUserPhrase: {
         UserDictEntryIterator& uter(user_phrase_iter_->second);
@@ -396,7 +407,12 @@ iter_incremented:
     candidate_ = nullptr;
     return false;
   }
-  if (!sentences_.empty()) {
+  const size_t full_code_length = end_of_input_ - start_;
+  if (!sentences_.empty() &&
+      (!supplements_remaining_ ||
+       (!has_exact_match_phrase(phrase_, phrase_iter_, full_code_length) &&
+        !has_exact_match_phrase(user_phrase_, user_phrase_iter_,
+                                full_code_length)))) {
     candidate_source_ = kSentence;
     candidate_ = sentences_[0];
     return true;
@@ -406,7 +422,6 @@ iter_incremented:
     candidate_ = nullptr;
     return false;
   }
-  const size_t full_code_length = end_of_input_ - start_;
   size_t user_phrase_code_length = 0;
   if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend()) {
     user_phrase_code_length = user_phrase_iter_->first;
@@ -491,7 +506,8 @@ iter_incremented:
 }
 
 bool ScriptTranslation::CheckEmpty() {
-  set_exhausted((!phrase_ || phrase_iter_ == phrase_->rend()) &&
+  set_exhausted(sentences_.empty() &&
+                (!phrase_ || phrase_iter_ == phrase_->rend()) &&
                 (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend()));
   return exhausted();
 }

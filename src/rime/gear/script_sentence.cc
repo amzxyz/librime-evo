@@ -282,29 +282,23 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
   return graph;
 }
 
-deque<an<Sentence>> ScriptTranslation::MakeSentences(const WordGraph& graph) {
-  const auto& syllable_graph = syllabifier_->syllable_graph();
+deque<an<Sentence>> ScriptTranslation::MakeSentences(
+    const WordGraph& graph,
+    bool supplement_dictionary) {
+  const auto end = syllabifier_->syllable_graph().interpreted_length;
+  const auto preceding_text = translator_->GetPrecedingText(start_);
+  const bool full_input = start_ + end == end_of_input_;
   auto sentences =
-      poet_->MakeSentences(graph, syllable_graph.interpreted_length,
-                           translator_->GetPrecedingText(start_),
-                           max_sentences_, sentence_cutoff_threshold_);
+      supplement_dictionary
+          ? poet_->MakeModelSupplements(graph, end, preceding_text)
+          : poet_->MakeSentences(graph, end, preceding_text, max_sentences_,
+                                 sentence_cutoff_threshold_,
+                                 full_input && auxiliary_suffix_.empty());
   for (auto& sentence : sentences) {
     sentence->Offset(start_);
     sentence->set_syllabifier(syllabifier_);
   }
   return sentences;
-}
-
-an<Sentence> ScriptTranslation::MakeSentence(const WordGraph& graph) {
-  const auto& syllable_graph = syllabifier_->syllable_graph();
-  if (auto sentence =
-          poet_->MakeSentence(graph, syllable_graph.interpreted_length,
-                              translator_->GetPrecedingText(start_))) {
-    sentence->Offset(start_);
-    sentence->set_syllabifier(syllabifier_);
-    return sentence;
-  }
-  return nullptr;
 }
 
 }  // namespace rime
