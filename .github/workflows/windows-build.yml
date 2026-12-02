@@ -175,8 +175,7 @@ jobs:
             -DBUILD_STATIC:BOOL=ON \
             -DBUILD_SHARED_LIBS:BOOL=ON
           cmake --build build
-          cp build/bin/librime.dll build/test/
-          ctest --test-dir build --output-on-failure
+          PATH="$PWD/build/bin:$PATH" ctest --test-dir build --output-on-failure
 
       - name: Build distributable DLL
         run: |
