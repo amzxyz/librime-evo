@@ -26,9 +26,25 @@
 
 namespace rime {
 
-static const char* kUnitySymbol = " \xe2\x98\xaf ";
-
 // TableTranslation
+
+TableTranslation::TableTranslation(TableTranslator& translator,
+                                   const string& input,
+                                   size_t start,
+                                   size_t end,
+                                   const string& preedit,
+                                   DictEntryIterator&& iter,
+                                   UserDictEntryIterator&& uter)
+    : TableTranslation(&translator,
+                       translator.language(),
+                       input,
+                       start,
+                       end,
+                       preedit,
+                       std::move(iter),
+                       std::move(uter)) {
+  table_translator_ = &translator;
+}
 
 TableTranslation::TableTranslation(TranslatorOptions* options,
                                    const Language* language,
@@ -78,8 +94,9 @@ an<Candidate> TableTranslation::Peek() {
     return nullptr;
   bool is_user_phrase = PreferUserPhrase();
   auto e = PreferredEntry(is_user_phrase);
-  string comment(is_constructed(e.get()) ? kUnitySymbol : e->comment);
-  if (options_) {
+  string comment =
+      table_translator_ ? table_translator_->FormatCodeComment(*e) : e->comment;
+  if (!table_translator_ && options_) {
     options_->comment_formatter().Apply(&comment);
   }
   bool incomplete = e->remaining_code_length != 0;
@@ -152,12 +169,7 @@ LazyTableTranslation::LazyTableTranslation(TableTranslator* translator,
                                            const string& preedit,
                                            bool user_dict_available,
                                            DictTextFilter charset)
-    : TableTranslation(translator,
-                       translator->language(),
-                       input,
-                       start,
-                       end,
-                       preedit),
+    : TableTranslation(*translator, input, start, end, preedit),
       dict_(translator->dict()),
       blacklist_(&translator->blacklist()),
       user_dict_(user_dict_available ? translator->user_dict() : NULL),
@@ -239,6 +251,9 @@ TableTranslator::TableTranslator(const Ticket& ticket)
   if (!engine_)
     return;
   if (Config* config = engine_->schema()->config()) {
+    string comment_type;
+    config->GetString(name_space_ + "/comment_type", &comment_type);
+    show_original_code_ = comment_type != "remaining";
     config->GetBool(name_space_ + "/enable_sentence", &enable_sentence_);
     config->GetBool(name_space_ + "/sentence_over_completion",
                     &sentence_over_completion_);
@@ -256,6 +271,40 @@ TableTranslator::TableTranslator(const Ticket& ticket)
     encoder_.reset(new UnityTableEncoder(user_dict_.get()));
     encoder_->Load(ticket);
   }
+}
+
+string TableTranslator::OriginalCode(const DictEntry& entry) const {
+  if (!entry.custom_code.empty()) {
+    string code = entry.custom_code;
+    UnityTableEncoder::RemovePrefix(&code);
+    boost::trim_right(code);
+    return code;
+  }
+  vector<string> codes;
+  return dict_ && dict_->Decode(entry.code, &codes) ? boost::join(codes, " ")
+                                                    : string();
+}
+
+string TableTranslator::FormatCodeComment(const DictEntry& entry) {
+  string comment = show_original_code_ ? OriginalCode(entry) : entry.comment;
+  comment_formatter().Apply(&comment);
+  return comment;
+}
+
+string TableTranslator::FormatSentenceComment(const Sentence& sentence) {
+  if (!show_original_code_)
+    return {};
+  vector<string> codes;
+  codes.reserve(sentence.components().size());
+  for (const auto& entry : sentence.components()) {
+    auto code = OriginalCode(entry);
+    if (code.empty())
+      return {};
+    codes.push_back(std::move(code));
+  }
+  string comment = boost::join(codes, " ");
+  comment_formatter().Apply(&comment);
+  return comment;
 }
 
 static bool starts_with_completion(an<Translation> translation) {
@@ -350,8 +399,8 @@ an<Translation> TableTranslator::Query(const string& input,
     user_rank::Apply(&iter, &uter);
     if (!iter.exhausted() || !uter.exhausted())
       translation = Cached<TableTranslation>(
-          this, language(), code, segment.start, segment.start + input.length(),
-          preedit, std::move(iter), std::move(uter));
+          *this, code, segment.start, segment.start + input.length(), preedit,
+          std::move(iter), std::move(uter));
   }
   if (translation && translation->exhausted()) {
     translation.reset();  // discard futile translation
@@ -536,6 +585,7 @@ an<Candidate> SentenceTranslation::Peek() {
                             is_user_phrase ? "user_table" : "table", start_,
                             start_ + code_length, entry);
   if (translator_) {
+    result->set_comment(translator_->FormatCodeComment(*entry));
     string preedit = input_.substr(0, code_length);
     translator_->preedit_formatter().Apply(&preedit);
     result->set_preedit(preedit);
@@ -547,11 +597,11 @@ void SentenceTranslation::PrepareSentence() {
   if (!sentence_)
     return;
   sentence_->Offset(start_);
-  sentence_->set_comment(kUnitySymbol);
   sentence_->set_syllabifier(New<SentenceSyllabifier>());
 
   if (!translator_)
     return;
+  sentence_->set_comment(translator_->FormatSentenceComment(*sentence_));
   string preedit = input_;
   const string& delimiters(translator_->delimiters());
   // split syllables

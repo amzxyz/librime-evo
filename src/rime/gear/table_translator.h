@@ -51,6 +51,8 @@ class TableTranslator : public Translator,
                                bool include_prefix_phrases = false,
                                const Segment* segment = nullptr);
   string GetPrecedingText(size_t start) const;
+  string FormatCodeComment(const DictEntry& entry);
+  string FormatSentenceComment(const Sentence& sentence);
   UnityTableEncoder* encoder() const { return encoder_.get(); }
 
  protected:
@@ -62,10 +64,21 @@ class TableTranslator : public Translator,
   int max_homographs_ = 1;
   the<Poet> poet_;
   the<UnityTableEncoder> encoder_;
+
+ private:
+  string OriginalCode(const DictEntry& entry) const;
+  bool show_original_code_ = true;
 };
 
 class TableTranslation : public Translation {
  public:
+  TableTranslation(TableTranslator& translator,
+                   const string& input,
+                   size_t start,
+                   size_t end,
+                   const string& preedit,
+                   DictEntryIterator&& iter = {},
+                   UserDictEntryIterator&& uter = {});
   TableTranslation(TranslatorOptions* options,
                    const Language* language,
                    const string& input,
@@ -98,6 +111,9 @@ class TableTranslation : public Translation {
   DictEntryIterator iter_;
   UserDictEntryIterator uter_;
   size_t emitted_position_ = 0;
+
+ private:
+  TableTranslator* table_translator_ = nullptr;
 };
 
 }  // namespace rime

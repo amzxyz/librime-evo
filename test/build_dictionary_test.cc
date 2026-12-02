@@ -913,7 +913,80 @@ TEST_F(RimeBuildDictionaryTest, TableEncoderLoadsStemsAndCreatesUserPhrase) {
   ASSERT_EQ(1u, codes.size());
   EXPECT_EQ("nr", codes.front());
   ASSERT_TRUE(table->encoder()->EncodePhrase("你好", "1"));
-  EXPECT_NE(string::npos, Query(translator.get(), "nh").find("你好"));
+  Segment segment(0, 2);
+  segment.tags.insert("abc");
+  auto translation = translator->Query("nh", segment);
+  ASSERT_TRUE(translation && !translation->exhausted());
+  EXPECT_EQ("你好", translation->Peek()->text());
+  EXPECT_EQ("nh", translation->Peek()->comment());
+
+  ASSERT_TRUE(engine->schema()->config()->SetString("translator/comment_type",
+                                                    "remaining"));
+  translator.reset(Translator::Require("table_translator")
+                       ->Create(Ticket(engine.get(), "translator")));
+  translation = translator->Query("nh", segment);
+  ASSERT_TRUE(translation && !translation->exhausted());
+  EXPECT_TRUE(translation->Peek()->comment().empty());
+}
+
+TEST_F(RimeBuildDictionaryTest, TableCommentsUseRemainingOrOriginalCode) {
+  std::ofstream("build_dict_source.dict.yaml", std::ios::app)
+      << "甲乙丙\t字\t100\n";
+  WriteSchema(R"YAML(build:
+  $build_dict_test:
+    type: dictionary
+    prism: [xlit/甲乙丙/abc/]
+translator:
+  dictionary: build_dict_test
+  user_dict_mode: off
+  enable_completion: true
+  enable_sentence: true
+  comment_format: [xlit/甲乙丙/壹贰叁/]
+)YAML");
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
+  auto engine = OpenEngine();
+  auto create_translator = [&] {
+    return the<Translator>(Translator::Require("table_translator")
+                               ->Create(Ticket(engine.get(), "translator")));
+  };
+  auto first = [](Translator& translator, const string& code) {
+    Segment segment(0, code.size());
+    segment.tags.insert("abc");
+    auto translation = translator.Query(code, segment);
+    return translation ? translation->Peek() : nullptr;
+  };
+
+  auto translator = create_translator();
+  auto candidate = first(*translator, "ab");
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ("completion", candidate->type());
+  EXPECT_EQ("字", candidate->text());
+  EXPECT_EQ("壹贰叁", candidate->comment());
+  candidate = first(*translator, "abchao");
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ("sentence", candidate->type());
+  EXPECT_EQ("壹贰叁 hao", candidate->comment());
+
+  auto* config = engine->schema()->config();
+  ASSERT_TRUE(config->SetString("translator/comment_type", "remaining"));
+  translator = create_translator();
+  candidate = first(*translator, "ha");
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ("好", candidate->text());
+  EXPECT_EQ("~o", candidate->comment());
+  candidate = first(*translator, "abchao");
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ("sentence", candidate->type());
+  EXPECT_TRUE(candidate->comment().empty());
+
+  ASSERT_TRUE(config->SetString("translator/comment_type", "original"));
+  ASSERT_TRUE(config->SetBool("translator/enable_completion", false));
+  translator = create_translator();
+  candidate = first(*translator, "abc");
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ("table", candidate->type());
+  EXPECT_EQ("字", candidate->text());
+  EXPECT_EQ("壹贰叁", candidate->comment());
 }
 
 TEST_F(RimeBuildDictionaryTest, MemoryEstimateReadsUnicodeHeaderAndImports) {
