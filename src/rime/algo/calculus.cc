@@ -177,14 +177,35 @@ bool Erasion::Apply(Spelling* spelling) {
 namespace {
 class SharedKeyDerivation : public Derivation {
  public:
+  explicit SharedKeyDerivation(bool discounted) : discounted_(discounted) {}
+
   bool Apply(Spelling* spelling) override {
     if (!Derivation::Apply(spelling))
       return false;
     spelling->properties.shared_key = true;
+    if (discounted_)
+      spelling->properties.credibility += kWeakSpellingPenalty;
     return true;
   }
+
+ private:
+  bool discounted_;
 };
 }  // namespace
+
+std::optional<bool> Derivation::ParseSharedKeyTag(const string& tag) {
+  if (tag == "shared_key")
+    return false;
+  const auto comma = tag.find(',');
+  if (comma == string::npos)
+    return std::nullopt;
+  const auto first = boost::trim_copy(tag.substr(0, comma));
+  const auto second = boost::trim_copy(tag.substr(comma + 1));
+  if ((first == "shared_key" && second == "weak") ||
+      (first == "weak" && second == "shared_key"))
+    return true;
+  return std::nullopt;
+}
 
 Calculation* Derivation::Parse(const vector<string>& args) {
   if (args.size() < 3)
@@ -218,10 +239,10 @@ Calculation* Derivation::Parse(const vector<string>& args) {
       x->replacement_.assign(right);
       return x.release();
     }
-    if (tag == "shared_key") {
+    if (auto discounted = ParseSharedKeyTag(tag)) {
       if (args.size() > 4 && (args.size() != 5 || !args[4].empty()))
         return nullptr;
-      auto x = make_unique<SharedKeyDerivation>();
+      auto x = make_unique<SharedKeyDerivation>(*discounted);
       x->pattern_.assign(left);
       x->replacement_.assign(right);
       return x.release();

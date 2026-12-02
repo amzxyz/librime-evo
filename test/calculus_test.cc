@@ -55,6 +55,27 @@ TEST(RimeCalculusTest, SharedKeyDerivationKeepsSpellingQuality) {
   EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/extra/"));
 }
 
+TEST(RimeCalculusTest, WeakSharedKeyDerivationOnlyDiscountsCredibility) {
+  Calculus calc;
+  for (const auto* formula :
+       {"derive/^ab$/23/shared_key,weak", "derive|^ab$|23|weak, shared_key|"}) {
+    SCOPED_TRACE(formula);
+    the<Calculation> rule(calc.Parse(formula));
+    ASSERT_TRUE(rule);
+    Spelling spelling("ab");
+    spelling.properties.credibility = -1.0;
+    ASSERT_TRUE(rule->Apply(&spelling));
+    EXPECT_EQ("23", spelling.str);
+    EXPECT_TRUE(spelling.properties.shared_key);
+    EXPECT_EQ(kNormalSpelling, spelling.properties.type);
+    EXPECT_DOUBLE_EQ(-1.0 + std::log(0.5), spelling.properties.credibility);
+    EXPECT_FALSE(rule->Apply(&spelling));
+    EXPECT_DOUBLE_EQ(-1.0 + std::log(0.5), spelling.properties.credibility);
+  }
+  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/weak/"));
+  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key,weak,extra"));
+}
+
 TEST(RimeCalculusTest, Transformation) {
   Calculus calc;
   the<Calculation> c(calc.Parse("xform/^([zcs])h(.*)$/$1$2/"));

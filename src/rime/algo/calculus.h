@@ -9,6 +9,7 @@
 #define RIME_CALCULUS_H_
 
 #include <stdint.h>
+#include <optional>
 #include <boost/regex.hpp>
 #include <rime_api.h>
 #include <rime/common.h>
@@ -76,6 +77,8 @@ class Erasion : public Calculation {
 class Derivation : public Transformation {
  public:
   static Factory Parse;
+  // Returns the discount flag for a shared-key tag.
+  static std::optional<bool> ParseSharedKeyTag(const string& tag);
   bool deletion() override { return false; }
 };
 

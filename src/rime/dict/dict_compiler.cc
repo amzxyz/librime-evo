@@ -16,6 +16,7 @@
 #include <rime/algo/strings.h>
 #include <utf8.h>
 #include <rime/algo/algebra.h>
+#include <rime/algo/calculus.h>
 #include <rime/algo/utilities.h>
 #include <rime/dict/auxiliary_db.h>
 #include <rime/dict/compact_entries.h>
@@ -630,8 +631,10 @@ bool DictCompiler::Compile(const path& schema_file) {
           if (end != string::npos) {
             const auto start = end + 1;
             const auto next = formula.find(delimiter, start);
+            const auto tag = formula.substr(start, next - start);
             uses_shared_key =
-                formula.substr(start, next - start) == "shared_key";
+                op == 6 ? Derivation::ParseSharedKeyTag(tag).has_value()
+                        : tag == "shared_key";
           }
         }
       }
