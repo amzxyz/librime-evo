@@ -441,6 +441,27 @@ TEST_F(RimeSequentialUserPhraseTest, OffDoesNotOpenUserDictionary) {
   EXPECT_FALSE(std::filesystem::exists(path{user_db_}));
 }
 
+TEST_F(RimeSequentialUserPhraseTest, PrivateModeCommitsWithoutLearning) {
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  auto* context = engine_->context();
+  context->set_option("private_mode", true);
+  Input("nihao");
+  ASSERT_NO_FATAL_FAILURE(Select("拟"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  EXPECT_EQ("拟好", committed_);
+  UserDbState state;
+  EXPECT_FALSE(Read("ni hao", "拟好", &state));
+  EXPECT_FALSE(Read("ni", "拟", &state));
+  EXPECT_FALSE(Read("hao", "好", &state));
+
+  context->set_option("private_mode", false);
+  Input("nihao");
+  ASSERT_NO_FATAL_FAILURE(Select("拟"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  EXPECT_EQ(1, state.commits);
+}
+
 TEST_F(RimeSequentialUserPhraseTest,
        DisconnectTransfersWriterAndAbortsOwnedBatch) {
   ASSERT_NO_FATAL_FAILURE(Start("auto"));

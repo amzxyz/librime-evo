@@ -463,7 +463,7 @@ bool Memory::LearnFromCommit(Context* ctx, Memory* writer) {
 }
 
 void Memory::OnCommit(Context* ctx) {
-  if (!ctx)
+  if (!ctx || ctx->get_option("private_mode"))
     return;
   auto* writer = UserDbWriter();
   if (writer && !LearnFromCommit(ctx, writer)) {
