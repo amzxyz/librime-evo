@@ -3,7 +3,6 @@
 // Distributed under the BSD License
 //
 #include <algorithm>
-#include <array>
 #include <tuple>
 #include <utf8.h>
 #include <rime/dict/corrector.h>
@@ -15,30 +14,20 @@
 namespace rime {
 namespace {
 
-constexpr size_t kMaxEditsPerOperation = 3;
-constexpr double kTransposeCost = 1.5;
+constexpr size_t kMaxNeighborEdits = 3;
 constexpr double kNeighborCost = 2.0;
 constexpr double kPromotionMargin = 1.0;
 
 struct KeyEdit {
   size_t begin;
-  size_t end;
-  char replacement;  // Zero denotes an adjacent transposition.
+  char replacement;
   size_t complete_span = 0;
   bool repairs_gap = false;
   std::optional<double> word_weight = std::nullopt;
   std::optional<double> component_weight = std::nullopt;
 
-  size_t operation() const { return replacement ? 1 : 0; }
-
-  void Apply(string& input) const {
-    if (replacement)
-      input[begin] = replacement;
-    else
-      std::swap(input[begin], input[end - 1]);
-  }
-
-  double cost() const { return replacement ? kNeighborCost : kTransposeCost; }
+  size_t end() const { return begin + 1; }
+  void Apply(string& input) const { input[begin] = replacement; }
 };
 
 bool IsLowerLetter(char key) {
@@ -55,19 +44,15 @@ bool IsCompleteSpelling(Prism& prism, SyllableId spelling) {
   return false;
 }
 
-using KeyEditGroups = std::array<vector<KeyEdit>, 2>;
-
-// Anchor each edit at an existing raw-input boundary. A transposition can
-// cover two complete spellings when the swapped keys straddle that boundary.
-KeyEditGroups FindKeyEdits(const string& input,
-                           const SyllableGraph& original,
-                           const string& delimiters,
-                           Prism& prism) {
+// Anchor each neighboring-key substitution at an existing raw-input boundary.
+vector<KeyEdit> FindNeighborEdits(const string& input,
+                                  const SyllableGraph& original,
+                                  const string& delimiters,
+                                  Prism& prism) {
   const auto max_length = prism.max_key_length();
   string trial = input;
   vector<Prism::Match> matches;
-  vector<Prism::Match> continuations;
-  KeyEditGroups edits_by_operation;
+  vector<KeyEdit> edits;
   auto try_edit = [&](KeyEdit edit) {
     edit.Apply(trial);
     const size_t earliest =
@@ -85,30 +70,14 @@ KeyEditGroups FindKeyEdits(const string& input,
         if (match.length < 2 || middle <= edit.begin ||
             !IsCompleteSpelling(prism, match.value))
           continue;
-        if (middle >= edit.end) {
-          edit.complete_span = std::max(edit.complete_span, match.length);
-        } else if (!edit.replacement) {
-          const auto next_start = trial.find_first_not_of(delimiters, middle);
-          if (next_start > edit.end - 1)
-            continue;
-          continuations.clear();
-          prism.CommonPrefixSearch(std::string_view(trial).substr(next_start),
-                                   &continuations);
-          for (const auto& next : continuations) {
-            if (next.length >= 2 && IsCompleteSpelling(prism, next.value))
-              edit.complete_span =
-                  std::max(edit.complete_span, match.length + next.length);
-          }
-        }
+        edit.complete_span = std::max(edit.complete_span, match.length);
       }
     }
     trial[edit.begin] = input[edit.begin];
-    if (!edit.replacement)
-      trial[edit.end - 1] = input[edit.end - 1];
     if (edit.complete_span) {
-      edit.repairs_gap = edit.end >= original.interpreted_length &&
+      edit.repairs_gap = edit.end() >= original.interpreted_length &&
                          original.interpreted_length < input.size();
-      edits_by_operation[edit.operation()].push_back(edit);
+      edits.push_back(edit);
     }
   };
   const auto limit =
@@ -116,17 +85,12 @@ KeyEditGroups FindKeyEdits(const string& input,
   for (size_t i = 0; i < limit; ++i) {
     if (!IsLowerLetter(input[i]) || delimiters.find(input[i]) != string::npos)
       continue;
-    const auto next = input.find_first_not_of(delimiters, i + 1);
-    if (next < input.size() && input[i] != input[next] &&
-        IsLowerLetter(input[next])) {
-      try_edit({i, next + 1, 0});
-    }
     for (const auto key : corrector::KeyboardNeighbors(input[i])) {
       if (IsLowerLetter(key) && delimiters.find(key) == string::npos)
-        try_edit({i, i + 1, key});
+        try_edit({i, key});
     }
   }
-  return edits_by_operation;
+  return edits;
 }
 
 using CorrectionAuxiliary = function<AuxMatchProvider(const KeyEdit&, size_t)>;
@@ -201,22 +165,17 @@ void RankNeighborEdits(const string& input,
   }
 }
 
-vector<KeyEdit> SelectKeyEdits(KeyEditGroups& edits_by_operation) {
+void SelectKeyEdits(vector<KeyEdit>& edits) {
   auto order = [](const KeyEdit& edit) {
     return std::make_tuple(edit.repairs_gap, edit.word_weight,
                            edit.component_weight, edit.complete_span,
                            edit.begin, edit.replacement);
   };
-  vector<KeyEdit> edits;
-  for (auto& group : edits_by_operation) {
-    const auto top = std::min(kMaxEditsPerOperation, group.size());
-    std::partial_sort(group.begin(), group.begin() + top, group.end(),
-                      [&](const KeyEdit& a, const KeyEdit& b) {
-                        return order(a) > order(b);
-                      });
-    edits.insert(edits.end(), group.begin(), group.begin() + top);
-  }
-  return edits;
+  const auto top = std::min(kMaxNeighborEdits, edits.size());
+  std::partial_sort(
+      edits.begin(), edits.begin() + top, edits.end(),
+      [&](const KeyEdit& a, const KeyEdit& b) { return order(a) > order(b); });
+  edits.resize(top);
 }
 
 an<Phrase> GetFullPhrase(const an<Candidate>& candidate, size_t end) {
@@ -299,9 +258,9 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     an<Translation> ordinary,
     UserDictionary* user_dict,
     const DictTextFilter& charset) {
-  auto groups = FindKeyEdits(input, original.syllable_graph(), delimiters(),
-                             *dict_->prism());
-  if (groups[0].empty() && groups[1].empty())
+  auto edits = FindNeighborEdits(input, original.syllable_graph(), delimiters(),
+                                 *dict_->prism());
+  if (edits.empty())
     return ordinary;
   const size_t end = start + input.size();
   auto first = ordinary ? ordinary->Peek() : nullptr;
@@ -313,7 +272,7 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   auto auxiliary = [&](const KeyEdit& edit, size_t limit) -> AuxMatchProvider {
     if (!auxiliary_matches)
       return {};
-    return [&, begin = edit.begin, end = edit.end, limit](
+    return [&, begin = edit.begin, end = edit.end(), limit](
                std::string_view tail, const vector<Prism::Match>&,
                vector<AuxGraphMatch>* out) {
       const size_t pos = limit - tail.size();
@@ -332,17 +291,16 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
           out->push_back(match);
     };
   };
-  auto& neighbors = groups[1];
-  if (neighbors.size() > kMaxEditsPerOperation && original_phrase)
+  if (edits.size() > kMaxNeighborEdits && original_phrase)
     RankNeighborEdits(input, *original_phrase, has_model, *this, *dict_,
-                      charset, auxiliary, neighbors);
-  auto edits = SelectKeyEdits(groups);
+                      charset, auxiliary, edits);
+  SelectKeyEdits(edits);
   const auto original_sentence = As<Sentence>(original_phrase);
   const bool weak_original = IsTwoCharacters(original_sentence);
   if (original_phrase) {
     std::stable_partition(edits.begin(), edits.end(), [&](const KeyEdit& edit) {
       return !original.HasCompleteCorrection(*original_phrase, edit.begin,
-                                             edit.end);
+                                             edit.end());
     });
   }
   const auto preceding = GetPrecedingText(start);
@@ -351,15 +309,14 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   an<ScriptTranslation> best_translation;
   bool best_first = false;
   double best_score = 0.0;
-  std::array<bool, 2> sentence_searched{};
+  bool sentence_searched = false;
   for (const auto& edit : edits) {
     string alternative = input;
     edit.Apply(alternative);
     auto translation =
         New<ScriptTranslation>(this, nullptr, poet_.get(), alternative, start,
                                end, 0, 0.0, false, string{}, charset);
-    const bool can_make_sentence =
-        has_model && !sentence_searched[edit.operation()];
+    const bool can_make_sentence = has_model && !sentence_searched;
     if (!translation->EvaluateCorrection(dict_.get(), user_dict,
                                          !can_make_sentence,
                                          auxiliary(edit, input.size())))
@@ -367,39 +324,37 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     auto candidate = translation->GetCorrectionWord();
     if (!candidate && can_make_sentence &&
         translation->syllable_graph().interpreted_length == input.size()) {
-      sentence_searched[edit.operation()] = true;
+      sentence_searched = true;
       candidate = translation->MakeCorrectionSentence(*dict_, user_dict);
     }
     if (!candidate || (first && candidate->text() == first->text()) ||
-        !translation->HasCompleteCorrection(*candidate, edit.begin, edit.end) ||
-        original.HasCompleteCorrection(*candidate, edit.begin, edit.end))
+        !translation->HasCompleteCorrection(*candidate, edit.begin,
+                                            edit.end()) ||
+        original.HasCompleteCorrection(*candidate, edit.begin, edit.end()))
       continue;
 
     double score;
     bool promote;
     if (IsWord(*candidate)) {
-      score = candidate->weight() - edit.cost();
+      score = candidate->weight() - kNeighborCost;
       promote = !original_phrase;
       if (weak_original && candidate->code().size() >= 2) {
-        const auto split = original_sentence->word_lengths().front();
-        const bool crosses_split =
-            !edit.replacement && edit.begin < split && split < edit.end;
-        promote = crosses_split || !original.HasCompleteCorrection(
-                                       *original_phrase, edit.begin, edit.end);
+        promote = !original.HasCompleteCorrection(*original_phrase, edit.begin,
+                                                  edit.end());
         if (!promote && has_model) {
           promote = poet_->SupportsCorrectedWord(
-              *candidate, *original_sentence, edit.cost() + kPromotionMargin);
+              *candidate, *original_sentence, kNeighborCost + kPromotionMargin);
         }
       }
     } else if (has_model) {
       const auto model_score = poet_->ScorePhrase(
           *candidate, preceding,
-          std::make_pair(start + edit.begin, start + edit.end));
+          std::make_pair(start + edit.begin, start + edit.end()));
       if (!model_score)
         continue;
       if (original_phrase && !original_score)
         original_score = poet_->ScorePhrase(*original_phrase, preceding);
-      score = model_score->weight - edit.cost();
+      score = model_score->weight - kNeighborCost;
       promote = !original_score ||
                 (model_score->context > original_score->context &&
                  score > original_score->weight + kPromotionMargin);

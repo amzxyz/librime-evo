@@ -29,6 +29,7 @@ class ScriptCorrectionTest : public ::testing::Test {
 热	de	100
 掉	ef	100
 二调	ed ef	1000
+显式	pq ua	1000
 )YAML";
   }
 
@@ -42,6 +43,7 @@ class ScriptCorrectionTest : public ::testing::Test {
     prism:
       $plain:
         - xform/^qian[12]$/qm/
+        - derive/^pq$/qp/
   $script_correction_aux:
     type: auxiliary
     aux:
@@ -102,23 +104,16 @@ translator:
   the<Engine> engine_;
 };
 
-TEST_F(ScriptCorrectionTest, CrossBoundaryWordCanLeadTwoSingleCharacters) {
+TEST_F(ScriptCorrectionTest, DoesNotSwapKeysAcrossSyllables) {
   Open(true);
-  engine_->context()->set_input("aabc");
-  auto corrected = CandidateAt(0);
-  auto original = CandidateAt(1);
-  ASSERT_TRUE(corrected);
-  ASSERT_TRUE(original);
-  EXPECT_EQ("乙丁", corrected->text());
-  EXPECT_EQ("aa bc", corrected->preedit());
-  EXPECT_EQ(4u, corrected->end());
-  EXPECT_EQ("甲丙", original->text());
-  EXPECT_EQ("aabc", engine_->context()->input());
-
-  engine_->context()->set_input("aa'bc");
-  ASSERT_TRUE(CandidateAt(0));
-  EXPECT_EQ("乙丁", CandidateAt(0)->text());
-  EXPECT_EQ("aa'bc", CandidateAt(0)->preedit());
+  for (const auto* input : {"aabc", "aa'bc"}) {
+    engine_->context()->set_input(input);
+    ASSERT_TRUE(CandidateAt(0));
+    EXPECT_EQ("甲丙", CandidateAt(0)->text());
+    for (size_t i = 0; auto candidate = CandidateAt(i); ++i)
+      EXPECT_NE("乙丁", candidate->text());
+    EXPECT_EQ(input, engine_->context()->input());
+  }
 }
 
 TEST_F(ScriptCorrectionTest, ExactOriginalWordKeepsFirstPlace) {
@@ -143,26 +138,37 @@ TEST_F(ScriptCorrectionTest, NeighborCanFillMissingFullInputWord) {
   EXPECT_EQ("邻词", CandidateAt(0)->text());
 }
 
-TEST_F(ScriptCorrectionTest, CompleteSpellingWithinOneSyllableIsAmbiguous) {
+TEST_F(ScriptCorrectionTest, DoesNotSwapKeysWithinOneSyllable) {
   Open(true);
   engine_->context()->set_input("deef");
   ASSERT_TRUE(CandidateAt(0));
-  ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("热掉", CandidateAt(0)->text());
-  EXPECT_EQ("二调", CandidateAt(1)->text());
+  for (size_t i = 0; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("二调", candidate->text());
+}
+
+TEST_F(ScriptCorrectionTest, ExplicitSpellingRuleCanStillAcceptAReversedPair) {
+  Open(false);
+  engine_->context()->set_input("qpua");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("显式", CandidateAt(0)->text());
+  EXPECT_EQ(4u, CandidateAt(0)->end());
 }
 
 TEST_F(ScriptCorrectionTest, ConfirmedPrefixIsOutsideEditedSegment) {
   Open(true);
   auto* context = engine_->context();
-  context->set_input("aaaabc");
+  context->set_input("aaccdd");
   ASSERT_TRUE(CandidateAt(1));
   ASSERT_EQ("甲", CandidateAt(1)->text());
   ASSERT_TRUE(context->Select(1));
   ASSERT_TRUE(CandidateAt(0));
   EXPECT_EQ(2u, CandidateAt(0)->start());
-  EXPECT_EQ("乙丁", CandidateAt(0)->text());
-  EXPECT_EQ("aaaabc", context->input());
+  EXPECT_EQ("原词", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ(2u, CandidateAt(1)->start());
+  EXPECT_EQ("替词", CandidateAt(1)->text());
+  EXPECT_EQ("aaccdd", context->input());
 }
 
 class ScriptCorrectionAuxiliaryTest : public ScriptCorrectionTest {
