@@ -316,6 +316,8 @@ void Rewriter::LoadConfig() {
   config->GetBool(name_space_ + "/enable_sentence", &options_.enable_sentence);
   config->GetBool(name_space_ + "/fallback_on_empty",
                   &options_.fallback_on_empty);
+  config->GetBool(name_space_ + "/ascii_lowercase_fallback",
+                  &options_.ascii_lowercase_fallback);
 
   string comment_source;
   config->GetString(name_space_ + "/comment_source", &comment_source);
@@ -415,8 +417,21 @@ bool Rewriter::Rewrite(const RuntimeState& state,
                        size_t candidate_rank,
                        size_t segment_start,
                        bool has_segment_range) const {
-  if (!options_.enable_sentence)
-    return state.Lookup(text, values);
+  if (!options_.enable_sentence) {
+    const bool matched = state.Lookup(text, values);
+    if (matched || !options_.ascii_lowercase_fallback ||
+        text.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") ==
+            std::string_view::npos) {
+      return matched;
+    }
+    string lowercase(text);
+    for (char& ch : lowercase) {
+      if (ch >= 'A' && ch <= 'Z') {
+        ch += 'a' - 'A';
+      }
+    }
+    return state.Lookup(lowercase, values);
+  }
   if (!values)
     return false;
   values->clear();

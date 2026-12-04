@@ -43,6 +43,7 @@ class Rewriter : public Filter, public TagMatching {
     Mode mode = Mode::kDerive;
     bool enable_sentence = false;
     bool fallback_on_empty = true;
+    bool ascii_lowercase_fallback = false;
     CommentSource comment_source = CommentSource::kNone;
     string comment_template = "〔%s〕";
     string candidate_type;

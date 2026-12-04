@@ -539,7 +539,9 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
 }
 
 TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
-  std::ofstream(root_ / "rewrite.tsv") << "你\t妳\n";
+  std::ofstream(root_ / "workspace_prism.dict.yaml", std::ios::app)
+      << "Hello\tbc\t100\nHELLO\tcd\t100\n";
+  std::ofstream(root_ / "rewrite.tsv") << "你\t妳\nHello\t问候\nhello\t你好\n";
   std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
   engine/processors: [speller, selector, express_editor]
   engine/segmentors: [abc_segmentor]
@@ -557,6 +559,7 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
     data: rewrite_test
     option: true
     mode: replace
+    ascii_lowercase_fallback: true
 )YAML";
   WorkspaceUpdate update;
   ASSERT_TRUE(update.Run(&deployer_));
@@ -581,6 +584,15 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
   api->set_option(session, "rewrite_on", false);
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("你", context->GetSelectedCandidate()->text());
+  context->set_input("bc");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("Hello", context->GetSelectedCandidate()->text());
+  api->set_option(session, "rewrite_on", true);
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("问候", context->GetSelectedCandidate()->text());
+  context->set_input("cd");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("你好", context->GetSelectedCandidate()->text());
   api->destroy_session(session);
 }
 
