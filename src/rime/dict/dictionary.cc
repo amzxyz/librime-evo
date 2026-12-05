@@ -995,10 +995,12 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
       }
     }
   }
-  // Lazy completion can Skip() entries without showing them first.
-  // Defer initial sorting to Peek() and leave exact lookup untouched.
+  // Lazy completion skips the previous batch in Prism order. An exact key
+  // can also map to multiple spellings or tables; rank it before filtering.
   if (predictive)
     result->EnableInitialSorting();
+  else
+    result->Sort();
   if (blacklist && !blacklist->empty()) {
     result->AddFilter([blacklist](an<DictEntry> entry) {
       return entry && !blacklist->count(entry->text);

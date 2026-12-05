@@ -605,6 +605,32 @@ TEST_F(RimeBuildDictionaryTest,
   EXPECT_TRUE(Lookup("build_dict_other", "zrm", "hk").empty());
 }
 
+TEST_F(RimeBuildDictionaryTest, ExactLookupRanksAllSpellingsBeforeFiltering) {
+  std::ofstream("build_dict_other.dict.yaml")
+      << "---\nname: build_dict_other\nversion: '1'\nsort: by_weight\n...\n"
+         "low\txa\t1\nhigh\txb\t9\nnext\txb\t8\n";
+  WriteSchema(R"YAML(build:
+  $build_dict_other:
+    type: dictionary
+    prism: ["xform/^x[ab]$/x/"]
+)YAML");
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
+  Dictionary dict("build_dict_other", {},
+                  {New<Table>(path{"build_dict_other.table.bin"})},
+                  New<Prism>(path{"build_dict_other.prism.bin"}));
+  ASSERT_TRUE(dict.Load());
+  auto lookup = [&](const hash_set<string>& excluded) {
+    DictEntryIterator entries;
+    EXPECT_EQ(1u, dict.LookupWords(&entries, "x", false, 0, &excluded));
+    vector<string> texts;
+    for (; !entries.exhausted(); entries.Next())
+      texts.push_back(entries.Peek()->text);
+    return texts;
+  };
+  EXPECT_EQ((vector<string>{"high", "next", "low"}), lookup({}));
+  EXPECT_EQ((vector<string>{"next", "low"}), lookup({"high"}));
+}
+
 TEST_F(RimeBuildDictionaryTest,
        ResolvesAlgebraPatchesThroughSchemaCompilation) {
   std::ofstream("build_dict_rules.yaml") << R"YAML(natural:
