@@ -20,6 +20,29 @@
 #include <rime/gear/script_translation.h>
 
 namespace rime {
+namespace {
+
+// Give ordinary matches priority over charset recovery at equal coverage.
+class CharsetPrimaryTranslation : public CacheTranslation {
+ public:
+  using CacheTranslation::CacheTranslation;
+
+  int Compare(an<Translation> other, const CandidateList&) override {
+    if (!other || other->exhausted())
+      return -1;
+    auto primary = Peek();
+    auto fallback = other->Peek();
+    if (!primary || !fallback)
+      return 1;
+    if (primary->type() != "completion" &&
+        primary->start() == fallback->start() &&
+        primary->end() == fallback->end())
+      return -1;
+    return primary->compare(*fallback);
+  }
+};
+
+}  // namespace
 
 ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     : Translator(ticket), Memory(ticket), TranslatorOptions(ticket) {
@@ -175,7 +198,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
       static const CandidateList no_previous_candidates;
       auto merged = New<MergedTranslation>(no_previous_candidates);
       if (ordinary)
-        *merged += ordinary;
+        *merged += New<CharsetPrimaryTranslation>(ordinary);
       *merged += words;
       ordinary = New<DistinctTranslation>(merged);
     }

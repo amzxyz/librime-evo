@@ -470,6 +470,7 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
          "好\thao\t100\n"
          "吗\tma\t100\n"
          "张\tzhang\t100\n"
+         "妳张\tni zhang\t100000\n"
          "妳安\tni an\t100\n"
          "安\tan\t100\n";
   std::ofstream(root_ / "charset.tsv")
@@ -518,6 +519,12 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
   api->set_option(session, "small", true);
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("你好吗", context->GetSelectedCandidate()->text());
+  auto recovered = context->composition().back().menu;
+  ASSERT_TRUE(recovered);
+  bool has_recovered_word = false;
+  for (size_t i = 0, count = recovered->Prepare(10); i < count; ++i)
+    has_recovered_word |= recovered->GetCandidateAt(i)->text() == "妳张";
+  EXPECT_TRUE(has_recovered_word);
   api->set_option(session, "small", false);
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("妳张", context->GetSelectedCandidate()->text());
