@@ -304,7 +304,6 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     });
   }
   const auto preceding = GetPrecedingText(start);
-  std::optional<Poet::PhraseScore> original_score;
   an<Phrase> best;
   an<ScriptTranslation> best_translation;
   bool best_first = false;
@@ -352,12 +351,9 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
           std::make_pair(start + edit.begin, start + edit.end()));
       if (!model_score)
         continue;
-      if (original_phrase && !original_score)
-        original_score = poet_->ScorePhrase(*original_phrase, preceding);
       score = model_score->weight - kNeighborCost;
-      promote = !original_score ||
-                (model_score->context > original_score->context &&
-                 score > original_score->weight + kPromotionMargin);
+      // A generated sentence follows the first candidate from the raw input.
+      promote = false;
     } else {
       continue;
     }

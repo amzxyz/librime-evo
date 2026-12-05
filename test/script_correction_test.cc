@@ -8,8 +8,10 @@
 #include <rime/context.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/engine.h>
+#include <rime/gear/exact_collocation.h>
 #include <rime/menu.h>
 #include <rime/schema.h>
+#include <rime_api.h>
 
 #if !defined(_WIN32) || !defined(RIME_IMPORTS)
 namespace rime {
@@ -169,6 +171,95 @@ TEST_F(ScriptCorrectionTest, ConfirmedPrefixIsOutsideEditedSegment) {
   EXPECT_EQ(2u, CandidateAt(1)->start());
   EXPECT_EQ("替词", CandidateAt(1)->text());
   EXPECT_EQ("aaccdd", context->input());
+}
+
+class CorrectionTestGrammar : public ExactCollocationGrammar {
+ public:
+  double Query(const string& context, const string& word, bool) override {
+    return LookupExactCollocation(context, word).value_or(-6.0);
+  }
+
+  std::optional<double> LookupExactCollocation(
+      const string& context,
+      const string& word) const override {
+    if (context == "没演出" && word == "了")
+      return 10.0;
+    return std::nullopt;
+  }
+
+  bool HasExactCollocationModel() const override { return true; }
+};
+
+class CorrectionTestGrammarComponent : public Grammar::Component {
+ public:
+  Grammar* Create(Config*) override { return new CorrectionTestGrammar; }
+  Grammar* CreateContextual(Config*) override { return nullptr; }
+};
+
+class ScriptCorrectionModelTest : public ScriptCorrectionTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(没删除	mz uj iu	100
+没演出	mz yj iu	100
+了	le	100
+)YAML";
+  }
+
+  void SetUp() override {
+    ScriptCorrectionTest::SetUp();
+    if (HasFatalFailure())
+      return;
+    if (Grammar::Require("grammar")) {
+      const auto* module = RimeFindModule("grammar");
+      if (!module || !module->initialize)
+        GTEST_SKIP() << "Cannot restore the registered grammar component";
+      restore_grammar_ = module->initialize;
+    }
+    Registry::instance().Register("grammar",
+                                  new CorrectionTestGrammarComponent);
+    grammar_registered_ = true;
+  }
+
+  void TearDown() override {
+    ScriptCorrectionTest::TearDown();
+    if (restore_grammar_)
+      restore_grammar_();
+    else if (grammar_registered_)
+      Registry::instance().Unregister("grammar");
+  }
+
+  void (*restore_grammar_)() = nullptr;
+  bool grammar_registered_ = false;
+};
+
+TEST_F(ScriptCorrectionModelTest, ModelSentenceFollowsOriginalSentence) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("mzujiu");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("没删除", CandidateAt(0)->text());
+
+  context->set_input("mzujiule");
+  const auto first = CandidateAt(0);
+  const auto second = CandidateAt(1);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_EQ("没删除了", first->text());
+  EXPECT_EQ("sentence", second->type());
+  EXPECT_EQ("没演出了", second->text());
+}
+
+TEST_F(ScriptCorrectionModelTest, ModelSentenceCanFillAnEmptyMenu) {
+  Open(false);
+  engine_->context()->set_input("mztjiule");
+  EXPECT_FALSE(CandidateAt(0));
+
+  Open(true);
+  engine_->context()->set_input("mztjiule");
+  const auto first = CandidateAt(0);
+  ASSERT_TRUE(first);
+  EXPECT_EQ("没演出了", first->text());
+  EXPECT_EQ(8u, first->end());
 }
 
 class ScriptCorrectionAuxiliaryTest : public ScriptCorrectionTest {
