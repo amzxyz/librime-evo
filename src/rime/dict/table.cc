@@ -151,18 +151,15 @@ Code TableQuery::IndexCode(SyllableId next) const {
   return code;
 }
 
-inline static bool node_less(const table::TrunkIndexNode& a,
-                             const table::TrunkIndexNode& b) {
-  return a.key < b.key;
-}
-
 static table::TrunkIndexNode* find_node(table::TrunkIndexNode* first,
                                         table::TrunkIndexNode* last,
-                                        const SyllableId& key) {
-  table::TrunkIndexNode target;
-  target.key = key;
-  auto it = std::lower_bound(first, last, target, node_less);
-  return it == last || key < it->key ? last : it;
+                                        SyllableId key) {
+  if (key < 0)  // This table has no mapping for the incoming syllable.
+    return last;
+  auto it = std::lower_bound(first, last, key, [](const auto& node, auto id) {
+    return node.key < id;
+  });
+  return it != last && it->key == key ? it : last;
 }
 
 bool TableQuery::Walk(SyllableId syllable_id) {

@@ -15,7 +15,12 @@
 #include <rime/dict/prism.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/table.h>
+#include <rime/engine.h>
+#include <rime/filter.h>
 #include <rime/gear/reverse_lookup_weight.h>
+#include <rime/gear/translator_commons.h>
+#include <rime/schema.h>
+#include <rime/translation.h>
 #include <fstream>
 #include <string>
 
@@ -279,6 +284,33 @@ build:
       ADD_FAILURE() << "Could not retrieve composition context";
     }
     api->destroy_session(session);
+  }
+  // A menu or another filter may peek repeatedly before advancing.
+  {
+    rime::the<rime::Engine> engine(rime::Engine::Create());
+    engine->ApplySchema(new rime::Schema("reverse_weight_test"));
+    auto* config = engine->schema()->config();
+    config->SetBool("weights/overwrite_comment", false);
+    config->SetBool("weights/append_comment", true);
+    auto* component = rime::Filter::Require("reverse_lookup_filter");
+    ASSERT_TRUE(component);
+    rime::the<rime::Filter> filter(
+        component->Create({engine.get(), "weights"}));
+    auto source = rime::New<rime::FifoTranslation>();
+    for (const char* label : {"first", "second"}) {
+      auto entry = rime::New<rime::DictEntry>();
+      entry->text = "骑";
+      entry->comment = label;
+      source->Append(rime::New<rime::Phrase>(nullptr, "test", 0, 1, entry));
+    }
+    auto filtered = filter->Apply(source, nullptr);
+    for (const char* expected : {"first qi ja ji", "second qi ja ji"}) {
+      ASSERT_FALSE(filtered->exhausted());
+      EXPECT_EQ(expected, filtered->Peek()->comment());
+      EXPECT_EQ(expected, filtered->Peek()->comment());
+      filtered->Next();
+    }
+    EXPECT_TRUE(filtered->exhausted());
   }
   for (const rime::string name :
        {"reverse_weight_source", "reverse_weight_target"}) {

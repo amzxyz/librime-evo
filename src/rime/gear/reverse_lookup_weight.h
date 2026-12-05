@@ -48,6 +48,9 @@ inline void SortReverseLookupCodesByWeight(const string& text,
     Table* table = table_ptr.get();
     if (!table || !table->IsOpen() || !table->metadata())
       continue;
+    const auto text_id = table->FindTextId(text);
+    if (text_id == kInvalidStringId)
+      continue;
     const int syllable_count =
         static_cast<int>(table->metadata()->num_syllables);
     for (auto& reading : readings) {
@@ -70,7 +73,7 @@ inline void SortReverseLookupCodesByWeight(const string& text,
       auto entries = table->QueryWords(first);
       while (!entries.exhausted()) {
         const auto* entry = entries.entry();
-        if (entry && table->GetEntryText(*entry) == text) {
+        if (entry && entry->text.str_id() == text_id) {
           if (!reading.found || entry->weight > reading.weight)
             reading.weight = entry->weight;
           reading.found = true;

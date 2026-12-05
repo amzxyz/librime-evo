@@ -276,6 +276,10 @@ class Table : public MappedFile {
              size_t* last_dependency,
              size_t required_end);
   RIME_DLL string GetEntryText(const table::Entry& entry);
+  // Entry text IDs are local to this table.
+  StringId FindTextId(std::string_view text) const {
+    return string_table_ ? string_table_->LookupView(text) : kInvalidStringId;
+  }
 
   uint32_t dict_file_checksum() const;
   table::Metadata* metadata() const { return metadata_; }

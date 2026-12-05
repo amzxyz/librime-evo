@@ -28,6 +28,8 @@ class ReverseLookupFilterTranslation : public CacheTranslation {
 };
 
 an<Candidate> ReverseLookupFilterTranslation::Peek() {
+  if (cache_)
+    return cache_;
   auto cand = CacheTranslation::Peek();
   if (cand) {
     filter_->Process(cand);

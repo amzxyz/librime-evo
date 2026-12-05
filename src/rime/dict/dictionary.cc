@@ -713,9 +713,14 @@ bool Dictionary::Contains(const Code& code, const string& text) {
     return false;
   for (size_t i = 0; i < tables_.size(); ++i) {
     auto& table = tables_[i];
-    for (auto entries = table->QueryPhrases(code, &code_maps_[i]);
-         !entries.exhausted(); entries.Next()) {
-      if (table->GetEntryText(*entries.entry()) == text &&
+    auto entries = table->QueryPhrases(code, &code_maps_[i]);
+    if (entries.exhausted())
+      continue;
+    const auto text_id = table->FindTextId(text);
+    if (text_id == kInvalidStringId)
+      continue;
+    for (; !entries.exhausted(); entries.Next()) {
+      if (entries.entry()->text.str_id() == text_id &&
           (!entries.extra_code() || entries.code() == code))
         return true;
     }

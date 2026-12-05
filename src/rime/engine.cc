@@ -502,41 +502,40 @@ void ReconcileCodeChoices(const string& input,
                           const vector<CodeChoiceDetailsProvider*>& providers,
                           const Segment& segment,
                           vector<CodeChoiceDetail>* choices) {
-  using Query = std::tuple<size_t, size_t, string>;
-  map<Query, TranslatorSpellings> spellings;
-  auto lookup = [&](size_t start, size_t end,
-                    const string& code) -> const TranslatorSpellings& {
-    auto [it, inserted] = spellings.try_emplace({start, end, code});
+  map<string, TranslatorSpellings> spellings;
+  auto lookup = [&](const string& code) -> const TranslatorSpellings& {
+    auto [it, inserted] = spellings.try_emplace(code);
     if (inserted) {
+      it->second.reserve(providers.size());
       for (auto* provider : providers)
         it->second.push_back(provider->CodeChoiceSyllables(code));
     }
     return it->second;
   };
   choices->erase(
-      std::remove_if(
-          choices->begin(), choices->end(),
-          [&](CodeChoiceDetail& choice) {
-            const auto source_code =
-                input.substr(choice.start, choice.end - choice.start);
-            const auto& source = lookup(choice.start, choice.end, source_code);
-            const auto& target = lookup(choice.start, choice.end, choice.label);
-            if (!IsRefinement(source, target, choice.confirmation))
-              return true;
-            set<string> display;
-            for (const auto& syllables : target)
-              display.insert(syllables.begin(), syllables.end());
-            if (display.size() == 1) {
-              choice.display_code = *display.begin();
-            } else if (display.size() == 2) {
-              choice.display_code =
-                  prism::CodeChoiceDisplay{*display.begin(), *display.rbegin()}
-                      .Resolve(source_code);
-            } else {
-              choice.display_code.clear();
-            }
-            return false;
-          }),
+      std::remove_if(choices->begin(), choices->end(),
+                     [&](CodeChoiceDetail& choice) {
+                       const auto source_code = input.substr(
+                           choice.start, choice.end - choice.start);
+                       const auto& source = lookup(source_code);
+                       const auto& target = lookup(choice.label);
+                       if (!IsRefinement(source, target, choice.confirmation))
+                         return true;
+                       set<string> display;
+                       for (const auto& syllables : target)
+                         display.insert(syllables.begin(), syllables.end());
+                       if (display.size() == 1) {
+                         choice.display_code = *display.begin();
+                       } else if (display.size() == 2) {
+                         choice.display_code =
+                             prism::CodeChoiceDisplay{*display.begin(),
+                                                      *display.rbegin()}
+                                 .Resolve(source_code);
+                       } else {
+                         choice.display_code.clear();
+                       }
+                       return false;
+                     }),
       choices->end());
   if (choices->empty())
     return;
@@ -545,7 +544,7 @@ void ReconcileCodeChoices(const string& input,
       [](const auto& a, const auto& b) { return a.start < b.start; });
   const auto preferred = GetPreferredChoice(segment, first->start);
   for (auto& choice : *choices) {
-    const auto& target = lookup(choice.start, choice.end, choice.label);
+    const auto& target = lookup(choice.label);
     choice.preferred =
         !preferred.reading.empty() && choice.start == preferred.start &&
         choice.end == preferred.end &&
@@ -559,8 +558,7 @@ void ReconcileCodeChoices(const string& input,
         std::any_of(choices->begin(), choices->end(), [&](const auto& parent) {
           return choice.start == parent.start && choice.end == parent.end &&
                  (choice.additional_prefix || !parent.additional_prefix) &&
-                 IsRefinement(lookup(parent.start, parent.end, parent.label),
-                              target);
+                 IsRefinement(lookup(parent.label), target);
         });
   }
 }
