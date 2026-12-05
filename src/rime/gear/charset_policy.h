@@ -20,8 +20,7 @@ struct Segment;
 class RIME_DLL CharsetPolicy {
  public:
   static an<CharsetPolicy> Load(Config* config, const string& name_space);
-  // Empty function means unrestricted. A query pins one resource snapshot
-  // and shares its character cache across dictionary iterators.
+  // Empty function means unrestricted. Each query pins its rules and resource.
   DictTextFilter Bind(const Context* context,
                       const Segment* segment = nullptr) const;
 

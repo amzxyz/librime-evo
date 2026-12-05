@@ -11,16 +11,6 @@ namespace rime {
 
 namespace {
 
-static vector<string> SplitCharacters(const string& text) {
-  vector<string> result;
-  for (auto p = text.begin(); p != text.end();) {
-    auto begin = p;
-    utf8::next(p, text.end());
-    result.emplace_back(begin, p);
-  }
-  return result;
-}
-
 static bool MatchPrefix(const vector<string>& codes, const string& input) {
   for (const auto& code : codes) {
     if (code.compare(0, input.size(), input) == 0)
@@ -61,49 +51,61 @@ void AuxiliaryMatcher::Lookup(
     SyllableId id;
     SpellingType type;
     double credibility;
-    const std::set<string>* characters;
+    const set<string>* characters;
   };
   vector<BaseSpelling> bases;
-  vector<pair<size_t, vector<AuxiliaryCharacter>>> suffixes;
+  vector<SyllableId> readings;
+  vector<StringId> suffixes;
   for (const auto& match : prefixes) {
     if (!match.length || match.length >= input.size() ||
         (view && !view->HasSpelling(match.value, kWeakSpelling)))
       continue;
+    auto accessor =
+        prism.QuerySpelling(match.value, primary_->fuzzy_mask(), view);
+    if (accessor.exhausted())
+      continue;
+    database_->PrefixCodeIds(string(input.substr(match.length)), &suffixes);
+    if (suffixes.empty())
+      continue;
     bases.clear();
-    for (auto accessor =
-             prism.QuerySpelling(match.value, primary_->fuzzy_mask(), view);
-         !accessor.exhausted(); accessor.Next()) {
+    readings.clear();
+    for (; !accessor.exhausted(); accessor.Next()) {
       const auto base = accessor.properties();
       if (base.type >= kAbbreviation || base.is_correction)
         continue;
       const auto id = accessor.syllable_id();
-      auto cached = characters_by_syllable_.find(id);
-      if (cached == characters_by_syllable_.end()) {
-        std::set<string> characters;
-        primary_->LookupCharacters(id, &characters);
-        cached =
-            characters_by_syllable_.emplace(id, std::move(characters)).first;
+      auto [it, inserted] = characters_by_syllable_.try_emplace(id);
+      if (inserted)
+        primary_->LookupCharacters(id, &it->second);
+      if (!it->second.empty()) {
+        bases.push_back({id, base.type, base.credibility, &it->second});
+        readings.push_back(id);
       }
-      if (!cached->second.empty())
-        bases.push_back({id, base.type, base.credibility, &cached->second});
     }
     if (bases.empty())
       continue;
-    database_->CommonPrefixLookup(
-        string(input.substr(match.length)), &suffixes, [&](const string& text) {
-          return std::any_of(bases.begin(), bases.end(),
-                             [&text](const BaseSpelling& base) {
-                               return base.characters->count(text);
-                             }) &&
-                 (!accepts_character || accepts_character(text));
-        });
+    // Decode each AUX prefix once for all current readings. Only dictionary
+    // membership is cached; the caller's charset and spelling rank can change.
+    auto& cached = forward_cache_[readings.front() % forward_cache_.size()];
+    if (cached.readings != readings || cached.prefixes != suffixes) {
+      database_->LookupPrefixes(
+          suffixes, &cached.matches, [&](const string& text) {
+            return std::any_of(bases.begin(), bases.end(),
+                               [&](const BaseSpelling& base) {
+                                 return base.characters->count(text);
+                               });
+          });
+      cached.readings = readings;
+      cached.prefixes = suffixes;
+    }
     for (const auto& base : bases) {
-      for (const auto& suffix : suffixes) {
+      for (const auto& suffix : cached.matches) {
         // Character membership and spelling metadata belong to the same edge.
         // Combining metadata across groups would promote abbreviated AUX hits.
         map<pair<SpellingType, double>, std::set<string>> groups;
         for (const auto& item : suffix.second) {
-          if (bases.size() > 1 && !base.characters->count(item.text))
+          if ((bases.size() > 1 && !base.characters->count(item.text)) ||
+              (accepts_character && !accepts_character(item.text)))
             continue;
           const auto type = (std::max)(base.type, item.type);
           groups[{type, base.credibility + item.credibility}].insert(item.text);
@@ -162,53 +164,31 @@ bool AuxiliaryMatcher::MatchWord(const string& text, std::string_view code) {
   }
 }
 
-bool AuxiliaryMatcher::MatchSequence(
-    const vector<vector<string>>& codes,
-    size_t index,
-    const string& input,
-    size_t input_index,
-    map<pair<size_t, size_t>, bool>* memo) const {
-  if (input_index >= input.size())
-    return true;
-  if (index >= codes.size())
-    return false;
-  auto key = std::make_pair(index, input_index);
-  auto found = memo->find(key);
-  if (found != memo->end())
-    return found->second;
-
-  for (const auto& code : codes[index]) {
-    size_t next_input = input_index;
-    size_t code_pos = 0;
-    while (next_input < input.size() && code_pos < code.size()) {
-      if (input[next_input] == code[code_pos])
-        ++next_input;
-      ++code_pos;
-    }
-    if (MatchSequence(codes, index + 1, input, next_input, memo))
-      return (*memo)[key] = true;
-  }
-  // A suffix can target any character in a phrase.
-  if (MatchSequence(codes, index + 1, input, input_index, memo))
-    return (*memo)[key] = true;
-  return (*memo)[key] = false;
-}
-
 bool AuxiliaryMatcher::Match(const string& text, const string& input) {
   if (text.empty() || input.empty())
     return false;
-  vector<vector<string>> codes;
-  for (const auto& character : SplitCharacters(text)) {
-    vector<string> character_codes;
-    if (LookupAuxiliary(character, &character_codes))
-      codes.push_back(std::move(character_codes));
-    else
-      codes.emplace_back();
+  size_t matched = 0;
+  for (auto begin = text.begin(); begin != text.end();) {
+    auto end = begin;
+    utf8::next(end, text.end());
+    const auto& codes = CodesForCharacter(string(begin, end));
+    if (begin == text.begin() && end == text.end())
+      return MatchPrefix(codes, input);
+    // Later characters can skip arbitrary code bytes, so consuming a longer
+    // prefix here always leaves a suffix they can match at least as easily.
+    size_t best = matched;
+    for (const auto& code : codes) {
+      size_t next = matched;
+      for (char key : code) {
+        if (key == input[next] && ++next == input.size())
+          return true;
+      }
+      best = std::max(best, next);
+    }
+    matched = best;
+    begin = end;
   }
-  if (codes.size() == 1)
-    return MatchPrefix(codes.front(), input);
-  map<pair<size_t, size_t>, bool> memo;
-  return MatchSequence(codes, 0, input, 0, &memo);
+  return false;
 }
 
 }  // namespace rime

@@ -339,11 +339,25 @@ void AuxiliaryDb::CommonPrefixLookup(
     const string& input,
     vector<pair<size_t, vector<AuxiliaryCharacter>>>* result,
     const std::function<bool(const string&)>& accepts_character) const {
+  vector<StringId> ids;
+  PrefixCodeIds(input, &ids);
+  LookupPrefixes(ids, result, accepts_character);
+}
+
+void AuxiliaryDb::PrefixCodeIds(const string& input,
+                                vector<StringId>* ids) const {
+  ids->clear();
+  if (code_keys_)
+    code_keys_->CommonPrefixMatch(input, ids);
+}
+
+void AuxiliaryDb::LookupPrefixes(
+    const vector<StringId>& ids,
+    vector<pair<size_t, vector<AuxiliaryCharacter>>>* result,
+    const std::function<bool(const string&)>& accepts_character) const {
   if (!result || !code_keys_ || !code_values_ || !metadata_)
     return;
   result->clear();
-  vector<StringId> ids;
-  code_keys_->CommonPrefixMatch(input, &ids);
   for (const auto id : ids) {
     const string code = code_keys_->GetString(id);
     vector<AuxiliaryCharacter> matches;

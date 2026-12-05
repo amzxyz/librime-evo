@@ -2,6 +2,7 @@
 // Distributed under the BSD License
 #include <rime/gear/charset_policy.h>
 
+#include <array>
 #include <utf8.h>
 #include <rime/config.h>
 #include <rime/config/resource_config.h>
@@ -19,6 +20,28 @@ Mask Attributes(const string& text) {
   for (unsigned char c : text)
     mask.set(c);
   return mask;
+}
+
+const Mask& CharacterAttributes(const RewriteStore& store,
+                                const string& text,
+                                uint32_t ch) {
+  struct Cached {
+    uint64_t generation;
+    uint32_t character;
+    Mask attributes;
+  };
+  // Queries in the same thread can share raw attributes, even if their
+  // options differ. Old menus may still use a previous store generation.
+  static thread_local std::array<Cached, 512> cache{};
+  auto& slot = cache[ch % cache.size()];
+  if (slot.character != ch || slot.generation != store.generation()) {
+    string value;
+    slot.attributes =
+        store.LookupFirst(text, &value) ? Attributes(value) : Mask{};
+    slot.character = ch;
+    slot.generation = store.generation();
+  }
+  return slot.attributes;
 }
 
 void ReadStrings(const an<ConfigItem>& item, vector<string>* result) {
@@ -60,9 +83,7 @@ struct Checker {
   Mask base;
   hash_set<uint32_t> add;
   hash_set<uint32_t> ban;
-  hash_map<uint32_t, bool> cache;
-
-  bool Accept(const string& text) {
+  bool Accept(const string& text) const {
     // Existing multi-character words are not decomposed or checked.
     if (text.size() < 3 || text.size() > 4 ||
         !utf8::is_valid(text.begin(), text.end()))
@@ -71,20 +92,10 @@ struct Checker {
     const auto ch = utf8::next(p, text.end());
     if (p != text.end() || !IsHan(ch))
       return true;
-    auto found = cache.find(ch);
-    if (found != cache.end())
-      return found->second;
-    bool allowed = false;
-    if (!ban.count(ch)) {
-      allowed = add.count(ch) != 0;
-      if (!allowed && base.any()) {
-        string value;
-        allowed = store->LookupFirst(text, &value) &&
-                  (Attributes(value) & base).any();
-      }
-    }
-    cache.emplace(ch, allowed);
-    return allowed;
+    return !ban.count(ch) &&
+           (add.count(ch) ||
+            (base.any() &&
+             (CharacterAttributes(*store, text, ch) & base).any()));
   }
 };
 

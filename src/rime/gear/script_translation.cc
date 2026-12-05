@@ -201,23 +201,28 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
       user_phrase_->erase(user_phrase_->begin(),
                           user_phrase_->lower_bound(consumed));
   }
-  if (phrase_ && charset_) {
-    for (auto& [end, entries] : *phrase_)
-      entries.AddTextFilter(charset_);
-  }
   if (auxiliary_words_only_) {
-    auto multi_character = [](an<DictEntry> entry) {
-      return entry &&
-             utf8::distance(entry->text.begin(), entry->text.end()) > 1;
+    // All retained words are exempt from the single-character charset policy.
+    auto multi_character = [](const string& text) {
+      auto p = text.begin();
+      if (p == text.end())
+        return false;
+      utf8::next(p, text.end());
+      return p != text.end();
     };
     if (phrase_) {
       for (auto& [end, entries] : *phrase_)
-        entries.AddFilter(multi_character);
+        entries.AddTextFilter(multi_character);
     }
     if (user_phrase_) {
       for (auto& [end, entries] : *user_phrase_)
-        entries.AddFilter(multi_character);
+        entries.AddFilter([multi_character](an<DictEntry> entry) {
+          return entry && multi_character(entry->text);
+        });
     }
+  } else if (phrase_ && charset_) {
+    for (auto& [end, entries] : *phrase_)
+      entries.AddTextFilter(charset_);
   }
   if (word_auxiliary_) {
     FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_,
@@ -230,11 +235,14 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
     FilterAuxiliarySuffixEntries(user_phrase_, translator_->auxiliary_matcher(),
                                  auxiliary_suffix_);
   }
-  // Display priority must not affect the candidates admitted to sentence
-  // search.
-  if (phrase_) {
-    for (auto& [end, entries] : *phrase_)
-      entries.ApplyAuxiliaryOrdering();
+  // Only full matches and buckets used for user ranking need display order
+  // now. Shorter fixed-word buckets can wait until the menu reaches them.
+  if (phrase_ && syllable_graph.has_auxiliary) {
+    for (auto& [end, entries] : *phrase_) {
+      if (static_cast<size_t>(end) == consumed ||
+          (user_phrase_ && user_phrase_->count(end)))
+        entries.ApplyAuxiliaryOrdering();
+    }
   }
   // AUX 过滤后再计算手排位置。
   if (user_dict)
@@ -442,6 +450,9 @@ iter_incremented:
   size_t phrase_code_length = 0;
   if (phrase_ && phrase_iter_ != phrase_->rend()) {
     phrase_code_length = phrase_iter_->first;
+    if (syllabifier_->syllable_graph().has_auxiliary &&
+        phrase_code_length >= user_phrase_code_length)
+      phrase_iter_->second.ApplyAuxiliaryOrdering();
   }
   if (user_phrase_code_length > 0 &&
       prefer_user_phrase(

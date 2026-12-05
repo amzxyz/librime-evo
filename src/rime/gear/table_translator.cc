@@ -406,10 +406,12 @@ an<Translation> TableTranslator::Query(const string& input,
     translation.reset();  // discard futile translation
   }
   if (enable_sentence_ && !translation) {
-    translation = MakeSentence(input, segment.start,
-                               /* include_prefix_phrases = */ true, &segment);
+    translation =
+        MakeSentenceWithCharset(input, segment.start,
+                                /* include_prefix_phrases = */ true, charset);
   } else if (sentence_over_completion_ && starts_with_completion(translation)) {
-    if (auto sentence = MakeSentence(input, segment.start, false, &segment)) {
+    if (auto sentence =
+            MakeSentenceWithCharset(input, segment.start, false, charset)) {
       translation = sentence + translation;
     }
   }
@@ -669,7 +671,16 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
   if (!engine_ ||
       !SelectPrism(dict_.get(), engine_->context(), user_dict_.get()))
     return nullptr;
-  const auto charset = MakeCharsetFilter(engine_->context(), segment);
+  return MakeSentenceWithCharset(
+      input, start, include_prefix_phrases,
+      MakeCharsetFilter(engine_->context(), segment));
+}
+
+an<Translation> TableTranslator::MakeSentenceWithCharset(
+    const string& input,
+    size_t start,
+    bool include_prefix_phrases,
+    const DictTextFilter& charset) {
   DictEntryCollector collector;
   UserDictEntryCollector user_phrase_collector;
   WordGraph graph;
@@ -753,7 +764,7 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
     }
     if (dict_ && dict_->loaded()) {
       vector<Prism::Match> matches;
-      dict_->prism()->CommonPrefixSearch(input.substr(start_pos), &matches);
+      dict_->prism()->CommonPrefixSearch(active_input, &matches);
       if (matches.empty())
         continue;
       for (const auto& m : boost::adaptors::reverse(matches)) {

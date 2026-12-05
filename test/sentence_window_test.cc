@@ -191,6 +191,15 @@ TEST_F(SentenceWindowTest, LongDictionaryWordsContinueFromTheFrozenPrefix) {
   ASSERT_TRUE(longer);
   EXPECT_EQ(longer->type(), "phrase");
   EXPECT_EQ(longer->text(), "窗前明月照青山万里");
+
+  ASSERT_TRUE(context->PopInput(2));
+  auto shorter = context->GetSelectedCandidate();
+  ASSERT_TRUE(shorter);
+  EXPECT_EQ(verse->text(), shorter->text());
+  ASSERT_TRUE(context->PushInput("wx"));
+  auto repeated = context->GetSelectedCandidate();
+  ASSERT_TRUE(repeated);
+  EXPECT_EQ(longer->text(), repeated->text());
 }
 
 TEST_F(SentenceWindowTest, ReopensTheWordIntersectingAnInteriorMatch) {

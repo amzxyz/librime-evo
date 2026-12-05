@@ -18,6 +18,11 @@ struct Pin {
 };
 using PinnedTexts = std::map<Code, std::set<string>>;
 
+bool IsVisiblePin(const UserDictEntryIterator& users, const an<DictEntry>& e) {
+  return e && e->manual_position > 0 && e->IsExactMatch() &&
+         e->remaining_code_length == 0 && users.Allows(e);
+}
+
 // 不同读音分别处理手排，避免互相影响。
 void RankReading(const DictEntryIterator* system,
                  UserDictEntryIterator* users,
@@ -37,8 +42,8 @@ void RankReading(const DictEntryIterator* system,
   std::vector<an<DictEntry>> ordinary;
   ordinary.reserve(users->cache_size());
   for (auto& e : users->entries()) {
-    if (e && users->Allows(e) && e->manual_position == 0 &&
-        e->remaining_code_length == 0 && (!isolate_code || e->code == reading))
+    if (e && e->manual_position == 0 && e->remaining_code_length == 0 &&
+        (!isolate_code || e->code == reading) && users->Allows(e))
       ordinary.push_back(e);
   }
   std::stable_sort(ordinary.begin(), ordinary.end(),
@@ -109,8 +114,7 @@ bool PreferUser(const DictEntry& user,
 
 bool HasManualPin(const UserDictEntryIterator& users) {
   for (auto& e : users.entries())
-    if (e && users.Allows(e) && e->manual_position > 0 && e->IsExactMatch() &&
-        e->remaining_code_length == 0)
+    if (IsVisiblePin(users, e))
       return true;
   return false;
 }
@@ -122,18 +126,16 @@ void FilterPinnedStatic(DictEntryIterator* system,
     return;
   PinnedTexts texts;
   for (const auto& e : users.entries()) {
-    if (!e || !users.Allows(e) || e->manual_position <= 0 ||
-        !e->IsExactMatch() || e->remaining_code_length != 0)
+    if (!IsVisiblePin(users, e))
       continue;
     texts[isolate_code ? e->code : Code{}].insert(e->text);
   }
   if (texts.empty())
     return;
-  system->AddFilter([texts, isolate_code](an<DictEntry> e) {
+  system->AddFilter([texts = std::move(texts), isolate_code](an<DictEntry> e) {
     if (!e)
       return false;
-    const Code reading = isolate_code ? e->code : Code{};
-    auto match = texts.find(reading);
+    auto match = isolate_code ? texts.find(e->code) : texts.begin();
     return match == texts.end() || match->second.count(e->text) == 0;
   });
 }
@@ -147,8 +149,9 @@ void ApplyEqualLengthPriority(DictEntryIterator* system,
   std::set<Code> manually_ranked;
   bool has_learned_user = false;
   for (const auto& entry : users->entries()) {
-    if (!entry || !users->Allows(entry) || !entry->IsExactMatch() ||
-        entry->remaining_code_length != 0)
+    if (!entry || !entry->IsExactMatch() || entry->remaining_code_length != 0 ||
+        (entry->manual_position <= 0 && entry->commit_count <= 0) ||
+        !users->Allows(entry))
       continue;
     if (entry->manual_position > 0) {
       manually_ranked.insert(isolate_code ? entry->code : Code{});
@@ -156,13 +159,13 @@ void ApplyEqualLengthPriority(DictEntryIterator* system,
       has_learned_user = true;
     }
   }
-  if (!has_learned_user)
+  if (!has_learned_user || (!isolate_code && !manually_ranked.empty()))
     return;
   const auto top = system->TopWeightsByCode(isolate_code);
   for (auto& entry : users->entries()) {
-    if (!entry || !users->Allows(entry) || entry->manual_position > 0 ||
-        entry->commit_count <= 0 || !entry->IsExactMatch() ||
-        entry->remaining_code_length != 0)
+    if (!entry || entry->manual_position > 0 || entry->commit_count <= 0 ||
+        !entry->IsExactMatch() || entry->remaining_code_length != 0 ||
+        !users->Allows(entry))
       continue;
     const Code code = isolate_code ? entry->code : Code{};
     if (manually_ranked.count(code))
@@ -184,8 +187,7 @@ void Apply(DictEntryIterator* system,
   ApplyEqualLengthPriority(system, users, isolate_code);
   std::map<Code, std::vector<Pin>> readings;
   for (auto& e : users->entries()) {
-    if (e && users->Allows(e) && e->manual_position > 0 && e->IsExactMatch() &&
-        e->remaining_code_length == 0) {
+    if (IsVisiblePin(*users, e)) {
       Code reading = isolate_code ? e->code : Code{};
       readings[reading].push_back({e, e->manual_position});
     }

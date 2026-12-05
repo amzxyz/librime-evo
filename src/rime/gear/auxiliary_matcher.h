@@ -5,14 +5,15 @@
 #ifndef RIME_AUXILIARY_MATCHER_H_
 #define RIME_AUXILIARY_MATCHER_H_
 
+#include <array>
 #include <string_view>
 #include <rime/common.h>
 #include <rime/algo/syllabifier.h>
+#include <rime/dict/auxiliary_db.h>
 
 namespace rime {
 
 class Dictionary;
-class AuxiliaryDb;
 
 // Shared AUX lookup and matching logic for direct and indirect AUX input.
 class AuxiliaryMatcher {
@@ -31,16 +32,17 @@ class AuxiliaryMatcher {
 
  private:
   const vector<string>& CodesForCharacter(const string& text);
-  bool MatchSequence(const vector<vector<string>>& codes,
-                     size_t index,
-                     const string& input,
-                     size_t input_index,
-                     map<pair<size_t, size_t>, bool>* memo) const;
+  struct ForwardMatches {
+    vector<SyllableId> readings;
+    vector<StringId> prefixes;
+    vector<pair<size_t, vector<AuxiliaryCharacter>>> matches;
+  };
 
   Dictionary* primary_ = nullptr;
   an<AuxiliaryDb> owned_database_;
   AuxiliaryDb* database_ = nullptr;
-  map<SyllableId, std::set<string>> characters_by_syllable_;
+  map<SyllableId, set<string>> characters_by_syllable_;
+  std::array<ForwardMatches, 32> forward_cache_;
   map<string, vector<string>> auxiliary_cache_;
 };
 

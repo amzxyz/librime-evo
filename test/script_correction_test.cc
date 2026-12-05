@@ -9,6 +9,7 @@
 #include <rime/dict/dict_compiler.h>
 #include <rime/engine.h>
 #include <rime/gear/exact_collocation.h>
+#include <rime/gear/poet.h>
 #include <rime/menu.h>
 #include <rime/schema.h>
 #include <rime_api.h>
@@ -260,6 +261,42 @@ TEST_F(ScriptCorrectionModelTest, ModelSentenceCanFillAnEmptyMenu) {
   ASSERT_TRUE(first);
   EXPECT_EQ("没演出了", first->text());
   EXPECT_EQ(8u, first->end());
+}
+
+TEST_F(ScriptCorrectionModelTest, ModelEvidenceMustOverlapTheCorrectedKey) {
+  Poet poet(nullptr, nullptr);
+  Sentence sentence(nullptr);
+  for (const auto* text : {"甲", "乙", "没", "演出", "了"}) {
+    DictEntry word;
+    word.text = text;
+    sentence.Extend(word, sentence.end() + 2, 0);
+  }
+  sentence.Offset(3);
+  EXPECT_FALSE(poet.SupportsCorrection(sentence, "", {3, 4}));
+  EXPECT_TRUE(poet.SupportsCorrection(sentence, "", {7, 8}));
+  EXPECT_TRUE(poet.SupportsCorrection(sentence, "", {10, 11}));
+}
+
+TEST_F(ScriptCorrectionModelTest, ExternalContextCanChangeTheCorrectionScore) {
+  WordGraph graph;
+  auto first = New<DictEntry>();
+  first->text = "了";
+  first->weight = -1.5;
+  graph[0][1].push_back(first);
+  auto last = New<DictEntry>();
+  last->text = "甲";
+  last->weight = -2.5;
+  graph[1][2].push_back(last);
+
+  Poet poet(nullptr, nullptr);
+  auto sentence = poet.MakeSentence(graph, 2, "");
+  ASSERT_TRUE(sentence);
+  const auto isolated = poet.ScorePhrase(*sentence, "");
+  ASSERT_TRUE(isolated);
+  EXPECT_DOUBLE_EQ(sentence->weight(), isolated->weight);
+  const auto contextual = poet.ScorePhrase(*sentence, "没演出", {{0, 1}});
+  ASSERT_TRUE(contextual);
+  EXPECT_GT(contextual->weight, isolated->weight);
 }
 
 class ScriptCorrectionAuxiliaryTest : public ScriptCorrectionTest {

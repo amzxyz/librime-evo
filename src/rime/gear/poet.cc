@@ -463,35 +463,60 @@ bool Poet::SupportsCorrectedWord(const Phrase& word,
          std::max(fallback, baseline.value_or(fallback)) + minimum_gain;
 }
 
+bool Poet::SupportsCorrection(const Sentence& sentence,
+                              const string& preceding_text,
+                              std::pair<size_t, size_t> correction) const {
+  const auto* model =
+      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
+  if (!model || !model->HasExactCollocationModel())
+    return false;
+  const auto& words = sentence.components();
+  const auto& lengths = sentence.word_lengths();
+  const double fallback = grammar_->Query({}, {}, false);
+  auto hits = [&](const string& left, const string& right) {
+    const auto exact = model->LookupExactCollocation(left, right);
+    return exact && *exact > fallback;
+  };
+  size_t begin = sentence.start();
+  bool previous_touched = false;
+  bool earlier_touched = false;
+  for (size_t i = 0; i < words.size(); ++i) {
+    const auto end = begin + lengths[i];
+    const bool touched = begin < correction.second && correction.first < end;
+    if (touched || previous_touched || earlier_touched) {
+      const auto context = i == 0   ? preceding_text
+                           : i == 1 ? words[i - 1].text
+                                    : words[i - 2].text + words[i - 1].text;
+      if (hits(context, words[i].text) ||
+          (i >= 2 && (touched || previous_touched) &&
+           hits(words[i - 1].text, words[i].text)))
+        return true;
+    } else if (begin >= correction.second) {
+      break;
+    }
+    earlier_touched = previous_touched;
+    previous_touched = touched;
+    begin = end;
+  }
+  return false;
+}
+
 std::optional<Poet::PhraseScore> Poet::ScorePhrase(
     const Phrase& phrase,
     const string& preceding_text,
     std::optional<std::pair<size_t, size_t>> correction) const {
-  const auto* model =
-      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
   const auto* sentence = dynamic_cast<const Sentence*>(&phrase);
-  if (correction && (!sentence || !model || !model->HasExactCollocationModel()))
+  if (correction && (!sentence || !SupportsCorrection(*sentence, preceding_text,
+                                                      *correction)))
     return std::nullopt;
   if (!sentence) {
     const auto context = Grammar::Evaluate(preceding_text, phrase.text(), 0.0,
                                            true, grammar_.get());
     return PhraseScore{phrase.weight() + context, context};
   }
-
   const auto& words = sentence->components();
-  const auto& lengths = sentence->word_lengths();
-  const double fallback = correction ? grammar_->Query({}, {}, false) : 0.0;
-  auto hits = [&](const string& left, const string& right) {
-    const auto exact = model->LookupExactCollocation(left, right);
-    return exact && *exact > fallback;
-  };
   PhraseScore score;
-  size_t begin = phrase.start();
-  bool supported = false;
-  bool previous_touched = false;
-  bool earlier_touched = false;
   for (size_t i = 0; i < words.size(); ++i) {
-    const auto end = begin + lengths[i];
     const auto& word = words[i];
     const auto context = i == 0   ? preceding_text
                          : i == 1 ? words[i - 1].text
@@ -500,20 +525,8 @@ std::optional<Poet::PhraseScore> Poet::ScorePhrase(
                                         i + 1 == words.size(), grammar_.get());
     score.weight += word.weight + link;
     score.context += link;
-    if (correction && !supported) {
-      const bool touched =
-          begin < correction->second && correction->first < end;
-      supported = ((touched || previous_touched || earlier_touched) &&
-                   hits(context, word.text)) ||
-                  (i >= 2 && (touched || previous_touched) &&
-                   hits(words[i - 1].text, word.text));
-      earlier_touched = previous_touched;
-      previous_touched = touched;
-    }
-    begin = end;
   }
-  return !correction || supported ? std::optional<PhraseScore>(score)
-                                  : std::nullopt;
+  return score;
 }
 
 deque<an<Sentence>> Poet::MakeModelSupplements(const WordGraph& graph,

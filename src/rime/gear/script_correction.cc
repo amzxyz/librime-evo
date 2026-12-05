@@ -65,12 +65,13 @@ vector<KeyEdit> FindNeighborEdits(const string& input,
         continue;
       matches.clear();
       prism.CommonPrefixSearch(std::string_view(trial).substr(start), &matches);
-      for (const auto& match : matches) {
-        const auto middle = start + match.length;
-        if (match.length < 2 || middle <= edit.begin ||
-            !IsCompleteSpelling(prism, match.value))
+      // Only the longest complete spelling contributes to the edit's rank.
+      for (auto it = matches.rbegin(); it != matches.rend(); ++it) {
+        if (it->length < 2 || it->length <= edit.complete_span ||
+            start + it->length <= edit.begin ||
+            !IsCompleteSpelling(prism, it->value))
           continue;
-        edit.complete_span = std::max(edit.complete_span, match.length);
+        edit.complete_span = it->length;
       }
     }
     trial[edit.begin] = input[edit.begin];
@@ -346,12 +347,17 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
         }
       }
     } else if (has_model) {
-      const auto model_score = poet_->ScorePhrase(
-          *candidate, preceding,
-          std::make_pair(start + edit.begin, start + edit.end()));
-      if (!model_score)
+      const auto sentence = As<Sentence>(candidate);
+      if (!sentence ||
+          !poet_->SupportsCorrection(*sentence, preceding,
+                                     {start + edit.begin, start + edit.end()}))
         continue;
-      score = model_score->weight - kNeighborCost;
+      // With no external context the beam already used exactly this grammar
+      // for every word. An external boundary can use a different grammar.
+      score = (preceding.empty()
+                   ? sentence->weight()
+                   : poet_->ScorePhrase(*sentence, preceding)->weight) -
+              kNeighborCost;
       // A generated sentence follows the first candidate from the raw input.
       promote = false;
     } else {

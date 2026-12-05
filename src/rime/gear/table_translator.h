@@ -66,6 +66,10 @@ class TableTranslator : public Translator,
   the<UnityTableEncoder> encoder_;
 
  private:
+  an<Translation> MakeSentenceWithCharset(const string& input,
+                                          size_t start,
+                                          bool include_prefix_phrases,
+                                          const DictTextFilter& charset);
   string OriginalCode(const DictEntry& entry) const;
   bool show_original_code_ = true;
 };

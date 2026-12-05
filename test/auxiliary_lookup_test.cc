@@ -338,6 +338,25 @@ TEST_F(RimeAuxiliaryLookupTest, UnrelatedCharactersDoNotCreateAuxiliaryEdges) {
 }
 
 TEST_F(RimeAuxiliaryLookupTest,
+       ReusedAuxiliaryMatchesFollowTheCurrentCharacterFilter) {
+  auto dict = OpenDictionary("pinyin");
+  AuxiliaryMatcher matcher(dict.get(), database_.get());
+  vector<Prism::Match> prefixes;
+  dict->prism()->CommonPrefixSearch("nixy", &prefixes);
+  vector<AuxGraphMatch> matches;
+  matcher.Lookup("nixy", prefixes, &matches,
+                 [](const string& text) { return text == "你"; });
+  ASSERT_EQ(1u, matches.size());
+  EXPECT_EQ(kAbbreviation, matches.front().type);
+  EXPECT_EQ((set<string>{"你"}), *matches.front().allowed_chars);
+  matches.clear();
+  matcher.Lookup("nixy", prefixes, &matches);
+  ASSERT_EQ(2u, matches.size());
+  EXPECT_EQ((set<string>{"拟"}), *matches.front().allowed_chars);
+  EXPECT_EQ(kNormalSpelling, matches.front().type);
+}
+
+TEST_F(RimeAuxiliaryLookupTest,
        SuffixUsesCompiledCodesWithoutRetransformation) {
   auto dict = OpenDictionary("pinyin");
   AuxiliaryMatcher matcher(dict.get(), database_.get());
@@ -345,6 +364,11 @@ TEST_F(RimeAuxiliaryLookupTest,
   EXPECT_TRUE(matcher.Match("你在", "rx"));
   EXPECT_TRUE(matcher.Match("你", "rx/"));
   EXPECT_FALSE(matcher.Match("你", "rz"));
+  EXPECT_FALSE(matcher.Match("你", "xf"));
+  EXPECT_TRUE(matcher.Match("在你里", "bfzt"));
+  EXPECT_TRUE(matcher.Match("你在里", "xzt"));
+  EXPECT_FALSE(matcher.Match("你里", "raf"));
+  EXPECT_FALSE(matcher.Match("你里", "zrx"));
 }
 
 TEST_F(RimeAuxiliaryLookupTest, DirectAuxiliaryRespectsFuzzySelection) {

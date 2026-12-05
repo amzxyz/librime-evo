@@ -56,8 +56,14 @@ class AuxiliaryDb : public MappedFile {
   bool IsStringTableAligned() const;
 
  private:
+  friend class AuxiliaryMatcher;
   struct Metadata;
 
+  void PrefixCodeIds(const string& input, vector<StringId>* ids) const;
+  void LookupPrefixes(
+      const vector<StringId>& ids,
+      vector<pair<size_t, vector<AuxiliaryCharacter>>>* result,
+      const std::function<bool(const string&)>& accepts_character) const;
   string GetCharacterValue(const string& text) const;
 
   Metadata* metadata_ = nullptr;

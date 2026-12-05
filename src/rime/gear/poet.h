@@ -56,6 +56,9 @@ class Poet {
       const Phrase& phrase,
       const string& preceding_text,
       std::optional<std::pair<size_t, size_t>> correction = std::nullopt) const;
+  bool SupportsCorrection(const Sentence& sentence,
+                          const string& preceding_text,
+                          std::pair<size_t, size_t> correction) const;
   bool SupportsCorrectedWord(const Phrase& word,
                              const Sentence& original,
                              double minimum_gain) const;

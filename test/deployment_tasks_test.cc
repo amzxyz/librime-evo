@@ -406,6 +406,16 @@ missing:
   EXPECT_TRUE(combined("妳"));
   EXPECT_FALSE(combined("𰻞"));
   EXPECT_TRUE(checker("𰻞"));  // Existing queries retain their rule snapshot.
+  context.set_option("alternate", false);
+  std::ofstream(root_ / "charset.tsv") << "妳\ta\n丁\ta\n";
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  auto reloaded = policy->Bind(&context);
+  ASSERT_TRUE(reloaded);
+  EXPECT_TRUE(reloaded("妳"));
+  EXPECT_TRUE(reloaded("丁"));  // A previously absent entry is now present.
+  EXPECT_FALSE(checker("妳"));
+  EXPECT_FALSE(checker("丁"));
+  EXPECT_TRUE(reloaded("妳"));
   Segment reverse;
   reverse.tags.insert("reverse");
   EXPECT_FALSE(policy->Bind(&context, &reverse));

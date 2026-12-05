@@ -802,22 +802,28 @@ an<DictEntryCollector> Dictionary::LookupCache::Lookup(
 
 void Dictionary::LookupCache::Refresh(const SyllableGraph& graph) {
   auto& state = *state_;
-  map<size_t, vector<State::Spelling>> next;
+  vector<State::Spelling> spellings;
   set<size_t> changed;
   for (const auto& [pos, index] : graph.indices) {
-    auto& spellings = next[pos];
+    spellings.clear();
     for (const auto& [id, edges] : index) {
       for (const auto* edge : edges)
         spellings.emplace_back(id, edge->end_pos, edge->type,
                                edge->credibility);
     }
-    auto old = state.spellings.find(pos);
-    if (old == state.spellings.end() || old->second != spellings)
+    auto [it, inserted] = state.spellings.try_emplace(pos);
+    if (inserted || it->second != spellings) {
       changed.insert(pos);
+      it->second.swap(spellings);
+    }
   }
-  for (const auto& [pos, spellings] : state.spellings) {
-    if (!next.count(pos))
-      changed.insert(pos);
+  for (auto it = state.spellings.begin(); it != state.spellings.end();) {
+    if (graph.indices.count(it->first)) {
+      ++it;
+    } else {
+      changed.insert(it->first);
+      it = state.spellings.erase(it);
+    }
   }
   // The table walk and the long-entry matcher can both stop at the old end.
   if (state.interpreted_length != graph.interpreted_length)
@@ -836,7 +842,6 @@ void Dictionary::LookupCache::Refresh(const SyllableGraph& graph) {
   }
   state.graph = &graph;
   state.interpreted_length = graph.interpreted_length;
-  state.spellings = std::move(next);
 }
 
 an<DictEntryCollector> Dictionary::LookupCache::Lookup(

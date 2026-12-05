@@ -172,10 +172,10 @@ an<Translation> ScriptTranslator::Query(const string& input,
       this, legacy_corrector, poet_.get(), input, segment.start, end_of_input,
       max_sentences_, sentence_cutoff_threshold_, use_direct_char_aux,
       std::move(auxiliary_suffix), charset);
-  const bool try_key_edits = use_key_correction && !suffix &&
-                             segment.start + input.size() == segment.end &&
-                             segment.end == end_of_input &&
-                             context->caret_pos() == end_of_input;
+  const bool try_key_edits =
+      use_key_correction && input.size() >= 2 && !suffix &&
+      segment.start + input.size() == segment.end &&
+      segment.end == end_of_input && context->caret_pos() == end_of_input;
   if (try_key_edits && use_direct_char_aux)
     result->CacheAuxiliaryMatches();
   an<Translation> ordinary;
