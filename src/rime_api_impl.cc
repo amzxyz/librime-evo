@@ -1329,6 +1329,22 @@ static Bool RimePrepareCodeChoiceLayers(RimeSessionId session_id) {
               session->engine()->PrepareCodeChoiceLayers());
 }
 
+static void CopyCodeChoiceDetail(const CodeChoiceDetail& source,
+                                 RimeCodeChoiceDetail& dest) {
+  dest.choice.start = source.start;
+  dest.choice.end = source.end;
+  dest.choice.label = dup_string(source.label);
+  dest.choice.replacement = dup_string(source.replacement);
+  dest.display_code =
+      source.display_code.empty() ? nullptr : dup_string(source.display_code);
+}
+
+static void FreeCodeChoiceDetail(RimeCodeChoiceDetail& item) {
+  delete[] item.choice.label;
+  delete[] item.choice.replacement;
+  delete[] item.display_code;
+}
+
 static Bool RimeGetCodeChoiceDetails(RimeSessionId session_id,
                                      RimeCodeChoiceDetail** choices,
                                      size_t* count) {
@@ -1344,13 +1360,8 @@ static Bool RimeGetCodeChoiceDetails(RimeSessionId session_id,
   if (result.empty())
     return True;
   auto* items = new RimeCodeChoiceDetail[result.size()]{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    const auto& source = result[i];
-    items[i].choice = {source.start, source.end, dup_string(source.label),
-                       dup_string(source.replacement)};
-    items[i].display_code =
-        source.display_code.empty() ? nullptr : dup_string(source.display_code);
-  }
+  for (size_t i = 0; i < result.size(); ++i)
+    CopyCodeChoiceDetail(result[i], items[i]);
   *choices = items;
   *count = result.size();
   return True;
@@ -1360,12 +1371,76 @@ static void RimeFreeCodeChoiceDetails(RimeCodeChoiceDetail* choices,
                                       size_t count) {
   if (!choices)
     return;
-  for (size_t i = 0; i < count; ++i) {
-    delete[] choices[i].choice.label;
-    delete[] choices[i].choice.replacement;
-    delete[] choices[i].display_code;
-  }
+  for (size_t i = 0; i < count; ++i)
+    FreeCodeChoiceDetail(choices[i]);
   delete[] choices;
+}
+
+static void RimeFreeCodeChoiceGraph(RimeCodeChoiceGraph* graph) {
+  if (!graph)
+    return;
+  for (size_t i = 0; i < graph->num_nodes; ++i)
+    FreeCodeChoiceDetail(graph->nodes[i].detail);
+  for (size_t i = 0; i < graph->num_relations; ++i)
+    delete[] graph->relations[i].display_code;
+  delete[] graph->nodes;
+  delete[] graph->relations;
+  *graph = {};
+}
+
+static Bool RimeGetCodeChoiceGraph(RimeSessionId session_id,
+                                   size_t from,
+                                   RimeCodeChoiceGraph* graph) {
+  if (!graph)
+    return False;
+  *graph = {};
+  auto session = Service::instance().GetSession(session_id);
+  if (!session || !session->engine() || !session->context())
+    return False;
+  const auto& input = session->context()->input();
+  if (from > session->context()->caret_pos() || from > input.size() ||
+      (from < input.size() &&
+       (static_cast<unsigned char>(input[from]) & 0xc0) == 0x80))
+    return False;
+  try {
+    graph->editable_start =
+        session->context()->composition().GetConfirmedPosition();
+    const auto& data = session->engine()->GetCodeChoiceGraph(from);
+    if (!data.choices.empty()) {
+      graph->nodes = new RimeCodeChoiceNode[data.choices.size()]{};
+      graph->num_nodes = data.choices.size();
+      for (size_t i = 0; i < graph->num_nodes; ++i) {
+        CopyCodeChoiceDetail(data.choices[i], graph->nodes[i].detail);
+        graph->nodes[i].primary = True;
+      }
+    }
+    if (!data.relations.empty()) {
+      graph->relations = new RimeCodeChoiceRelation[data.relations.size()]{};
+      graph->num_relations = data.relations.size();
+      for (size_t i = 0; i < graph->num_relations; ++i) {
+        const auto& link = data.relations[i];
+        if (data.choices[link.child].nested)
+          graph->nodes[link.child].primary = False;
+        graph->relations[i] = {link.parent, link.child,
+                               link.display_code.empty()
+                                   ? nullptr
+                                   : dup_string(link.display_code)};
+      }
+    }
+    return True;
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "cannot read code choices: " << e.what();
+    RimeFreeCodeChoiceGraph(graph);
+    return False;
+  }
+}
+
+static Bool RimeSetInputWithCaret(RimeSessionId session_id,
+                                  const char* input,
+                                  size_t caret) {
+  auto session = Service::instance().GetSession(session_id);
+  return Bool(input && session && session->context() &&
+              session->context()->SetInputWithCaret(input, caret));
 }
 
 static Bool RimeGetCandidatePreview(RimeSessionId session_id,
@@ -1822,6 +1897,9 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.prepare_code_choice_layers = &RimePrepareCodeChoiceLayers;
     s_api.prewarm_schema_with_code_choices = &RimePrewarmSchemaWithCodeChoices;
     s_api.prewarm_schema_interruptible = &RimePrewarmSchemaInterruptible;
+    s_api.get_code_choice_graph = &RimeGetCodeChoiceGraph;
+    s_api.free_code_choice_graph = &RimeFreeCodeChoiceGraph;
+    s_api.set_input_with_caret = &RimeSetInputWithCaret;
   }
   return &s_api;
 }

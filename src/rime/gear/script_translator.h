@@ -32,7 +32,7 @@ struct SyllableGraph;
 class ScriptTranslator : public Translator,
                          public Memory,
                          public TranslatorOptions,
-                         public CodeChoiceDetailsProvider {
+                         public PrismCodeChoiceProvider {
  public:
   ScriptTranslator(const Ticket& ticket);
   ~ScriptTranslator() override;
@@ -45,6 +45,13 @@ class ScriptTranslator : public Translator,
   void GetCodeChoiceDetails(const string& input,
                             const Segment& segment,
                             vector<CodeChoiceDetail>* result) override;
+  Dictionary* CodeChoiceDictionary() const override {
+    return canonicalizer_ ? nullptr : dict_.get();
+  }
+  void GetCodeChoiceDetailsFrom(const string& input,
+                                const Segment& segment,
+                                size_t from,
+                                vector<CodeChoiceDetail>* result) override;
   void PrepareCodeChoiceLayers() override;
   bool AppliesToCodeChoice(const Segment& segment) override;
   vector<string> CodeChoiceSyllables(const string& code) override;

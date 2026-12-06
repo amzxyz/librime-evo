@@ -66,6 +66,7 @@ class RIME_DLL Context {
 
   bool ReplaceInput(size_t start, size_t end, const string& replacement);
   void set_input(const string& value);
+  bool SetInputWithCaret(const string& value, size_t caret);
   const string& input() const { return input_; }
 
   void set_caret_pos(size_t caret_pos);

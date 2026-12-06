@@ -30,6 +30,7 @@ class Engine : public Messenger {
   virtual void Compose(Context*) {}
   virtual void GetCodeChoices(vector<CodeChoice>*) {}
   void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
+  const CodeChoiceGraph& GetCodeChoiceGraph(size_t from);
   bool PrepareCodeChoiceLayers();
   bool HasCodeChoice(size_t start, size_t end, const string& replacement);
 

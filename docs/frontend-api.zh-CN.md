@@ -23,6 +23,8 @@
 | get_candidate_preview / free_candidate_preview | 当前高亮候选的提交预览；初始化结果结构并成对释放 |
 | get_code_choices / free_code_choices | 枚举首个未确认编码的选项；数组由内核分配，start/end 为原始输入字节偏移，end 不包含 |
 | select_code_choice | 校验当前有效范围并选择编码 |
+| get_code_choice_graph / free_code_choice_graph | 按原码字节起点取得首个可选位置的拼写、区间、替换文本和细分关系 |
+| set_input_with_caret | 原子提交完整原码和 UTF-8 字节光标，保留已确认前缀 |
 | get_type_option | 获取指定方案、类型组的当前或已保存选择 |
 | get_type_options / free_type_options | 枚举 option、label、selected，保持方案定义顺序 |
 | select_type_option | 选择并保存独立的方案类型组；可在无活动会话时保存 |

@@ -5,6 +5,8 @@
 #include <rime/gear/script_translator.h>
 #include <algorithm>
 #include <string_view>
+#include <rime/context.h>
+#include <rime/engine.h>
 #include <rime/segmentation.h>
 #include <rime/algo/syllabifier.h>
 #include <rime/dict/dictionary.h>
@@ -38,6 +40,14 @@ vector<string> ScriptTranslator::CodeChoiceSyllables(const string& code) {
 void ScriptTranslator::GetCodeChoiceDetails(const string& input,
                                             const Segment& segment,
                                             vector<CodeChoiceDetail>* result) {
+  GetCodeChoiceDetailsFrom(input, segment, 0, result);
+}
+
+void ScriptTranslator::GetCodeChoiceDetailsFrom(
+    const string& input,
+    const Segment& segment,
+    size_t from,
+    vector<CodeChoiceDetail>* result) {
   if (input.empty() || !AppliesToCodeChoice(segment) || canonicalizer_)
     return;
   auto& prism = *dict_->prism();
@@ -47,14 +57,34 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
   Syllabifier syllabifier(delimiters_, enable_completion_, strict_spelling_);
   SyllableGraph graph;
   syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
-  syllabifier.BuildSyllableGraph(input, prism, &graph, dict_->spelling_view(),
-                                 false, kAbbreviation);
+  size_t first = from > segment.start ? from - segment.start : 0;
+  if (first >= input.size())
+    return;
+  while (first < input.size() && delimiters_.find(input[first]) != string::npos)
+    ++first;
+  if (first == input.size())
+    return;
+  // A delimiter is a known graph boundary. For undelimited input retain
+  // reachability from the start of the segment.
+  const size_t base =
+      first && delimiters_.find(input[first - 1]) != string::npos ? first : 0;
+  const string suffix = base ? input.substr(base) : string();
+  syllabifier.BuildSyllableGraph(base ? suffix : input, prism, &graph,
+                                 dict_->spelling_view(), false, kAbbreviation);
   const char delimiter =
       delimiters_.find('\'') != string::npos ? '\'' : delimiters_.front();
-  for (const auto& start : graph.edges) {
+  // The active segment can end at a caret immediately before a typed separator.
+  const auto* ctx = engine_ ? engine_->context() : nullptr;
+  const bool separator_after_segment =
+      ctx && segment.end == ctx->caret_pos() &&
+      segment.end < ctx->input().size() &&
+      delimiters_.find(ctx->input()[segment.end]) != string::npos;
+  for (auto iter = graph.edges.lower_bound(first - base);
+       iter != graph.edges.end(); ++iter) {
+    const auto& start = *iter;
     const size_t initial_count = result->size();
     bool has_refinements = false;
-    size_t begin = start.first;
+    size_t begin = base + start.first;
     while (begin < input.size() &&
            delimiters_.find(input[begin]) != string::npos)
       ++begin;
@@ -66,21 +96,22 @@ void ScriptTranslator::GetCodeChoiceDetails(const string& input,
                                 !spelling.second.is_correction;
                        }))
         continue;
-      size_t end = edge->first;
+      size_t end = base + edge->first;
       while (end > begin && delimiters_.find(input[end - 1]) != string::npos)
         --end;
       if (end <= begin)
         continue;
-      const bool delimited =
-          end != edge->first ||
-          (end < input.size() && delimiters_.find(input[end]) != string::npos);
+      const bool separator_after =
+          end < input.size() ? delimiters_.find(input[end]) != string::npos
+                             : separator_after_segment;
+      const bool delimited = end != base + edge->first || separator_after;
       const auto code = std::string_view(input).substr(begin, end - begin);
       auto make_choice = [&](std::string_view label) {
         string replacement;
         if (begin && delimiters_.find(input[begin - 1]) == string::npos)
           replacement += delimiter;
         replacement += label;
-        if (end == input.size() || delimiters_.find(input[end]) == string::npos)
+        if (!separator_after)
           replacement += delimiter;
         return CodeChoice{segment.start + begin, segment.start + end,
                           string(label), std::move(replacement)};

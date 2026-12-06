@@ -20,6 +20,18 @@ struct CodeChoiceDetail : CodeChoice {
   bool additional_prefix = false;
   bool confirmation = false;
   bool preferred = false;
+  bool dictionary_choice = false;
+};
+
+struct CodeChoiceRelation {
+  size_t parent;
+  size_t child;
+  string display_code;
+};
+
+struct CodeChoiceGraph {
+  vector<CodeChoiceDetail> choices;
+  vector<CodeChoiceRelation> relations;
 };
 
 // Translators can opt into details while retaining the original choice API.
@@ -32,6 +44,16 @@ class CodeChoiceDetailsProvider {
   virtual void PrepareCodeChoiceLayers() = 0;
   virtual bool AppliesToCodeChoice(const Segment& segment) = 0;
   virtual vector<string> CodeChoiceSyllables(const string& code) = 0;
+};
+
+// Optional position-aware access for translators backed by a Prism.
+class PrismCodeChoiceProvider : public CodeChoiceDetailsProvider {
+ public:
+  virtual class Dictionary* CodeChoiceDictionary() const = 0;
+  virtual void GetCodeChoiceDetailsFrom(const string& input,
+                                        const Segment& segment,
+                                        size_t from,
+                                        vector<CodeChoiceDetail>* result) = 0;
 };
 
 }  // namespace rime

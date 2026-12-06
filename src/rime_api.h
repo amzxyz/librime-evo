@@ -175,6 +175,7 @@ typedef struct rime_candidate_preview_t {
 
 #define RIME_EVO_CODE_CHOICES 1
 #define RIME_EVO_CODE_CHOICE_DETAILS 1
+#define RIME_EVO_CODE_CHOICE_GRAPH 1
 #define RIME_EVO_CODE_CHOICE_PREPARE 1
 #define RIME_EVO_CODE_CHOICE_PREWARM 1
 #define RIME_EVO_INTERRUPTIBLE_PREWARM 1
@@ -267,6 +268,25 @@ typedef struct rime_code_choice_detail_t {
   RimeCodeChoice choice;
   char* display_code;  // optional dictionary code for display
 } RimeCodeChoiceDetail;
+
+typedef struct {
+  RimeCodeChoiceDetail detail;
+  Bool primary;
+} RimeCodeChoiceNode;
+
+typedef struct {
+  size_t parent;  // indices into nodes; both replace the same original range
+  size_t child;
+  char* display_code;  // optional child alias when reached from this parent
+} RimeCodeChoiceRelation;
+
+typedef struct {
+  size_t editable_start;  // confirmed raw prefix ends here
+  size_t num_nodes;
+  RimeCodeChoiceNode* nodes;
+  size_t num_relations;
+  RimeCodeChoiceRelation* relations;
+} RimeCodeChoiceGraph;
 
 typedef struct rime_deployment_result_t {
   Bool success;
@@ -674,6 +694,20 @@ typedef struct RIME_FLAVORED(rime_api_t) {
                                        Bool prepare_code_choice_layers,
                                        Bool (*cancelled)(void*),
                                        void* userdata);
+  //! Retired development ABI slot. Check availability before use.
+  Bool (*reserved_code_choice_layer)(RimeSessionId,
+                                     Bool,
+                                     RimeCodeChoiceDetail**,
+                                     size_t*);
+  //! First selectable position at or after from (raw UTF-8 byte offset).
+  //! Nodes and relations belong to this snapshot; release with
+  //! free_code_choice_graph.
+  Bool (*get_code_choice_graph)(RimeSessionId,
+                                size_t from,
+                                RimeCodeChoiceGraph* graph);
+  void (*free_code_choice_graph)(RimeCodeChoiceGraph* graph);
+  //! Set the complete raw input and UTF-8 byte caret with a single update.
+  Bool (*set_input_with_caret)(RimeSessionId, const char* input, size_t caret);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

@@ -23,6 +23,23 @@ TEST(CodeChoiceTest, ReplaceInputPreservesSuffixAndNotifiesOnce) {
   EXPECT_EQ(1, updates);
 }
 
+TEST(CodeChoiceTest, SetRawInputAndByteCaretAtomically) {
+  Context ctx;
+  int updates = 0;
+  ctx.update_notifier().connect([&](Context*) { ++updates; });
+  EXPECT_TRUE(ctx.SetInputWithCaret("mǎng'33", 6));
+  EXPECT_EQ(6u, ctx.caret_pos());
+  EXPECT_EQ(1, updates);
+  EXPECT_FALSE(ctx.SetInputWithCaret("mǎng'33", 2));
+  EXPECT_FALSE(ctx.SetInputWithCaret("m", 2));
+  EXPECT_EQ("mǎng'33", ctx.input());
+  EXPECT_EQ(1, updates);
+  ctx.composition().push_back(Segment(0, 6));
+  ctx.composition().back().status = Segment::kConfirmed;
+  EXPECT_FALSE(ctx.SetInputWithCaret("mang'33", 7));
+  EXPECT_EQ(1, updates);
+}
+
 TEST(CodeChoiceTest, NextLayerUsesCompiledKeysAndOriginalCodes) {
   constexpr auto kSchema = "choice_layers_test";
   const path schema_path("choice_layers_test.schema.yaml");
@@ -118,6 +135,21 @@ use_preset_vocabulary: false
   size_t count = 0;
   auto verify_dictionary_display = [&] {
     ASSERT_TRUE(api->set_input(session_id, "28"));
+    RimeCodeChoiceGraph graph{};
+    ASSERT_TRUE(api->get_code_choice_graph(session_id, 0, &graph));
+    bool found_alias = false;
+    for (size_t i = 0; i < graph.num_relations; ++i) {
+      const auto& relation = graph.relations[i];
+      const auto& parent = graph.nodes[relation.parent].detail.choice;
+      const auto& child = graph.nodes[relation.child].detail;
+      if (string(parent.label) == "bU" && string(child.choice.label) == "bU0") {
+        EXPECT_EQ(nullptr, child.display_code);
+        EXPECT_STREQ("bù", relation.display_code);
+        found_alias = true;
+      }
+    }
+    api->free_code_choice_graph(&graph);
+    EXPECT_TRUE(found_alias);
     ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
     ASSERT_EQ(2u, count);
     EXPECT_STREQ("bU", layer[0].choice.label);
@@ -306,6 +338,141 @@ use_preset_vocabulary: false
   api->destroy_session(session_id);
   for (const char* suffix : {".schema.yaml", ".dict.yaml", ".full.prism.bin",
                              ".short.prism.bin", ".table.bin", ".reverse.bin"})
+    std::filesystem::remove(string(kSchema) + suffix);
+}
+
+TEST(CodeChoiceTest, PositionAndRefinementsDependOnlyOnCurrentInput) {
+  constexpr auto kSchema = "choice_sequence_test";
+  const path schema_path("choice_sequence_test.schema.yaml");
+  std::ofstream(schema_path.c_str()) << R"YAML(schema:
+  schema_id: choice_sequence_test
+  name: Code choice sequence
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  delimiter: "'"
+translator:
+  dictionary: choice_sequence_test
+  user_dict_mode: off
+build:
+  $choice_sequence_test:
+    type: dictionary
+    prism:
+      - derive/^(bang|cāng|cáng)$/2264/shared_key/
+      - derive/^(cāng|cáng)$/cang/
+      - xform/^cāng$/cang7/
+      - xform/^cáng$/cang8/
+      - derive/^(mang|nang)$/6264/shared_key/
+      - derive/^(mang|ma|nang)$/5/shared_key/
+      - derive/^(mang|ma)$/m/
+      - derive/^(de|e)$/33/shared_key/
+      - derive/^(na|ni)$/n/shared_key/
+)YAML";
+  std::ofstream("choice_sequence_test.dict.yaml") << R"DICT(---
+name: choice_sequence_test
+version: "1.0"
+use_preset_vocabulary: false
+...
+帮	bang	100
+苍	cāng	100
+藏	cáng	100
+茫	mang	100
+囊	nang	100
+的	de	100
+额	e	100
+拿	na	100
+你	ni	100
+擦	ca	100
+八	ba	100
+马	ma	100
+哥	g	100
+苍茫的	cāng mang de	10000
+帮囊的	bang nang de	10000
+)DICT";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+  auto* api = rime_get_api();
+  const auto session = api->create_session();
+  ASSERT_NE(0u, session);
+  ASSERT_TRUE(api->select_schema(session, kSchema));
+  api->set_option(session, "ascii_mode", False);
+  ASSERT_TRUE(api->prepare_code_choice_layers(session));
+  RimeCodeChoiceGraph graph{};
+  auto query = [&](size_t from) {
+    api->free_code_choice_graph(&graph);
+    return api->get_code_choice_graph(session, from, &graph);
+  };
+  auto node = [&](const string& label) {
+    for (size_t i = 0; i < graph.num_nodes; ++i)
+      if (graph.nodes[i].detail.choice.label == label)
+        return i;
+    return graph.num_nodes;
+  };
+  auto related = [&](size_t parent, size_t child) {
+    for (size_t i = 0; i < graph.num_relations; ++i)
+      if (graph.relations[i].parent == parent &&
+          graph.relations[i].child == child)
+        return true;
+    return false;
+  };
+  ASSERT_TRUE(api->set_input_with_caret(session, "533", 3));
+  ASSERT_TRUE(query(0));
+  const auto m = node("m"), mang = node("mang"), nang = node("nang");
+  ASSERT_LT(m, graph.num_nodes);
+  ASSERT_LT(mang, graph.num_nodes);
+  ASSERT_LT(nang, graph.num_nodes);
+  EXPECT_TRUE(graph.nodes[m].primary);
+  EXPECT_FALSE(graph.nodes[mang].primary);
+  EXPECT_TRUE(related(m, mang));
+  EXPECT_FALSE(related(m, nang));
+  const string first = graph.nodes[m].detail.choice.replacement;
+  const string full = graph.nodes[mang].detail.choice.replacement;
+  EXPECT_EQ("m'", first);
+  EXPECT_EQ("mang'", full);
+  EXPECT_EQ(0u, graph.nodes[mang].detail.choice.start);
+  EXPECT_EQ(1u, graph.nodes[mang].detail.choice.end);
+
+  // Both replacements were available before the first edit.
+  ASSERT_TRUE(
+      api->set_input_with_caret(session, (first + "33").c_str(), first.size()));
+  ASSERT_TRUE(
+      api->set_input_with_caret(session, (full + "33").c_str(), full.size()));
+  EXPECT_STREQ("mang'33", api->get_input(session));
+  EXPECT_EQ(5u, api->get_caret_pos(session));
+  api->set_caret_pos(session, 7);
+  ASSERT_TRUE(query(5));
+  ASSERT_LT(node("de"), graph.num_nodes);
+  EXPECT_EQ(5u, graph.nodes[node("de")].detail.choice.start);
+
+  // The caret can precede a separator outside the active segment.
+  ASSERT_TRUE(api->set_input_with_caret(session, "5'33", 1));
+  ASSERT_TRUE(query(0));
+  ASSERT_LT(node("mang"), graph.num_nodes);
+  EXPECT_STREQ("mang", graph.nodes[node("mang")].detail.choice.replacement);
+
+  // No selection API was called. Identical input and offset give the same
+  // results even after a query at a different position.
+  for (const auto& prefix : {string("cang"), string("bang")}) {
+    const string raw = prefix + "'626433";
+    ASSERT_TRUE(api->set_input_with_caret(session, raw.c_str(), raw.size()));
+    const char* expected = prefix == "cang" ? "mang" : "nang";
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_TRUE(query(0));
+      ASSERT_TRUE(query(5));
+      ASSERT_GT(graph.num_nodes, 0u);
+      EXPECT_STREQ(expected, graph.nodes[0].detail.choice.label);
+      for (size_t j = 0; j < graph.num_nodes; ++j)
+        EXPECT_EQ(5u, graph.nodes[j].detail.choice.start);
+    }
+    EXPECT_STREQ(raw.c_str(), api->get_input(session));
+  }
+  EXPECT_FALSE(query(100));
+  EXPECT_EQ(nullptr, graph.nodes);
+  api->free_code_choice_graph(&graph);
+  api->destroy_session(session);
+  for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
+                             ".table.bin", ".reverse.bin"})
     std::filesystem::remove(string(kSchema) + suffix);
 }
 

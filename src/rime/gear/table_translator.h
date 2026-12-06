@@ -25,7 +25,7 @@ class UnityTableEncoder;
 class TableTranslator : public Translator,
                         public Memory,
                         public TranslatorOptions,
-                        public CodeChoiceDetailsProvider {
+                        public PrismCodeChoiceProvider {
  public:
   TableTranslator(const Ticket& ticket);
 
@@ -33,6 +33,11 @@ class TableTranslator : public Translator,
   void GetCodeChoices(const string& input,
                       const Segment& segment,
                       vector<CodeChoice>* result) override;
+  Dictionary* CodeChoiceDictionary() const override { return dict_.get(); }
+  void GetCodeChoiceDetailsFrom(const string& input,
+                                const Segment& segment,
+                                size_t from,
+                                vector<CodeChoiceDetail>* result) override;
   void GetCodeChoiceDetails(const string& input,
                             const Segment& segment,
                             vector<CodeChoiceDetail>* result) override;

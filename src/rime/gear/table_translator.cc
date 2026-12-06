@@ -332,6 +332,15 @@ vector<string> TableTranslator::CodeChoiceSyllables(const string& code) {
   return dict_->CodeChoiceSyllables(code);
 }
 
+void TableTranslator::GetCodeChoiceDetailsFrom(
+    const string& input,
+    const Segment& segment,
+    size_t from,
+    vector<CodeChoiceDetail>* result) {
+  if (from <= segment.start)
+    GetCodeChoiceDetails(input, segment, result);
+}
+
 void TableTranslator::GetCodeChoiceDetails(const string& input,
                                            const Segment& segment,
                                            vector<CodeChoiceDetail>* result) {

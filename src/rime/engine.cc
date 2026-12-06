@@ -115,11 +115,12 @@ class ConcreteEngine : public Engine {
   void GetCodeChoiceDetails(vector<CodeChoiceDetail>* result);
   bool PrepareCodeChoiceLayers();
   bool HasCodeChoice(size_t start, size_t end, const string& replacement);
+  const CodeChoiceGraph& CurrentCodeChoices(size_t from = 0,
+                                            bool with_relations = false);
   bool SelectConfiguredSwitch(const string& option, bool value);
   bool SelectConfiguredSetting(const string& group, vector<string> values);
 
  protected:
-  const vector<CodeChoiceDetail>& CurrentCodeChoices();
   bool ProcessKey(const KeyEvent& key_event, bool synthetic);
   void InitializeComponents();
   void InitializeOptions();
@@ -138,7 +139,9 @@ class ConcreteEngine : public Engine {
 
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
-  vector<CodeChoiceDetail> code_choices_;
+  size_t code_choice_offset_ = 0;
+  bool has_code_choice_relations_ = false;
+  CodeChoiceGraph code_choice_graph_;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -160,6 +163,12 @@ Engine* Engine::Create() {
 void Engine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
   if (auto* engine = dynamic_cast<ConcreteEngine*>(this))
     engine->GetCodeChoiceDetails(result);
+}
+
+const CodeChoiceGraph& Engine::GetCodeChoiceGraph(size_t from) {
+  static const CodeChoiceGraph empty;
+  auto* engine = dynamic_cast<ConcreteEngine*>(this);
+  return engine ? engine->CurrentCodeChoices(from, true) : empty;
 }
 
 bool Engine::HasCodeChoice(size_t start,
@@ -433,7 +442,7 @@ void ConcreteEngine::Compose(Context* ctx) {
 void ConcreteEngine::GetCodeChoices(vector<CodeChoice>* result) {
   if (!result)
     return;
-  const auto& choices = CurrentCodeChoices();
+  const auto& choices = CurrentCodeChoices().choices;
   result->assign(choices.begin(), choices.end());
 }
 
@@ -441,7 +450,7 @@ void ConcreteEngine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
   if (!result)
     return;
   result->clear();
-  const auto& choices = CurrentCodeChoices();
+  const auto& choices = CurrentCodeChoices().choices;
   for (const auto& choice : choices) {
     if (!choice.nested)
       result->push_back(choice);
@@ -451,7 +460,7 @@ void ConcreteEngine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
 bool ConcreteEngine::HasCodeChoice(size_t start,
                                    size_t end,
                                    const string& replacement) {
-  const auto& choices = CurrentCodeChoices();
+  const auto& choices = CurrentCodeChoices().choices;
   return std::any_of(choices.begin(), choices.end(), [&](const auto& choice) {
     return choice.start == start && choice.end == end &&
            choice.replacement == replacement;
@@ -476,7 +485,7 @@ PreferredChoice GetPreferredChoice(const Segment& segment, size_t start) {
     // The graph consumes leading delimiters as part of the next edge.
     const auto end = std::upper_bound(vertices.begin(), vertices.end(), start);
     if (end != vertices.begin() && end != vertices.end()) {
-      return {start, *end,
+      return {*std::prev(end), *end,
               phrase->SyllableReading(std::prev(end) - vertices.begin())};
     }
   }
@@ -498,20 +507,31 @@ bool IsRefinement(const TranslatorSpellings& broad,
   return has_target && (strict || allow_equivalent);
 }
 
-void ReconcileCodeChoices(const string& input,
-                          const vector<CodeChoiceDetailsProvider*>& providers,
-                          const Segment& segment,
-                          vector<CodeChoiceDetail>* choices) {
-  map<string, TranslatorSpellings> spellings;
-  auto lookup = [&](const string& code) -> const TranslatorSpellings& {
-    auto [it, inserted] = spellings.try_emplace(code);
+class ChoiceReadings {
+ public:
+  explicit ChoiceReadings(const vector<CodeChoiceDetailsProvider*>& providers)
+      : providers_(providers) {}
+
+  void Clear() { cache_.clear(); }
+
+  const TranslatorSpellings& operator()(const string& code) {
+    auto [it, inserted] = cache_.try_emplace(code);
     if (inserted) {
-      it->second.reserve(providers.size());
-      for (auto* provider : providers)
+      it->second.reserve(providers_.size());
+      for (auto* provider : providers_)
         it->second.push_back(provider->CodeChoiceSyllables(code));
     }
     return it->second;
-  };
+  }
+
+ private:
+  const vector<CodeChoiceDetailsProvider*>& providers_;
+  map<string, TranslatorSpellings> cache_;
+};
+
+void ReconcileCodeChoices(const string& input,
+                          ChoiceReadings& lookup,
+                          vector<CodeChoiceDetail>* choices) {
   choices->erase(
       std::remove_if(choices->begin(), choices->end(),
                      [&](CodeChoiceDetail& choice) {
@@ -537,21 +557,8 @@ void ReconcileCodeChoices(const string& input,
                        return false;
                      }),
       choices->end());
-  if (choices->empty())
-    return;
-  const auto first = std::min_element(
-      choices->begin(), choices->end(),
-      [](const auto& a, const auto& b) { return a.start < b.start; });
-  const auto preferred = GetPreferredChoice(segment, first->start);
   for (auto& choice : *choices) {
     const auto& target = lookup(choice.label);
-    choice.preferred =
-        !preferred.reading.empty() && choice.start == preferred.start &&
-        choice.end == preferred.end &&
-        std::any_of(target.begin(), target.end(), [&](const auto& readings) {
-          return std::binary_search(readings.begin(), readings.end(),
-                                    preferred.reading);
-        });
     if (choice.confirmation)
       continue;
     choice.nested =
@@ -562,65 +569,202 @@ void ReconcileCodeChoices(const string& input,
         });
   }
 }
+void PreferCandidateReading(const string& input,
+                            const Segment& segment,
+                            const vector<CodeChoiceDetailsProvider*>& providers,
+                            ChoiceReadings& lookup,
+                            vector<CodeChoiceDetail>* choices) {
+  if (choices->empty())
+    return;
+  const auto first = std::min_element(
+      choices->begin(), choices->end(),
+      [](const auto& a, const auto& b) { return a.start < b.start; });
+  const auto preferred = GetPreferredChoice(segment, first->start);
+  if (preferred.reading.empty() || preferred.end > input.size())
+    return;
+  for (size_t i = 0; i < providers.size(); ++i) {
+    size_t begin = preferred.start, end = preferred.end;
+    if (auto* options = dynamic_cast<const TranslatorOptions*>(providers[i])) {
+      const auto& delimiters = options->delimiters();
+      while (begin < end && delimiters.find(input[begin]) != string::npos)
+        ++begin;
+      while (end > begin && delimiters.find(input[end - 1]) != string::npos)
+        --end;
+    }
+    if (first->start != begin)
+      continue;
+    for (auto& choice : *choices) {
+      if (choice.start != begin || choice.end != end)
+        continue;
+      const auto& readings = lookup(choice.label)[i];
+      choice.preferred |= std::binary_search(readings.begin(), readings.end(),
+                                             preferred.reading);
+    }
+  }
+}
+
+// Edges refer to choices from the same original byte range. The child has
+// its own replacement; its display alias is resolved against the parent code.
+void LinkCodeChoices(const vector<CodeChoiceDetailsProvider*>& providers,
+                     ChoiceReadings& readings,
+                     CodeChoiceGraph* graph) {
+  if (providers.empty() || graph->choices.size() < 2 ||
+      std::none_of(graph->choices.begin(), graph->choices.end(),
+                   [](const auto& choice) { return choice.nested; }))
+    return;
+  vector<Dictionary*> dictionaries;
+  for (auto* provider : providers) {
+    if (auto* prism = dynamic_cast<PrismCodeChoiceProvider*>(provider)) {
+      if (auto* dict = prism->CodeChoiceDictionary())
+        dictionaries.push_back(dict);
+    }
+  }
+  // A script and a table translator can offer the same spelling with
+  // different delimiters. Children must preserve their parent's framing.
+  using Key = std::tuple<size_t, size_t, std::string_view, std::string_view,
+                         std::string_view>;
+  map<Key, size_t> indices;
+  for (size_t i = 0; i < graph->choices.size(); ++i) {
+    const auto& c = graph->choices[i];
+    if (!c.dictionary_choice)
+      continue;
+    const std::string_view replacement(c.replacement);
+    const auto at = replacement.find(c.label);
+    if (at != std::string_view::npos)
+      indices.emplace(Key{c.start, c.end, replacement.substr(0, at), c.label,
+                          replacement.substr(at + c.label.size())},
+                      i);
+  }
+  for (const auto& [key, parent_index] : indices) {
+    const auto& parent = graph->choices[parent_index];
+    auto child_key = [&](std::string_view label) {
+      auto result = key;
+      std::get<3>(result) = label;
+      return result;
+    };
+    vector<CodeChoiceDetail> combined;
+    for (auto* dict : dictionaries) {
+      prism::CodeChoiceLayer scratch;
+      const auto* layer = dict->QueryCodeChoiceLayer(parent.label, &scratch);
+      if (!layer)
+        continue;
+      for (const auto& item : *layer) {
+        const auto child = indices.find(child_key(item.code));
+        if (item.code == parent.label || child == indices.end())
+          continue;
+        if (providers.size() == 1) {
+          if (!item.nested)
+            graph->relations.push_back({parent_index, child->second,
+                                        item.display.Resolve(parent.label)});
+        } else {
+          combined.push_back({{0, parent.label.size(), item.code, {}},
+                              {},
+                              item.nested,
+                              false,
+                              item.confirmation});
+        }
+      }
+    }
+    if (!combined.empty()) {
+      ReconcileCodeChoices(parent.label, readings, &combined);
+      set<string> linked;
+      for (const auto& item : combined) {
+        if (!item.nested && linked.insert(item.label).second)
+          graph->relations.push_back({parent_index,
+                                      indices.at(child_key(item.label)),
+                                      item.display_code});
+      }
+    }
+  }
+}
 }  // namespace
 
-const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
-  static const vector<CodeChoiceDetail> empty;
-  if (context_->get_option("ascii_mode") || active_engine() != this)
-    return empty;
-  if (code_choices_current_)
-    return code_choices_;
-  code_choices_.clear();
+const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
+                                                          bool with_relations) {
+  static const CodeChoiceGraph empty;
   const auto& input = context_->input();
   const size_t caret = context_->caret_pos();
+  if (context_->get_option("ascii_mode") || active_engine() != this ||
+      from >= caret)
+    return empty;
+  if (code_choices_current_ && from == code_choice_offset_ &&
+      (!with_relations || has_code_choice_relations_))
+    return code_choice_graph_;
+  code_choices_current_ = false;
+  auto& choices = code_choice_graph_.choices;
+  choices.clear();
+  code_choice_graph_.relations.clear();
+  vector<CodeChoiceDetailsProvider*> providers;
+  ChoiceReadings readings(providers);
   for (const auto& segment : context_->composition()) {
     if (segment.status >= Segment::kSelected || segment.start >= caret ||
-        segment.end > caret || segment.auxiliary_suffix)
+        segment.end > caret || segment.end <= from || segment.auxiliary_suffix)
       continue;
     const auto code = input.substr(segment.start, segment.end - segment.start);
-    vector<CodeChoiceDetailsProvider*> providers;
+    providers.clear();
     vector<CodeChoiceDetail> dictionary_choices;
     for (auto& entry : translators_) {
       if (!entry.enabled)
         continue;
       if (auto* provider =
               dynamic_cast<CodeChoiceDetailsProvider*>(entry.component.get())) {
-        if (provider->AppliesToCodeChoice(segment)) {
-          providers.push_back(provider);
+        if (!provider->AppliesToCodeChoice(segment))
+          continue;
+        providers.push_back(provider);
+        auto* prism = dynamic_cast<PrismCodeChoiceProvider*>(provider);
+        const auto before = dictionary_choices.size();
+        if (prism && from > segment.start)
+          prism->GetCodeChoiceDetailsFrom(code, segment, from,
+                                          &dictionary_choices);
+        else
           provider->GetCodeChoiceDetails(code, segment, &dictionary_choices);
+        if (with_relations && prism) {
+          for (size_t i = before; i < dictionary_choices.size(); ++i)
+            dictionary_choices[i].dictionary_choice = true;
         }
       } else {
-        vector<CodeChoice> choices;
-        entry.component->GetCodeChoices(code, segment, &choices);
-        for (auto& choice : choices)
-          code_choices_.push_back({std::move(choice), {}});
+        vector<CodeChoice> extra;
+        entry.component->GetCodeChoices(code, segment, &extra);
+        for (auto& choice : extra) {
+          if (choice.start >= from)
+            choices.push_back({std::move(choice), {}});
+        }
       }
     }
-    if (providers.size() > 1 && !dictionary_choices.empty()) {
-      ReconcileCodeChoices(input, providers, segment, &dictionary_choices);
-    }
-    for (auto& choice : dictionary_choices)
-      code_choices_.push_back(std::move(choice));
-    if (!code_choices_.empty())
+    dictionary_choices.erase(
+        std::remove_if(
+            dictionary_choices.begin(), dictionary_choices.end(),
+            [from](const auto& choice) { return choice.start < from; }),
+        dictionary_choices.end());
+    if (providers.size() > 1)
+      ReconcileCodeChoices(input, readings, &dictionary_choices);
+    if (providers.size() > 1 || from)
+      PreferCandidateReading(input, segment, providers, readings,
+                             &dictionary_choices);
+    std::move(dictionary_choices.begin(), dictionary_choices.end(),
+              std::back_inserter(choices));
+    if (!choices.empty())
       break;
+    // The next segment may use entirely different dictionaries.
+    readings.Clear();
   }
   auto key = [](const CodeChoice& choice) {
     return std::tie(choice.start, choice.end, choice.label, choice.replacement);
   };
-  std::sort(code_choices_.begin(), code_choices_.end(),
+  std::sort(choices.begin(), choices.end(),
             [&](const CodeChoice& a, const CodeChoice& b) {
               if (a.start == b.start && a.end != b.end)
                 return a.end > b.end;
               return key(a) < key(b);
             });
-  if (!code_choices_.empty()) {
-    const size_t first = code_choices_.front().start;
+  if (!choices.empty()) {
+    const size_t first = choices.front().start;
     auto last = std::find_if(
-        code_choices_.begin(), code_choices_.end(),
+        choices.begin(), choices.end(),
         [first](const auto& choice) { return choice.start != first; });
-    auto unique_end = code_choices_.begin();
-    for (auto it = code_choices_.begin(); it != last; ++it) {
-      if (unique_end != code_choices_.begin() &&
+    auto unique_end = choices.begin();
+    for (auto it = choices.begin(); it != last; ++it) {
+      if (unique_end != choices.begin() &&
           key(*std::prev(unique_end)) == key(*it)) {
         auto& previous = *std::prev(unique_end);
         if (previous.display_code != it->display_code)
@@ -629,26 +773,31 @@ const vector<CodeChoiceDetail>& ConcreteEngine::CurrentCodeChoices() {
         previous.additional_prefix &= it->additional_prefix;
         previous.confirmation |= it->confirmation;
         previous.preferred |= it->preferred;
+        previous.dictionary_choice |= it->dictionary_choice;
       } else {
         if (unique_end != it)
           *unique_end = std::move(*it);
         ++unique_end;
       }
     }
-    code_choices_.erase(unique_end, code_choices_.end());
+    choices.erase(unique_end, choices.end());
     std::stable_partition(
-        code_choices_.begin(), code_choices_.end(),
+        choices.begin(), choices.end(),
         [](const auto& choice) { return !choice.additional_prefix; });
     std::stable_partition(
-        code_choices_.begin(), code_choices_.end(), [](const auto& choice) {
+        choices.begin(), choices.end(), [](const auto& choice) {
           return choice.confirmation && !choice.additional_prefix;
         });
     std::stable_partition(
-        code_choices_.begin(), code_choices_.end(),
+        choices.begin(), choices.end(),
         [](const auto& choice) { return choice.preferred && !choice.nested; });
   }
+  if (with_relations)
+    LinkCodeChoices(providers, readings, &code_choice_graph_);
+  code_choice_offset_ = from;
+  has_code_choice_relations_ = with_relations;
   code_choices_current_ = true;
-  return code_choices_;
+  return code_choice_graph_;
 }
 
 void ConcreteEngine::CalculateSegmentation(Segmentation* segments) {

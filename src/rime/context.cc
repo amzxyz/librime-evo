@@ -6,6 +6,7 @@
 //
 #include <algorithm>
 #include <utility>
+#include <utf8.h>
 #include <boost/scope_exit.hpp>
 #include <rime/candidate.h>
 #include <rime/context.h>
@@ -327,6 +328,22 @@ void Context::set_input(const string& value) {
   input_ = value;
   caret_pos_ = input_.length();
   update_notifier_(this);
+}
+
+bool Context::SetInputWithCaret(const string& value, size_t caret) {
+  const auto confirmed = composition_.GetConfirmedPosition();
+  if (caret > value.size() || caret < confirmed ||
+      (caret < value.size() &&
+       (static_cast<unsigned char>(value[caret]) & 0xc0) == 0x80) ||
+      value.compare(0, confirmed, input_, 0, confirmed) != 0 ||
+      !utf8::is_valid(value.begin(), value.end()))
+    return false;
+  if (value != input_ || caret != caret_pos_) {
+    input_ = value;
+    caret_pos_ = caret;
+    update_notifier_(this);
+  }
+  return true;
 }
 
 void Context::set_option(const string& name, bool value) {
