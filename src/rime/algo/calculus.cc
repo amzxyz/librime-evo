@@ -175,12 +175,35 @@ bool Erasion::Apply(Spelling* spelling) {
 // Derivation
 
 namespace {
-class SharedKeyDerivation : public Derivation {
+enum class SharedKeyModifier { kNone, kWeak, kAbbrev };
+
+std::optional<SharedKeyModifier> ParseSharedKeyModifier(const string& tag) {
+  if (tag == "shared_key")
+    return SharedKeyModifier::kNone;
+  const auto comma = tag.find(',');
+  if (comma == string::npos)
+    return std::nullopt;
+  auto first = boost::trim_copy(tag.substr(0, comma));
+  auto second = boost::trim_copy(tag.substr(comma + 1));
+  if (second == "shared_key")
+    first.swap(second);
+  if (first == "shared_key") {
+    if (second == "weak")
+      return SharedKeyModifier::kWeak;
+    if (second == "abbrev")
+      return SharedKeyModifier::kAbbrev;
+  }
+  return std::nullopt;
+}
+
+template <class Rule>
+class SharedKeyDerivation : public Rule {
  public:
-  explicit SharedKeyDerivation(bool discounted) : discounted_(discounted) {}
+  explicit SharedKeyDerivation(bool discounted = false)
+      : discounted_(discounted) {}
 
   bool Apply(Spelling* spelling) override {
-    if (!Derivation::Apply(spelling))
+    if (!Rule::Apply(spelling))
       return false;
     spelling->properties.shared_key = true;
     if (discounted_)
@@ -194,17 +217,10 @@ class SharedKeyDerivation : public Derivation {
 }  // namespace
 
 std::optional<bool> Derivation::ParseSharedKeyTag(const string& tag) {
-  if (tag == "shared_key")
-    return false;
-  const auto comma = tag.find(',');
-  if (comma == string::npos)
+  const auto modifier = ParseSharedKeyModifier(tag);
+  if (!modifier)
     return std::nullopt;
-  const auto first = boost::trim_copy(tag.substr(0, comma));
-  const auto second = boost::trim_copy(tag.substr(comma + 1));
-  if ((first == "shared_key" && second == "weak") ||
-      (first == "weak" && second == "shared_key"))
-    return true;
-  return std::nullopt;
+  return *modifier != SharedKeyModifier::kNone;
 }
 
 Calculation* Derivation::Parse(const vector<string>& args) {
@@ -239,10 +255,15 @@ Calculation* Derivation::Parse(const vector<string>& args) {
       x->replacement_.assign(right);
       return x.release();
     }
-    if (auto discounted = ParseSharedKeyTag(tag)) {
+    if (auto modifier = ParseSharedKeyModifier(tag)) {
       if (args.size() > 4 && (args.size() != 5 || !args[4].empty()))
         return nullptr;
-      auto x = make_unique<SharedKeyDerivation>(*discounted);
+      the<Derivation> x;
+      if (*modifier == SharedKeyModifier::kAbbrev)
+        x = make_unique<SharedKeyDerivation<Abbreviation>>();
+      else
+        x = make_unique<SharedKeyDerivation<Derivation>>(
+            *modifier == SharedKeyModifier::kWeak);
       x->pattern_.assign(left);
       x->replacement_.assign(right);
       return x.release();

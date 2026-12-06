@@ -5,6 +5,7 @@
 // 2011-05-17 Zou xu <zouivex@gmail.com>
 //
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <string_view>
 #include <gtest/gtest.h>
@@ -221,6 +222,50 @@ TEST_F(RimePrismTest, SharedKeySpellingsAreSourcesWithOrdinaryTargets) {
     readings.insert(spelling.syllable_id());
   EXPECT_EQ((set<SyllableId>{0, 1, 2}), readings);
   prism.Remove();
+}
+
+TEST_F(RimePrismTest, NineKeyAbbreviationKeepsFullSyllableChoices) {
+  // "za" distinguishes the readings of "z" from those of "zh".
+  const Syllabary syllables{"za", "zhu", "zhua", "zhuan", "zhuang"};
+  const std::pair<const char*, bool> variants[] = {
+      {"abbrev/^([zcs]h).+$/$1/", false},
+      {"derive/^([zcs]h).+$/$1/abbrev", false},
+      {"derive/^([zcs]h).+$/$1/shared_key,abbrev", true},
+      {"derive|^([zcs]h).+$|$1|abbrev, shared_key|", true},
+  };
+  for (const auto& [formula, shared_key] : variants) {
+    SCOPED_TRACE(formula);
+    auto rules = New<ConfigList>();
+    rules->Append(New<ConfigValue>(formula));
+    rules->Append(New<ConfigValue>("abbrev/^([a-z]).*/$1/"));
+    rules->Append(New<ConfigValue>(R"(derive/^(.*)$/\U$1)"));
+    rules->Append(New<ConfigValue>("abbrev/^([A-Z]).*/$1/"));
+    rules->Append(
+        New<ConfigValue>("xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/"
+                         "22233344455566677778889999/shared_key"));
+    Projection projection;
+    ASSERT_TRUE(projection.Load(rules));
+    Script script;
+    for (const auto& syllable : syllables)
+      script.AddSyllable(syllable);
+    ASSERT_TRUE(projection.Apply(&script));
+    vector<string> expected{"zhu", "zhua", "zhuan", "zhuang"};
+    ASSERT_EQ(expected.size(), script["zh"].size());
+    for (const auto& spelling : script.at("zh")) {
+      EXPECT_EQ(shared_key, spelling.properties.shared_key);
+      EXPECT_EQ(kAbbreviation, spelling.properties.type);
+      EXPECT_DOUBLE_EQ(std::log(0.5), spelling.properties.credibility);
+    }
+    Prism prism(path{"shared_key_abbreviation_test.prism.bin"});
+    prism.Remove();
+    ASSERT_TRUE(prism.Build(syllables, &script));
+    if (!shared_key)
+      expected.insert(expected.begin(), "zh");
+    EXPECT_EQ(expected, ReadChoices(prism.QueryCodeChoices("94")));
+    EXPECT_EQ(vector<string>{"zhuang"},
+              ReadChoices(prism.QueryCodeChoices("948264")));
+    prism.Remove();
+  }
 }
 
 TEST_F(RimePrismTest, NoCodeChoicesForIdentityOrEqualSets) {
