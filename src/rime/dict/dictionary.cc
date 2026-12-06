@@ -957,6 +957,15 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
                                bool predictive,
                                size_t expand_search_limit,
                                const hash_set<string>* blacklist) {
+  return LookupWords(result, std::string_view(str_code), predictive,
+                     expand_search_limit, blacklist);
+}
+
+size_t Dictionary::LookupWords(DictEntryIterator* result,
+                               std::string_view str_code,
+                               bool predictive,
+                               size_t expand_search_limit,
+                               const hash_set<string>* blacklist) {
   DLOG(INFO) << "lookup: " << str_code;
   if (!loaded())
     return 0;

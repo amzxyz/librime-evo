@@ -7,6 +7,7 @@
 #ifndef RIME_DICTIONARY_H_
 #define RIME_DICTIONARY_H_
 
+#include <string_view>
 #include <rime_api.h>
 #include <rime/common.h>
 #include <rime/component.h>
@@ -131,11 +132,27 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   // if predictive is true, do an expand search with limit,
   // otherwise do an exact match.
   // return num of matching keys.
+  // str_code is only read during the call, so callers may pass a view into
+  // their own buffer (for example a prefix of the current input).
+  RIME_DLL size_t LookupWords(DictEntryIterator* result,
+                              std::string_view str_code,
+                              bool predictive,
+                              size_t limit = 0,
+                              const hash_set<string>* blacklist = nullptr);
+  // Keep the exported overload used by existing C++ plugins.
   RIME_DLL size_t LookupWords(DictEntryIterator* result,
                               const string& str_code,
                               bool predictive,
                               size_t limit = 0,
                               const hash_set<string>* blacklist = nullptr);
+  size_t LookupWords(DictEntryIterator* result,
+                     const char* str_code,
+                     bool predictive,
+                     size_t limit = 0,
+                     const hash_set<string>* blacklist = nullptr) {
+    return LookupWords(result, std::string_view(str_code), predictive, limit,
+                       blacklist);
+  }
   vector<an<DictEntry>> LookupReverseSequences(const SyllableGraph& graph,
                                                bool completion,
                                                size_t limit);
