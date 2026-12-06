@@ -156,19 +156,6 @@ an<Translation> ScriptTranslator::QueryDirectWordAuxiliary(
   return words->exhausted() ? nullptr : words;
 }
 
-ScriptTranslator::DirectAuxMode ScriptTranslator::GetDirectAuxMode() const {
-  if (direct_aux_setting_.empty())
-    return direct_aux_mode_;
-  const auto& values = engine_->context()->setting_values(direct_aux_setting_);
-  if (!values.empty()) {
-    if (values.front() == "char")
-      return DirectAuxMode::kChar;
-    if (values.front() == "word")
-      return DirectAuxMode::kWord;
-  }
-  return DirectAuxMode::kOff;
-}
-
 bool ScriptTranslator::PrepareAuxiliary(const string& value) {
   if (auxiliary_databases_.count(value))
     return true;

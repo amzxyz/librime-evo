@@ -104,6 +104,7 @@ ReverseLookupTranslator::ReverseLookupTranslator(const Ticket& ticket)
   if (!ticket.schema)
     return;
   Config* config = ticket.schema->config();
+  setting_reads_ = config->setting_reads();
   config->GetString(name_space_ + "/tag", &tag_);
 }
 
@@ -112,7 +113,7 @@ bool ReverseLookupTranslator::PrepareSetting(const string& group,
   if (!options_ && engine_) {
     auto* config = engine_->schema()->config();
     string reference, dependency;
-    if (config && config->GetString(name_space_ + "/prism", &reference) &&
+    if (config && config->GetRawString(name_space_ + "/prism", &reference) &&
         ParseSettingReference(reference, &dependency) && dependency == group) {
       InitializeDictionary();
     }
@@ -122,6 +123,8 @@ bool ReverseLookupTranslator::PrepareSetting(const string& group,
 
 void ReverseLookupTranslator::InitializeDictionary() {
   Ticket ticket(engine_, name_space_);
+  auto* config = ticket.schema ? ticket.schema->config() : nullptr;
+  Config::SettingReadScope read_scope(config, setting_reads_);
   options_.reset(new TranslatorOptions(ticket));
   if (auto component = Dictionary::Require("dictionary"))
     dict_.reset(component->Create(ticket));
@@ -136,6 +139,7 @@ void ReverseLookupTranslator::Initialize() {
   Config* config = engine_->schema()->config();
   if (!config || !dict_)
     return;
+  Config::SettingReadScope read_scope(config, setting_reads_);
   config->GetString(name_space_ + "/prefix", &prefix_);
   config->GetString(name_space_ + "/suffix", &suffix_);
   config->GetString(name_space_ + "/tips", &tips_);

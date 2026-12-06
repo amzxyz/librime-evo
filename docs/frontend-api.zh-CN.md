@@ -55,7 +55,7 @@ Lua 插件的 `Switcher:select_switch` 与 C API `select_switch` 使用相同的
 
 ## 方案运行时类型设置
 
-所有变量由 `runtime_settings` 声明，支持 boolean/single/multiple。变量名没有内核保留语义。示例：
+方案在 `runtime_settings` 声明变量，支持 `boolean`、`single` 和 `multiple`。变量名由方案自定。
 
 ```yaml
 runtime_settings:
@@ -73,10 +73,19 @@ runtime_settings:
     mode: multiple
     values: [{value: a, label: A}, {value: b, label: B}]
     default: []
+translator:
+  enable_correction: ${feature}
+  prism: ${input_types}
 ```
 
-`get_settings` 枚举组 ID，`get_setting` 返回模式及所有值（含 label、selected），`select_setting` 校验并整组替换选中值列表。boolean 使用 true/false 字符串值传递，持久化为 YAML bool；single 保存单个值；multiple 保存列表，空列表是有效选择。内核按 schema 保存至 var/type_groups/<schema>/<group>，不会修改方案配置。自定义组由相应组件读取 Context::setting_values/setting_selected；声明本身不会自动改变任意组件行为。切换后当前会话刷新候选，通知 setting/group。现有单选 C ABI 槽位委托至新接口，set_option 不再切换类型组。普通 `switches` 不属于该 API。`get_option` / `set_option` 保留原有布尔运行时接口与通知机制；Evo 的主动选择记忆继续由 `select_switch` 和方案 `reset` 定义，不依赖 default.yaml 白名单。
+`translator/enable_correction` 可直接写 `true` 或 `false`，也可引用变量 `${feature}`。会话的 `Config` 用现有的 `GetBool`、`GetInt`、`GetDouble`、`GetString` 或 `GetList` 读取所选值，列表和映射中的值也可引用变量。引用须占用整个 YAML 值。未声明的变量按缺失值处理。`build`、`runtime_settings` 声明和通过 `schema_open` 打开的方案配置保留原始值。
 
-`get_settings` 成功时允许返回空表，读取失败返回 `False`，前端可提示重试。设置校验、资源准备或保存失败时保留旧选择。保存使用同目录临时文件，写入完成后原子替换 `user.yaml`。
+`get_settings` 枚举组 ID，`get_setting` 返回模式、候选值、标签和选中状态，`select_setting` 校验并整组替换选中值列表。布尔值用 `true` 或 `false` 字符串传递，持久化为 YAML 布尔值。单选保存一个值，多选保存列表，允许保存空列表。选择按方案写入 `var/type_groups/<schema>/<group>`。切换时，内核更新当前会话，重建需要重新读取设置的组件，刷新候选并发出 `setting/group` 通知。现有单选 C ABI 槽位委托给同一设置接口。普通开关继续使用 `get_option`、`set_option` 和 `select_switch`，其记忆由方案的 `reset` 定义。
 
-模糊音使用方案自行命名的多选变量，组内值为模糊组 ID，前端不需要识别 Prism 位编号。`get_setting_info` 返回变量显示名称及 fixed 状态；fixed 优先于用户保存值。用户词学习模式切换时重建相关翻译器并刷新上下文，保留原始输入及光标。
+`get_settings` 成功时允许返回空表，读取失败返回 `False`，前端可提示重试。设置校验、资源准备或保存失败时保留旧选择。保存使用同目录临时文件，写入完成后原子替换 `user.yaml`。切换时保留已选候选，重新生成未确认部分。
+
+组件运行中的设置请求会延后到组件调用结束。回调中的成功返回表示请求已进入队列，新的取值在应用完成后可读。
+
+`translator/dictionary` 可引用 `type: dictionary` 单选设置，取值用 `$词典名` 指向 `build` 中的声明。`translator/charset` 可引用单选设置，取值为字集策略名称。部署时会检查各个选项及词典对应的 Prism。
+
+模糊音可填写模糊组 ID 列表或引用多选变量。`get_setting_info` 返回变量显示名称及 `fixed` 状态，`fixed` 优先于用户保存值。

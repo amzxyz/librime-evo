@@ -26,7 +26,9 @@ class ConfigData {
   bool LoadFromFile(const path& file_path, ConfigCompiler* compiler);
   bool SaveToFile(const path& file_path);
   bool TraverseWrite(const string& path, an<ConfigItem> item);
-  an<ConfigItem> Traverse(const string& path);
+  an<ConfigItem> Traverse(
+      const string& path,
+      const function<an<ConfigItem>(an<ConfigItem>)>& resolve = {});
 
   static vector<string> SplitPath(const string& path);
   static string JoinPath(const vector<string>& keys);

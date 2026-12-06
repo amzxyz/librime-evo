@@ -23,6 +23,30 @@ const SettingGroupConfig* ReferencedSetting(const Settings& settings,
   return found == settings.end() ? nullptr : &found->second;
 }
 
+template <typename Validate>
+bool ValidateStringBinding(const Settings& settings,
+                           const string& reference,
+                           const string& resource_type,
+                           Validate validate) {
+  string group;
+  if (!ParseSettingReference(reference, &group))
+    return validate(reference);
+  auto found = settings.find(group);
+  if (found == settings.end())
+    return false;
+  const auto& setting = found->second;
+  if (setting.mode != SettingGroupConfig::kSingle ||
+      (!setting.resource_type.empty() &&
+       setting.resource_type != resource_type))
+    return false;
+  for (const auto& choice : setting.options) {
+    if (!validate(setting.resource_type.empty() ? choice.value
+                                                : "$" + choice.value))
+      return false;
+  }
+  return true;
+}
+
 bool ValidateMode(const Settings& settings,
                   const string& reference,
                   const set<string>& allowed) {
@@ -47,12 +71,14 @@ bool ValidateRewrite(Config* config, const string& ns) {
 bool ValidateTranslator(Config* config,
                         const Settings& settings,
                         const string& ns) {
-  PrismConfig prism;
-  if (!prism.Load(config, ns, &settings))
-    return false;
   string dictionary;
   config->GetString(ns + "/dictionary", &dictionary);
-  if (!ResolveResourceReference(config, "dictionary", &dictionary))
+  if (!ValidateStringBinding(
+          settings, dictionary, "dictionary", [&](string name) {
+            PrismConfig prism;
+            return ResolveResourceReference(config, "dictionary", &name) &&
+                   prism.Load(config, ns, &settings, &name);
+          }))
     return false;
   string aux;
   if (config->GetString(ns + "/aux", &aux)) {
@@ -87,9 +113,9 @@ bool ValidateTranslator(Config* config,
   string charset;
   if (config->GetString(ns + "/charset", &charset)) {
     // charset identifies a policy namespace, not a compiled resource.
-    if ((!charset.empty() && charset.front() == '$') ||
-        !ValidateRewrite(config, charset))
-      return false;
+    return ValidateStringBinding(settings, charset, {}, [&](const string& ns) {
+      return (ns.empty() || ns.front() != '$') && ValidateRewrite(config, ns);
+    });
   }
   return true;
 }

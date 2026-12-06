@@ -17,6 +17,24 @@ namespace rime {
 
 const string kSelectedBeforeEditing = "selected_before_editing";
 
+an<ConfigItem> Context::setting_item(const string& group) const {
+  auto found = settings_.find(group);
+  return found == settings_.end() ? nullptr : found->second.item;
+}
+
+void Context::SetSettingValues(const string& group, vector<string> values) {
+  auto found = setting_groups_.find(group);
+  auto item = found != setting_groups_.end()
+                  ? found->second.MakeConfigItem(values, true)
+                  : nullptr;
+  settings_[group] = {std::move(values), std::move(item)};
+}
+
+void Context::SwapSettingSelection(const string& group,
+                                   SettingSelection& selection) {
+  std::swap(settings_.at(group), selection);
+}
+
 bool Context::Commit() {
   if (!IsComposing())
     return false;

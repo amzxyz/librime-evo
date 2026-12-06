@@ -32,6 +32,7 @@ class PunctConfig {
 
  protected:
   string shape_;
+  Config::SettingReads setting_reads_;
   an<ConfigMap> mapping_;
   an<ConfigMap> symbols_;
 

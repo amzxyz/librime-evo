@@ -94,7 +94,6 @@ class ScriptTranslator : public Translator,
   map<string, an<AuxiliaryDb>> auxiliary_databases_;
   string auxiliary_type_;
   string auxiliary_setting_;
-  string direct_aux_setting_;
   string active_auxiliary_type_;
   enum class DirectAuxMode { kOff, kChar, kWord };
   DirectAuxMode direct_aux_mode_ = DirectAuxMode::kOff;
@@ -109,7 +108,6 @@ class ScriptTranslator : public Translator,
   boost::signals2::scoped_connection window_delete_connection_;
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
-  DirectAuxMode GetDirectAuxMode() const;
   bool PrepareAuxiliary(const string& value);
   bool LoadAuxiliaryMatcher();
   an<Translation> ApplyKeyCorrection(const string& input,

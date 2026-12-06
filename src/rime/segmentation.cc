@@ -70,13 +70,14 @@ bool Segment::Reopen(size_t caret_pos) {
   const size_t selection_end =
       auxiliary_suffix ? auxiliary_suffix->end : original_end_pos;
   if (selection_end == caret_pos) {
-    // reuse previous candidates and keep selection
+    // Restore the original segment range. A retired menu must be queried
+    // again with the current components.
     if (end < original_end_pos) {
       // restore partial-selected segment
       end = original_end_pos;
       tags.erase(kPartialSelectionTag);
     }
-    status = kGuess;
+    status = menu && menu->retired() ? kVoid : kGuess;
   } else {
     status = kVoid;
   }

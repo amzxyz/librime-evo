@@ -122,6 +122,51 @@ Memory::~Memory() {
   Disconnect();
 }
 
+void Memory::InheritSelectedPhrases(const Memory& previous) {
+  // Syllable IDs in an existing phrase are usable only with the same table.
+  if (!dict_ || !previous.dict_ || !dict_->primary_table() ||
+      dict_->primary_table() != previous.dict_->primary_table())
+    return;
+  for (const auto& language : previous.previous_languages_)
+    if (!language.expired())
+      previous_languages_.push_back(language);
+  if (previous.language_)
+    previous_languages_.push_back(previous.language_);
+}
+
+void Memory::Retire(Memory* replacement) {
+  if (replacement && replacement != this &&
+      replacement->manual_engine_ == manual_engine_ && user_dict_ &&
+      replacement->user_dict_ && replacement->user_dict_->loaded() &&
+      !replacement->user_dict_->readonly() &&
+      user_dict_->SharesDatabaseWith(*replacement->user_dict_)) {
+    auto& sources = MemoryRegistryInstance();
+    std::lock_guard<std::mutex> lock(sources.mutex);
+    const Db* storage = user_dict_->storage_identity();
+    auto list = sources.by_storage.find(storage);
+    if (list != sources.by_storage.end()) {
+      auto& memories = list->second;
+      // Keep the replacement in the same position relative to other
+      // sessions, even when this translator is currently a reader.
+      if (std::find(memories.begin(), memories.end(), this) != memories.end()) {
+        memories.erase(
+            std::remove(memories.begin(), memories.end(), replacement),
+            memories.end());
+        std::replace(memories.begin(), memories.end(), this, replacement);
+      }
+    }
+    auto writer = sources.writer_owner.find(storage);
+    if (writer != sources.writer_owner.end() && writer->second == this) {
+      writer->second = replacement;
+      user_db_writer_ = false;
+      user_dict_->SetWriteOwner(false);
+      replacement->user_db_writer_ = true;
+      replacement->user_dict_->SetWriteOwner(true);
+    }
+  }
+  Disconnect();
+}
+
 void Memory::Disconnect() {
   commit_connection_.disconnect();
   delete_connection_.disconnect();
@@ -193,11 +238,20 @@ Memory* Memory::FindManualSource(Engine* engine, const Language* source) {
   if (it == sources.by_engine.end())
     return nullptr;
   for (Memory* memory : it->second) {
-    if (memory->language() == source && memory->user_dict() &&
+    if (memory->OwnsLanguage(source) && memory->user_dict() &&
         memory->user_dict()->loaded() && !memory->user_dict()->readonly())
       return memory;
   }
   return nullptr;
+}
+
+bool Memory::OwnsLanguage(const Language* source) const {
+  return source &&
+         (source == language() ||
+          std::any_of(previous_languages_.begin(), previous_languages_.end(),
+                      [source](const auto& language) {
+                        return language.lock().get() == source;
+                      }));
 }
 
 bool Memory::OwnsPhrase(const an<Phrase>& phrase) const {

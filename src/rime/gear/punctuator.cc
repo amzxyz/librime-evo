@@ -25,8 +25,11 @@ void PunctConfig::LoadConfig(Engine* engine, bool load_symbols) {
   string shape(full_shape ? "full_shape" : "half_shape");
   if (shape_ == shape)
     return;
-  shape_ = shape;
   Config* config = engine->schema()->config();
+  if (shape_.empty())
+    setting_reads_ = config->setting_reads();
+  shape_ = shape;
+  Config::SettingReadScope read_scope(config, setting_reads_);
   mapping_ = config->GetMap("punctuator/" + shape);
   if (!mapping_) {
     LOG(WARNING) << "missing punctuation mapping.";

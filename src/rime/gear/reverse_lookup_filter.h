@@ -8,6 +8,7 @@
 #define RIME_REVERSE_LOOKUP_FILTER_H_
 
 #include <rime/common.h>
+#include <rime/config.h>
 #include <rime/filter.h>
 #include <rime/algo/algebra.h>
 #include <rime/gear/filter_commons.h>
@@ -32,6 +33,7 @@ class ReverseLookupFilter : public Filter, TagMatching {
   void Initialize();
 
   bool initialized_ = false;
+  Config::SettingReads setting_reads_;
   the<ReverseLookupDictionary> rev_dict_;
   vector<of<Table>> weight_tables_;
   // settings

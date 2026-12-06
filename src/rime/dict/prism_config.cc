@@ -12,18 +12,30 @@ bool PrismConfig::Load(Config* schema, const string& name_space) {
 
 bool PrismConfig::Load(Config* schema,
                        const string& name_space,
-                       const map<string, SettingGroupConfig>* groups) {
+                       const map<string, SettingGroupConfig>* groups,
+                       const string* validation_dictionary) {
   name.clear();
   selections.clear();
   setting.clear();
   default_selection.clear();
-  auto settings = schema ? schema->GetMap(name_space) : nullptr;
+  auto settings =
+      schema ? As<ConfigMap>(schema->GetRawItem(name_space)) : nullptr;
   if (!settings)
     return true;
   if (settings->HasKey("prism") && settings->HasKey("prisms")) {
     LOG(ERROR) << name_space
                << ": prism and prisms cannot be configured together";
     return false;
+  }
+  if (!settings->HasKey("prism") && !settings->HasKey("prisms"))
+    return true;
+  string dictionary;
+  if (validation_dictionary) {
+    dictionary = *validation_dictionary;
+  } else {
+    schema->GetString(name_space + "/dictionary", &dictionary);
+    if (!ResolveResourceReference(schema, "dictionary", &dictionary))
+      return false;
   }
   if (settings->HasKey("prism")) {
     auto value = settings->GetValue("prism");
@@ -37,10 +49,6 @@ bool PrismConfig::Load(Config* schema,
           SettingGroupConfig::Find(schema, setting, groups, &fallback);
       if (!types || types->mode != SettingGroupConfig::kSingle ||
           types->resource_type != "prism")
-        return false;
-      string dictionary;
-      if (!schema->GetString(name_space + "/dictionary", &dictionary) ||
-          !ResolveResourceReference(schema, "dictionary", &dictionary))
         return false;
       for (size_t i = 0; i < types->options.size(); ++i) {
         const auto& choice = types->options[i];
@@ -57,17 +65,13 @@ bool PrismConfig::Load(Config* schema,
       }
       default_selection = types->defaults.front();
       name.clear();
-    } else {
-      string dictionary;
-      schema->GetString(name_space + "/dictionary", &dictionary);
-      if (!ResolveResourceReference(schema, "dictionary", &dictionary) ||
-          !ResolvePrismReference(schema, dictionary, &name))
-        return false;
+    } else if (!ResolvePrismReference(schema, dictionary, &name)) {
+      return false;
     }
   }
   if (!settings->HasKey("prisms"))
     return true;
-  auto list = As<ConfigList>(settings->Get("prisms"));
+  auto list = schema->GetList(name_space + "/prisms");
   if (!list || list->empty()) {
     LOG(ERROR) << name_space << "/prisms must be a nonempty list";
     return false;
@@ -84,10 +88,7 @@ bool PrismConfig::Load(Config* schema,
                  << "/prisms entries require nonempty name and option";
       return false;
     }
-    string dictionary;
-    schema->GetString(name_space + "/dictionary", &dictionary);
-    if (!ResolveResourceReference(schema, "dictionary", &dictionary) ||
-        !ResolvePrismReference(schema, dictionary, &selection.name))
+    if (!ResolvePrismReference(schema, dictionary, &selection.name))
       return false;
     selections.push_back(std::move(selection));
   }

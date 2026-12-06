@@ -42,6 +42,8 @@ ReverseLookupFilter::ReverseLookupFilter(const Ticket& ticket)
   if (ticket.name_space == "filter") {
     name_space_ = "reverse_lookup";
   }
+  if (auto* config = ticket.schema ? ticket.schema->config() : nullptr)
+    setting_reads_ = config->setting_reads();
 }
 
 void ReverseLookupFilter::Initialize() {
@@ -49,6 +51,8 @@ void ReverseLookupFilter::Initialize() {
   if (!engine_)
     return;
   Ticket ticket(engine_, name_space_);
+  auto* config = ticket.schema ? ticket.schema->config() : nullptr;
+  Config::SettingReadScope read_scope(config, setting_reads_);
   if (auto c = ReverseLookupDictionary::Require("reverse_lookup_dictionary")) {
     rev_dict_.reset(c->Create(ticket));
     if (rev_dict_ && !rev_dict_->Load()) {
@@ -57,7 +61,7 @@ void ReverseLookupFilter::Initialize() {
     if (rev_dict_)
       weight_tables_ = LoadReverseLookupWeightTables(ticket);
   }
-  if (Config* config = engine_->schema()->config()) {
+  if (config) {
     config->GetBool(name_space_ + "/overwrite_comment", &overwrite_comment_);
     config->GetBool(name_space_ + "/append_comment", &append_comment_);
     comment_formatter_.Load(config->GetList(name_space_ + "/comment_format"));

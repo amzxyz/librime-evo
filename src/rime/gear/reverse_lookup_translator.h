@@ -8,6 +8,7 @@
 #define RIME_REVERSE_LOOKUP_TRANSLATOR_H_
 
 #include <rime/common.h>
+#include <rime/config.h>
 #include <rime/translator.h>
 #include <rime/algo/algebra.h>
 
@@ -32,6 +33,7 @@ class ReverseLookupTranslator : public Translator {
 
   string tag_;
   bool initialized_ = false;
+  Config::SettingReads setting_reads_;
   bool syllable_lookup_ = false;
   the<Dictionary> dict_;
   the<ReverseLookupDictionary> rev_dict_;

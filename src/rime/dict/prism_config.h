@@ -22,7 +22,8 @@ struct PrismConfig {
   RIME_DLL bool Load(Config* schema, const string& name_space);
   bool Load(Config* schema,
             const string& name_space,
-            const map<string, SettingGroupConfig>* groups);
+            const map<string, SettingGroupConfig>* groups,
+            const string* validation_dictionary = nullptr);
 
   string name;
   vector<Selection> selections;

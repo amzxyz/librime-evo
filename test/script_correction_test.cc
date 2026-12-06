@@ -134,6 +134,58 @@ TEST_F(ScriptCorrectionTest, ExactOriginalWordKeepsFirstPlace) {
   EXPECT_FALSE(CandidateAt(1));
 }
 
+TEST_F(ScriptCorrectionTest, RuntimeSettingTogglesCorrectionDuringComposition) {
+  const string setting_path =
+      "var/type_groups/script_correction/enable_correction";
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  auto config = std::make_unique<Config>();
+  ASSERT_TRUE(config->LoadFromFile(path{"script_correction.schema.yaml"}));
+  ASSERT_TRUE(
+      config->SetString("runtime_settings/enable_correction/mode", "boolean"));
+  ASSERT_TRUE(config->SetString("translator/enable_correction",
+                                "${enable_correction}"));
+  engine_.reset(Engine::Create());
+  engine_->ApplySchema(new Schema("script_correction", config.release()));
+  auto* context = engine_->context();
+  context->set_input("ccdd");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("原词", CandidateAt(0)->text());
+  EXPECT_FALSE(CandidateAt(1));
+
+  ASSERT_TRUE(engine_->SelectSetting("enable_correction", {"true"}));
+  EXPECT_EQ("ccdd", context->input());
+  EXPECT_EQ(4u, context->caret_pos());
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("原词", CandidateAt(0)->text());
+  EXPECT_EQ("替词", CandidateAt(1)->text());
+
+  ASSERT_TRUE(engine_->SelectSetting("enable_correction", {"false"}));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("原词", CandidateAt(0)->text());
+  EXPECT_FALSE(CandidateAt(1));
+
+  ASSERT_TRUE(context->SetInputWithCaret("aaccdd", 2));
+  ASSERT_TRUE(context->Select(0));
+  auto prefix = context->composition().front().GetSelectedCandidate();
+  ASSERT_TRUE(prefix);
+  ASSERT_EQ("甲", prefix->text());
+  ASSERT_TRUE(engine_->SelectSetting("enable_correction", {"true"}));
+  EXPECT_EQ("aaccdd", context->input());
+  EXPECT_EQ(6u, context->caret_pos());
+  EXPECT_EQ(prefix, context->composition().front().GetSelectedCandidate());
+  EXPECT_EQ("甲原词", context->GetCommitText());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("替词", CandidateAt(1)->text());
+  ASSERT_TRUE(engine_->SelectSetting("enable_correction", {"false"}));
+  EXPECT_EQ(prefix, context->composition().front().GetSelectedCandidate());
+  EXPECT_FALSE(CandidateAt(1));
+
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  EXPECT_TRUE(user->Save());
+}
+
 TEST_F(ScriptCorrectionTest, NeighborCanFillMissingFullInputWord) {
   Open(true);
   engine_->context()->set_input("eegg");

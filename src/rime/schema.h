@@ -29,10 +29,9 @@ class Schema {
   bool page_down_cycle() const { return page_down_cycle_; }
   const string& select_keys() const { return select_keys_; }
   void set_select_keys(const string& keys) { select_keys_ = keys; }
-
- private:
   void FetchUsefulConfigItems();
 
+ private:
   string schema_id_;
   string schema_name_;
   the<Config> config_;

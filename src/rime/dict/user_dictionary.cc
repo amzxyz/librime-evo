@@ -901,7 +901,8 @@ bool UserDictionaryComponent::ResolveConfig(Config* config,
   if (!config || !result)
     return false;
   UserDictionaryConfig resolved;
-  config->GetString(name_space + "/user_dict_mode", &resolved.mode);
+  const string mode_path = name_space + "/user_dict_mode";
+  config->GetRawString(mode_path, &resolved.mode);
   string group;
   if (ParseSettingReference(resolved.mode, &group)) {
     SettingGroupConfig fallback;
@@ -915,11 +916,16 @@ bool UserDictionaryComponent::ResolveConfig(Config* config,
       if (choice.value != "auto" && choice.value != "manual" &&
           choice.value != "off")
         return false;
-    const auto& selected =
-        context ? context->setting_values(group) : setting->defaults;
-    if (selected.size() != 1)
-      return false;
-    resolved.mode = selected.front();
+    if (config->has_runtime_settings()) {
+      if (!config->GetString(mode_path, &resolved.mode))
+        return false;
+    } else {
+      const auto& selected =
+          context ? context->setting_values(group) : setting->defaults;
+      if (selected.size() != 1)
+        return false;
+      resolved.mode = selected.front();
+    }
     // Synchronization collects schema-declared databases, including ones
     // which can be enabled through a runtime variable.
     if (include_inactive && !setting->fixed && resolved.mode == "off") {

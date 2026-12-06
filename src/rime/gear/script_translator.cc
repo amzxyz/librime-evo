@@ -66,7 +66,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
         canonicalizer_ = std::move(canonicalizer);
       }
     }
-    config->GetString(name_space_ + "/aux", &auxiliary_type_);
+    config->GetRawString(name_space_ + "/aux", &auxiliary_type_);
     ParseSettingReference(auxiliary_type_, &auxiliary_setting_);
     if (auxiliary_setting_.empty() &&
         !ResolveResourceReference(config, "auxiliary", &auxiliary_type_))
@@ -85,9 +85,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     }
     string mode;
     if (config->GetString(name_space_ + "/direct_aux_mode", &mode)) {
-      if (ParseSettingReference(mode, &direct_aux_setting_)) {
-        // Resolve from the session before translating.
-      } else if (mode == "char")
+      if (mode == "char")
         direct_aux_mode_ = DirectAuxMode::kChar;
       else if (mode == "word")
         direct_aux_mode_ = DirectAuxMode::kWord;
@@ -145,7 +143,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     if (!auxiliary_suffix.empty() && !LoadAuxiliaryMatcher())
       return nullptr;
   }
-  const auto direct_aux_mode = GetDirectAuxMode();
+  const auto direct_aux_mode = direct_aux_mode_;
   const bool use_direct_char_aux =
       direct_aux_mode == DirectAuxMode::kChar && LoadAuxiliaryMatcher();
 

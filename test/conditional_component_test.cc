@@ -1,3 +1,5 @@
+#include <sstream>
+#include <boost/scope_exit.hpp>
 #include <gtest/gtest.h>
 #include <rime/config/config_types.h>
 #include <rime/context.h>
@@ -29,6 +31,25 @@ class CountingProcessor : public Processor {
 };
 
 int CountingProcessor::calls = 0;
+
+class SettingProcessor : public Processor {
+ public:
+  explicit SettingProcessor(const Ticket& ticket) : Processor(ticket) {
+    ticket.schema->config()->GetBool("test_setting_processor/enabled",
+                                     &enabled_);
+  }
+
+  ProcessResult ProcessKeyEvent(const KeyEvent&) override {
+    if (enabled_)
+      return kAccepted;
+    EXPECT_TRUE(engine_->SelectSetting("feature", {"true"}));
+    EXPECT_FALSE(engine_->context()->setting_selected("feature", "true"));
+    return kNoop;
+  }
+
+ private:
+  bool enabled_ = false;
+};
 
 class CountingSegmentor : public Segmentor {
  public:
@@ -136,6 +157,40 @@ TEST_F(ConditionalComponentTest, ProcessorCanBeEnabledAndDisabledByOption) {
   engine_->context()->set_option("option_0", false);
   EXPECT_FALSE(engine_->ProcessKey(KeyEvent(XK_a, 0)));
   EXPECT_EQ(CountingProcessor::calls, 1);
+}
+
+TEST_F(ConditionalComponentTest, SettingChangeWaitsForProcessorDispatch) {
+  auto* user_component = Config::Require("user_config");
+  ASSERT_TRUE(user_component);
+  the<Config> user(user_component->Create("user"));
+  auto& registry = Registry::instance();
+  registry.Register("test_setting_processor", new Component<SettingProcessor>);
+  const string setting_path = "var/type_groups/deferred_processor_setting";
+  BOOST_SCOPE_EXIT_ALL(&) {
+    engine_.reset();
+    registry.Unregister("test_setting_processor");
+    user->SetItem(setting_path, nullptr);
+    user->Save();
+  };
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  auto config = make_unique<Config>();
+  std::istringstream yaml(R"YAML(engine:
+  processors: [test_setting_processor, test_counting_processor]
+runtime_settings:
+  feature:
+    mode: boolean
+test_setting_processor:
+  enabled: ${feature}
+)YAML");
+  ASSERT_TRUE(config->LoadFromStream(yaml));
+  engine_->ApplySchema(
+      new Schema("deferred_processor_setting", config.release()));
+
+  EXPECT_FALSE(engine_->ProcessKey(KeyEvent(XK_a, 0)));
+  EXPECT_EQ(1, CountingProcessor::calls);
+  EXPECT_TRUE(engine_->context()->setting_selected("feature", "true"));
+  EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_a, 0)));
+  EXPECT_EQ(1, CountingProcessor::calls);
 }
 
 TEST_F(ConditionalComponentTest, TranslatorAndFilterFollowOptionChanges) {

@@ -125,10 +125,15 @@ TranslatorOptions::TranslatorOptions(const Ticket& ticket) {
     prism_config_valid_ =
         prism_config_.Load(config, ticket.name_space,
                            context ? &context->setting_groups() : nullptr);
+    const string fuzzy_path = ticket.name_space + "/fuzzy";
     string fuzzy;
-    if (config->GetString(ticket.name_space + "/fuzzy", &fuzzy)) {
+    if (config->GetRawString(fuzzy_path, &fuzzy)) {
       if (!ParseSettingReference(fuzzy, &fuzzy_setting_))
         prism_config_valid_ = false;
+    } else if (auto list = config->GetList(fuzzy_path)) {
+      for (const auto& item : *list)
+        if (auto value = As<ConfigValue>(item))
+          fuzzy_types_.push_back(value->str());
     }
     config->GetString(ticket.name_space + "/delimiter", &delimiters_) ||
         config->GetString("speller/delimiter", &delimiters_);
@@ -234,10 +239,9 @@ bool TranslatorOptions::SelectPrism(Dictionary* dictionary,
   } else if (!dictionary->loaded() && !dictionary->Load()) {
     return false;
   }
-  static const vector<string> no_fuzzy_types;
   dictionary->SetFuzzyTypes(context && !fuzzy_setting_.empty()
                                 ? context->setting_values(fuzzy_setting_)
-                                : no_fuzzy_types);
+                                : fuzzy_types_);
   if (active_prism_ != dictionary->prism()) {
     if (user_dictionary)
       user_dictionary->Attach(dictionary->primary_table(), dictionary->prism());

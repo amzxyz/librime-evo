@@ -5,6 +5,8 @@
 // 2011-04-06 Zou Xu <zouivex@gmail.com>
 //
 
+#include <string_view>
+#include <utility>
 #include <rime/resource.h>
 #include <rime/service.h>
 #include <rime/config/config_component.h>
@@ -13,8 +15,15 @@
 #include <rime/config/config_types.h>
 #include <rime/config/plugins.h>
 #include <rime/config/resource_config.h>
+#include <rime/context.h>
 
 namespace rime {
+
+namespace {
+bool IsStaticConfigSection(std::string_view name) {
+  return name == "build" || name == "runtime_settings";
+}
+}  // namespace
 
 Config::Config() : ConfigItemRef(nullptr), data_(New<ConfigData>()) {
   ConfigItemRef::data_ = data_.get();
@@ -49,46 +58,42 @@ bool Config::build_succeeded() const {
 }
 
 bool Config::IsNull(const string& path) {
-  auto p = data_->Traverse(path);
+  auto p = GetItem(path);
   return !p || p->type() == ConfigItem::kNull;
 }
 
 bool Config::IsValue(const string& path) {
-  auto p = data_->Traverse(path);
+  auto p = GetItem(path);
   return !p || p->type() == ConfigItem::kScalar;
 }
 
 bool Config::IsList(const string& path) {
-  auto p = data_->Traverse(path);
+  auto p = GetItem(path);
   return !p || p->type() == ConfigItem::kList;
 }
 
 bool Config::IsMap(const string& path) {
-  auto p = data_->Traverse(path);
+  auto p = GetItem(path);
   return !p || p->type() == ConfigItem::kMap;
 }
 
 bool Config::GetBool(const string& path, bool* value) {
-  DLOG(INFO) << "read: " << path;
-  auto p = As<ConfigValue>(data_->Traverse(path));
+  auto p = GetValue(path);
   return p && p->GetBool(value);
 }
 
 bool Config::GetInt(const string& path, int* value) {
-  DLOG(INFO) << "read: " << path;
-  auto p = As<ConfigValue>(data_->Traverse(path));
+  auto p = GetValue(path);
   return p && p->GetInt(value);
 }
 
 bool Config::GetDouble(const string& path, double* value) {
-  DLOG(INFO) << "read: " << path;
-  auto p = As<ConfigValue>(data_->Traverse(path));
+  auto p = GetValue(path);
   return p && p->GetDouble(value);
 }
 
 bool Config::GetString(const string& path, string* value) {
-  DLOG(INFO) << "read: " << path;
-  auto p = As<ConfigValue>(data_->Traverse(path));
+  auto p = GetValue(path);
   return p && p->GetString(value);
 }
 
@@ -109,22 +114,105 @@ size_t Config::GetListSize(const string& path) {
 
 an<ConfigItem> Config::GetItem(const string& path) {
   DLOG(INFO) << "read: " << path;
-  return data_->Traverse(path);
+  if (!context_)
+    return GetRawItem(path);
+  const auto first = path.find_first_not_of('/');
+  if (first != string::npos) {
+    auto key = std::string_view(path).substr(first);
+    if (IsStaticConfigSection(key.substr(0, key.find('/'))))
+      return GetRawItem(path);
+  }
+  auto item = data_->Traverse(path, [this](an<ConfigItem> node) {
+    return ResolveSetting(std::move(node));
+  });
+  return ResolveSettings(std::move(item), first == string::npos);
 }
 
 an<ConfigValue> Config::GetValue(const string& path) {
-  DLOG(INFO) << "read: " << path;
-  return As<ConfigValue>(data_->Traverse(path));
+  return As<ConfigValue>(GetItem(path));
 }
 
 an<ConfigList> Config::GetList(const string& path) {
-  DLOG(INFO) << "read: " << path;
-  return As<ConfigList>(data_->Traverse(path));
+  return As<ConfigList>(GetItem(path));
 }
 
 an<ConfigMap> Config::GetMap(const string& path) {
-  DLOG(INFO) << "read: " << path;
-  return As<ConfigMap>(data_->Traverse(path));
+  return As<ConfigMap>(GetItem(path));
+}
+
+an<ConfigItem> Config::GetRawItem(const string& path) {
+  return data_->Traverse(path);
+}
+
+bool Config::GetRawString(const string& path, string* value) {
+  auto item = As<ConfigValue>(GetRawItem(path));
+  return item && item->GetString(value);
+}
+
+Config::SettingReads Config::TrackSettingReads(const function<void()>& read) {
+  SettingReads reads;
+  if (context_ && !context_->setting_groups().empty())
+    reads = New<set<string>>();
+  SettingReadScope scope(this, reads);
+  read();
+  return reads;
+}
+
+Config::SettingReadScope::SettingReadScope(Config* config,
+                                           const SettingReads& reads)
+    : config_(reads ? config : nullptr) {
+  if (config_)
+    previous_ = std::exchange(config_->setting_reads_, reads);
+}
+
+Config::SettingReadScope::~SettingReadScope() {
+  if (config_)
+    config_->setting_reads_ = std::move(previous_);
+}
+
+an<ConfigItem> Config::ResolveSetting(an<ConfigItem> item) {
+  auto value = As<ConfigValue>(item);
+  string group;
+  if (!value || !ParseSettingReference(value->str(), &group))
+    return item;
+  if (setting_reads_)
+    setting_reads_->insert(group);
+  return context_->setting_item(group);
+}
+
+an<ConfigItem> Config::ResolveSettings(an<ConfigItem> item, bool root) {
+  if (!item)
+    return nullptr;
+  if (item->type() == ConfigItem::kScalar)
+    return ResolveSetting(std::move(item));
+  if (auto list = As<ConfigList>(item)) {
+    an<ConfigList> resolved;
+    for (size_t i = 0; i < list->size(); ++i) {
+      auto child = list->GetAt(i);
+      auto value = ResolveSettings(child);
+      if (value != child) {
+        if (!resolved)
+          resolved = New<ConfigList>(*list);
+        resolved->SetAt(i, std::move(value));
+      }
+    }
+    return resolved ? resolved : item;
+  }
+  if (auto map = As<ConfigMap>(item)) {
+    an<ConfigMap> resolved;
+    for (const auto& entry : *map) {
+      if (root && IsStaticConfigSection(entry.first))
+        continue;
+      auto value = ResolveSettings(entry.second);
+      if (value != entry.second) {
+        if (!resolved)
+          resolved = New<ConfigMap>(*map);
+        resolved->Set(entry.first, std::move(value));
+      }
+    }
+    return resolved ? resolved : item;
+  }
+  return item;
 }
 
 bool Config::SetBool(const string& path, bool value) {

@@ -83,11 +83,16 @@ class RIME_DLL Context {
   void set_property(const string& name, const string& value);
   string get_property(const string& name) const;
   // Schema-owned settings are values, not synthetic boolean options.
+  struct SettingSelection {
+    vector<string> values;
+    an<ConfigItem> item;
+  };
   const vector<string>& setting_values(const string& group) const {
     static const vector<string> empty;
     auto found = settings_.find(group);
-    return found == settings_.end() ? empty : found->second;
+    return found == settings_.end() ? empty : found->second.values;
   }
+  an<ConfigItem> setting_item(const string& group) const;
   bool setting_selected(const string& group, const string& value) const {
     for (const auto& selected : setting_values(group)) {
       if (selected == value)
@@ -95,9 +100,8 @@ class RIME_DLL Context {
     }
     return false;
   }
-  void SetSettingValues(const string& group, vector<string> values) {
-    settings_[group] = std::move(values);
-  }
+  void SetSettingValues(const string& group, vector<string> values);
+  void SwapSettingSelection(const string& group, SettingSelection& selection);
   void ClearSettings() {
     settings_.clear();
     setting_groups_.clear();
@@ -142,7 +146,7 @@ class RIME_DLL Context {
   Composition composition_;
   CommitHistory commit_history_;
   map<string, bool> options_;
-  map<string, vector<string>> settings_;
+  map<string, SettingSelection> settings_;
   map<string, SettingGroupConfig> setting_groups_;
   map<string, string> properties_;
 

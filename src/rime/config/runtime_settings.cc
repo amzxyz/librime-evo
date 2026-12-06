@@ -42,6 +42,24 @@ bool SettingGroupConfig::Normalize(vector<string>* values) const {
   return true;
 }
 
+an<ConfigItem> SettingGroupConfig::MakeConfigItem(
+    const vector<string>& values,
+    bool resource_reference) const {
+  if (mode == kMultiple) {
+    auto list = New<ConfigList>();
+    for (const auto& value : values)
+      list->Append(New<ConfigValue>(value));
+    return list;
+  }
+  if (values.empty())
+    return nullptr;
+  if (mode == kBoolean)
+    return New<ConfigValue>(values.front() == "true");
+  if (resource_reference && !resource_type.empty())
+    return New<ConfigValue>("$" + values.front());
+  return New<ConfigValue>(values.front());
+}
+
 vector<string> SettingGroupConfig::RestoreValues(Config* user,
                                                  const string& schema,
                                                  const string& group) const {
@@ -83,17 +101,6 @@ bool SettingGroupConfig::SaveValues(Config* user,
     return false;
   const string path = ChoicePath(schema, group);
   auto previous = user->GetItem(path);
-  an<ConfigItem> next;
-  if (mode == kMultiple) {
-    auto list = New<ConfigList>();
-    for (const auto& value : values)
-      list->Append(New<ConfigValue>(value));
-    next = list;
-  } else if (mode == kBoolean) {
-    next = New<ConfigValue>(values.front() == "true");
-  } else {
-    next = New<ConfigValue>(values.front());
-  }
   if (previous && RestoreValues(user, schema, group) == values) {
     // A missing or invalid saved value must not suppress an explicit choice.
     bool exact = false;
@@ -111,7 +118,7 @@ bool SettingGroupConfig::SaveValues(Config* user,
     if (exact)
       return true;
   }
-  if (!user->SetItem(path, next))
+  if (!user->SetItem(path, MakeConfigItem(values)))
     return false;
   if (user->Save())
     return true;
@@ -149,7 +156,8 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
     return false;
   if (auto type = definition->GetValue("type")) {
     resource_type = type->str();
-    if ((resource_type != "prism" && resource_type != "auxiliary") ||
+    if ((resource_type != "prism" && resource_type != "auxiliary" &&
+         resource_type != "dictionary") ||
         mode != kSingle)
       return false;
   }

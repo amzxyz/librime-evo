@@ -275,7 +275,9 @@ string ConfigData::JoinPath(const vector<string>& keys) {
   return boost::join(keys, "/");
 }
 
-an<ConfigItem> ConfigData::Traverse(const string& node_path) {
+an<ConfigItem> ConfigData::Traverse(
+    const string& node_path,
+    const function<an<ConfigItem>(an<ConfigItem>)>& resolve) {
   DLOG(INFO) << "traverse: " << node_path;
   if (node_path.empty() || node_path == "/") {
     return root;
@@ -284,6 +286,8 @@ an<ConfigItem> ConfigData::Traverse(const string& node_path) {
   // find the YAML::Node, and wrap it!
   an<ConfigItem> p = root;
   for (auto it = keys.begin(), end = keys.end(); it != end; ++it) {
+    if (p && p->type() == ConfigItem::kScalar && resolve)
+      p = resolve(std::move(p));
     ConfigItem::ValueType node_type = ConfigItem::kMap;
     size_t list_index = 0;
     if (IsListItemReference(*it)) {

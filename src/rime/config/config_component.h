@@ -17,9 +17,23 @@
 namespace rime {
 
 class ConfigData;
+class Context;
 
 class Config : public Class<Config, const string&>, public ConfigItemRef {
  public:
+  using SettingReads = an<set<string>>;
+  class SettingReadScope {
+   public:
+    SettingReadScope(Config* config, const SettingReads& reads);
+    ~SettingReadScope();
+    SettingReadScope(const SettingReadScope&) = delete;
+    SettingReadScope& operator=(const SettingReadScope&) = delete;
+
+   private:
+    Config* config_;
+    SettingReads previous_;
+  };
+
   // CAVEAT: Config instances created without argument will NOT
   // be managed by ConfigComponent
   RIME_DLL Config();
@@ -46,7 +60,7 @@ class Config : public Class<Config, const string&>, public ConfigItemRef {
   RIME_DLL bool GetInt(const string& path, int* value);
   RIME_DLL bool GetDouble(const string& path, double* value);
   RIME_DLL bool GetString(const string& path, string* value);
-  // Read a static resource reference without changing the stored scalar.
+  // Resolve a resource reference without changing the stored value.
   RIME_DLL bool GetResource(const string& path, string* value);
   RIME_DLL size_t GetListSize(const string& path);
 
@@ -54,6 +68,16 @@ class Config : public Class<Config, const string&>, public ConfigItemRef {
   an<ConfigValue> GetValue(const string& path);
   RIME_DLL an<ConfigList> GetList(const string& path);
   RIME_DLL an<ConfigMap> GetMap(const string& path);
+
+  // A session binds its own selections to this Config, without changing the
+  // shared YAML tree. Resource declarations can still inspect a binding.
+  void BindRuntimeSettings(const Context* context) { context_ = context; }
+  bool has_runtime_settings() const { return context_ != nullptr; }
+  an<ConfigItem> GetRawItem(const string& path);
+  bool GetRawString(const string& path, string* value);
+  SettingReads TrackSettingReads(const function<void()>& read);
+  // Lazy config loaders can keep the component's read set and resume it.
+  SettingReads setting_reads() const { return setting_reads_; }
 
   // setters
   bool SetBool(const string& path, bool value);
@@ -70,6 +94,13 @@ class Config : public Class<Config, const string&>, public ConfigItemRef {
   void SetItem(an<ConfigItem> item);
 
   an<ConfigData> data_;
+
+ private:
+  an<ConfigItem> ResolveSetting(an<ConfigItem> item);
+  an<ConfigItem> ResolveSettings(an<ConfigItem> item, bool root = false);
+
+  const Context* context_ = nullptr;
+  SettingReads setting_reads_;
 };
 
 class ConfigCompiler;

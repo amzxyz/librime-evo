@@ -8,6 +8,7 @@
 
 namespace rime {
 class Config;
+class ConfigItem;
 struct SettingChoice {
   string value;
   string label;
@@ -26,6 +27,8 @@ struct SettingGroupConfig {
                                   map<string, SettingGroupConfig>* groups);
   RIME_DLL bool Contains(const string& value) const;
   RIME_DLL bool Normalize(vector<string>* values) const;
+  an<ConfigItem> MakeConfigItem(const vector<string>& values,
+                                bool resource_reference = false) const;
   RIME_DLL vector<string> RestoreValues(Config* user,
                                         const string& schema,
                                         const string& group) const;

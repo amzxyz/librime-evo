@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include <rime/config.h>
+#include <rime/config/config_data.h>
 #include <rime/context.h>
 #include <rime/engine.h>
 #include <rime/registry.h>
@@ -96,6 +97,78 @@ TEST_F(InputTypesTest, SwitchingRecomposesOnceAfterTheRadioGroupSettles) {
   engine_.reset();
   registry.Unregister("input_type_counter");
 }
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST(TypeGroupsTest, ConfigBindingsResolvePerSessionWithoutChangingSource) {
+  const string id = "runtime_config_binding_test";
+  const string setting_path = "var/type_groups/" + id;
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  auto data = New<ConfigData>();
+  std::istringstream yaml(R"YAML(runtime_settings:
+  rows:
+    mode: single
+    values: [{value: 5}, {value: 9}]
+  correction:
+    mode: single
+    values: [{value: false}, {value: true}]
+  labels:
+    mode: multiple
+    values: [{value: a}, {value: b}]
+demo:
+  fixed: true
+  enabled: ${correction}
+  labels: ${labels}
+  text: 'prefix ${rows}'
+  missing: ${unknown}
+menu:
+  page_size: ${rows}
+)YAML");
+  ASSERT_TRUE(data->LoadFromStream(yaml));
+  the<Engine> first(Engine::Create());
+  the<Engine> second(Engine::Create());
+  first->ApplySchema(new Schema(id, new Config(data)));
+  second->ApplySchema(new Schema(id, new Config(data)));
+  Config source(data);
+  auto* config = first->schema()->config();
+  bool flag = true;
+  ASSERT_TRUE(config->GetBool("demo/enabled", &flag));
+  EXPECT_FALSE(flag);
+  ASSERT_TRUE(config->GetBool("demo/fixed", &flag));
+  EXPECT_TRUE(flag);
+  EXPECT_TRUE(config->IsNull("demo/missing"));
+  ASSERT_TRUE(config->GetList("demo/labels"));
+  EXPECT_EQ(0u, config->GetListSize("demo/labels"));
+  EXPECT_EQ(5, first->schema()->page_size());
+
+  ASSERT_TRUE(first->SelectSetting("correction", {"true"}));
+  ASSERT_TRUE(first->SelectSetting("labels", {"b"}));
+  ASSERT_TRUE(first->SelectSetting("rows", {"9"}));
+  ASSERT_TRUE(config->GetBool("demo/enabled", &flag));
+  EXPECT_TRUE(flag);
+  auto demo = config->GetMap("demo");
+  ASSERT_TRUE(demo && demo->GetValue("enabled"));
+  EXPECT_EQ("true", demo->GetValue("enabled")->str());
+  string value;
+  ASSERT_TRUE(config->GetString("demo/labels/@0", &value));
+  EXPECT_EQ("b", value);
+  ASSERT_TRUE(config->GetString("demo/text", &value));
+  EXPECT_EQ("prefix ${rows}", value);
+  double scalar = 0.0;
+  ASSERT_TRUE(config->GetDouble("menu/page_size", &scalar));
+  EXPECT_DOUBLE_EQ(9.0, scalar);
+  EXPECT_EQ(9, first->schema()->page_size());
+  EXPECT_EQ(5, second->schema()->page_size());
+  ASSERT_TRUE(second->schema()->config()->GetBool("demo/enabled", &flag));
+  EXPECT_FALSE(flag);
+  ASSERT_TRUE(source.GetString("menu/page_size", &value));
+  EXPECT_EQ("${rows}", value);
+  EXPECT_TRUE(source.IsValue("demo/labels"));
+
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  EXPECT_TRUE(user->Save());
+}
+#endif
 
 TEST(TypeGroupsTest, TypeChoicesPersistButOrdinarySwitchesReset) {
   const string id = "type_reset_test";

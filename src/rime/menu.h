@@ -34,6 +34,12 @@ class Menu {
   RIME_DLL size_t Prepare(size_t candidate_count);
   RIME_DLL Page* CreatePage(size_t page_size, size_t page_no);
   an<Candidate> GetCandidateAt(size_t index);
+  static bool IsPreparing();
+
+  // Keep selected candidates usable after replacing their providers.
+  static an<Translation> RetainProviders(vector<an<void>> components);
+  void Retire(const an<Translation>& retained);
+  bool retired() const { return !merged_; }
 
   // CAVEAT: returns the number of candidates currently obtained,
   // rather than the total number of available candidates.

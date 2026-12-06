@@ -38,6 +38,8 @@ class Memory {
   Memory(const Ticket& ticket);
   virtual ~Memory();
   void Disconnect();
+  void InheritSelectedPhrases(const Memory& previous);
+  void Retire(Memory* replacement);
 
   virtual bool Memorize(const CommitEntry& commit_entry) = 0;
   virtual bool ProcessSegmentOnCommit(CommitEntry& commit_entry,
@@ -59,9 +61,7 @@ class Memory {
   Memory* UserDbWriter();
 
  protected:
-  bool OwnsLanguage(const Language* source) const {
-    return source && source == language();
-  }
+  bool OwnsLanguage(const Language* source) const;
   bool OwnsPhrase(const an<Phrase>& phrase) const;
   virtual bool LearnFromCommit(Context* ctx, Memory* writer);
   void OnCommit(Context* ctx);
@@ -70,12 +70,13 @@ class Memory {
 
   the<Dictionary> dict_;
   the<UserDictionary> user_dict_;
-  the<Language> language_;
+  an<Language> language_;
   Engine* manual_engine_ = nullptr;
   bool user_db_writer_ = false;
   bool session_active_ = false;
 
  private:
+  vector<weak<Language>> previous_languages_;
   static Memory* FinishSharedSessionLocked(UserDictionary* user_dict);
   connection commit_connection_;
   connection unhandled_key_connection_;

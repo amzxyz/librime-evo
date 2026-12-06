@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <optional>
+#include <utility>
 #include <boost/scope_exit.hpp>
 #include <rime/common.h>
 #include <rime/composition.h>
@@ -20,6 +22,7 @@
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/rewrite_store.h>
 #include <rime/gear/grammar.h>
+#include <rime/gear/memory.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/filter.h>
 #include <rime/formatter.h>
@@ -49,9 +52,15 @@ struct ComponentEntry {
   an<T> component;
   string prescription;
   Condition condition;
+  Config::SettingReads setting_reads;
   bool has_condition = false;
   bool enabled = true;
 };
+
+static bool DependsOnSetting(const Config::SettingReads& reads,
+                             const string& group) {
+  return reads && reads->count(group);
+}
 
 inline bool EvaluateCondition(const Condition& condition, Context* ctx) {
   if (!ctx)
@@ -124,7 +133,7 @@ class ConcreteEngine : public Engine {
   bool ProcessKey(const KeyEvent& key_event, bool synthetic);
   void InitializeComponents();
   void InitializeOptions();
-  void RefreshOptionComponents(Context* ctx);
+  void RefreshOptionComponents(Context* ctx, bool recompose = false);
   void NotifyOption(Context* ctx, const string& option);
   void CalculateSegmentation(Segmentation* segments);
   void TranslateSegments(Segmentation* segments);
@@ -136,6 +145,30 @@ class ConcreteEngine : public Engine {
   void OnPropertyUpdate(Context* ctx, const string& property);
   void InitializeRuntimeSettings();
   bool RefreshCodeChoiceLayerCaches();
+
+  class SettingDispatch {
+   public:
+    explicit SettingDispatch(ConcreteEngine& engine, bool flush = true)
+        : engine_(engine), flush_(flush) {
+      ++engine_.setting_dispatch_depth_;
+    }
+    ~SettingDispatch() {
+      if (--engine_.setting_dispatch_depth_ == 0 && flush_ &&
+          !engine_.pending_settings_.empty())
+        engine_.FlushPendingSettings();
+    }
+    SettingDispatch(const SettingDispatch&) = delete;
+    SettingDispatch& operator=(const SettingDispatch&) = delete;
+
+   private:
+    ConcreteEngine& engine_;
+    bool flush_;
+  };
+
+  void FlushPendingSettings();
+  size_t setting_dispatch_depth_ = 0;
+  bool flushing_settings_ = false;
+  vector<pair<string, vector<string>>> pending_settings_;
 
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
@@ -152,6 +185,8 @@ class ConcreteEngine : public Engine {
   an<Switcher> switcher_;
   bool applying_switch_ = false;
   set<string> schema_switches_;
+  Config::SettingReads schema_setting_reads_;
+  map<string, Config::SettingReads> component_list_setting_reads_;
 };
 
 // implementations
@@ -251,20 +286,30 @@ ConcreteEngine::ConcreteEngine() {
 }
 
 ConcreteEngine::~ConcreteEngine() {
+  context_->composition().clear();
   LOG(INFO) << "engine disposed.";
 }
 
 bool ConcreteEngine::ProcessKey(const KeyEvent& key_event, bool synthetic) {
   DLOG(INFO) << "process key: " << key_event << ", synthetic: " << synthetic;
-  ProcessResult ret = kNoop;
-  for (auto& entry : processors_) {
-    if (!entry.enabled)
-      continue;
-    ret = entry.component->ProcessKeyEvent(key_event);
-    if (ret == kRejected)
-      break;
-    if (ret == kAccepted)
-      return true;
+  if (!pending_settings_.empty())
+    FlushPendingSettings();
+  // The engine-owned switcher can apply settings synchronously and show
+  // failures in its own menu. It runs before iterating schema components.
+  ProcessResult ret = switcher_ ? switcher_->ProcessKeyEvent(key_event) : kNoop;
+  SettingDispatch dispatch(*this);
+  if (ret == kAccepted)
+    return true;
+  if (ret != kRejected) {
+    for (auto& entry : processors_) {
+      if (!entry.enabled)
+        continue;
+      ret = entry.component->ProcessKeyEvent(key_event);
+      if (ret == kRejected)
+        break;
+      if (ret == kAccepted)
+        return true;
+    }
   }
   // record unhandled keys, eg. spaces, numbers, bksp's.
   // skip internal synthetic key events which won't reach the client app.
@@ -290,7 +335,7 @@ void ConcreteEngine::OnContextUpdate(Context* ctx) {
   Compose(ctx);
 }
 
-void ConcreteEngine::RefreshOptionComponents(Context* ctx) {
+void ConcreteEngine::RefreshOptionComponents(Context* ctx, bool recompose) {
   code_choices_current_ = false;
   UpdateComponentConditions(processors_, ctx);
   UpdateComponentConditions(segmentors_, ctx);
@@ -298,8 +343,8 @@ void ConcreteEngine::RefreshOptionComponents(Context* ctx) {
   UpdateComponentConditions(filters_, ctx);
   if (code_choice_layers_requested_)
     RefreshCodeChoiceLayerCaches();
-  if (ctx->IsComposing())
-    ctx->RefreshNonConfirmedComposition();
+  if (ctx->IsComposing() && !ctx->RefreshNonConfirmedComposition() && recompose)
+    ctx->update_notifier()(ctx);
 }
 
 void ConcreteEngine::NotifyOption(Context* ctx, const string& option) {
@@ -315,100 +360,24 @@ void ConcreteEngine::OnOptionUpdate(Context* ctx, const string& option) {
   NotifyOption(ctx, option);
 }
 
-void ConcreteEngine::InitializeRuntimeSettings() {
-  context_->ClearSettings();
+static void RestoreRuntimeSettings(Config* config,
+                                   Config* user,
+                                   const string& schema_id,
+                                   Context* context) {
   map<string, SettingGroupConfig> groups;
-  if (!SettingGroupConfig::LoadGroups(schema_->config(), &groups))
+  if (!SettingGroupConfig::LoadGroups(config, &groups))
     return;
-  context_->SetSettingGroups(std::move(groups));
-  auto* user = switcher_ ? switcher_->user_config() : nullptr;
-  for (const auto& [group, setting] : context_->setting_groups()) {
-    context_->SetSettingValues(
-        group, setting.RestoreValues(user, schema_->schema_id(), group));
+  context->SetSettingGroups(std::move(groups));
+  for (const auto& [group, setting] : context->setting_groups()) {
+    context->SetSettingValues(group,
+                              setting.RestoreValues(user, schema_id, group));
   }
 }
 
-bool ConcreteEngine::SelectConfiguredSetting(const string& group,
-                                             vector<string> values) {
-  const auto& groups = context_->setting_groups();
-  auto found = groups.find(group);
-  if (found == groups.end() || !found->second.Normalize(&values))
-    return false;
-  if (found->second.fixed)
-    return false;
-  const bool changed = context_->setting_values(group) != values;
-  vector<pair<size_t, an<Translator>>> replacements;
-  try {
-    if (changed) {
-      vector<size_t> reload;
-      for (const auto& entry : translators_) {
-        if (!entry.component->PrepareSetting(group, values))
-          return false;
-      }
-      for (size_t i = 0; i < translators_.size(); ++i) {
-        const auto& entry = translators_[i];
-        Ticket ticket(this, "translator", entry.prescription);
-        if (ticket.klass != "script_translator" &&
-            ticket.klass != "r10n_translator" &&
-            ticket.klass != "table_translator")
-          continue;
-        string value, dependency;
-        if (schema_->config()->GetString(ticket.name_space + "/user_dict_mode",
-                                         &value) &&
-            ParseSettingReference(value, &dependency) && dependency == group)
-          reload.push_back(i);
-      }
-      for (size_t index : reload)
-        if (!translators_[index].component->PrepareForReload())
-          return false;
-
-      if (!reload.empty()) {
-        auto previous = context_->setting_values(group);
-        context_->SetSettingValues(group, values);
-        // Constructors need the proposed value. Restore it on every exit
-        // before attempting to write the setting or publishing a change.
-        BOOST_SCOPE_EXIT_ALL(&) {
-          context_->SetSettingValues(group, std::move(previous));
-        };
-        for (size_t index : reload) {
-          const auto& entry = translators_[index];
-          Ticket ticket(this, "translator", entry.prescription);
-          auto* factory = Translator::Require(ticket.klass);
-          an<Translator> next(factory ? factory->Create(ticket) : nullptr);
-          if (!next)
-            return false;
-          replacements.emplace_back(index, std::move(next));
-        }
-      }
-    }
-    auto* user = switcher_ ? switcher_->user_config() : nullptr;
-    if (!found->second.SaveValues(user, schema_->schema_id(), group, values))
-      return false;
-  } catch (const std::exception& e) {
-    LOG(ERROR) << "cannot apply setting '" << group << "': " << e.what();
-    return false;
-  }
-  if (changed) {
-    // Release all old candidate menus before replacing translators. Keep the
-    // raw input and caret so the new translators can compose it again.
-    const bool recompose = !replacements.empty() && context_->IsComposing();
-    if (recompose)
-      context_->composition().clear();
-    context_->SetSettingValues(group, std::move(values));
-    for (auto& replacement : replacements)
-      translators_[replacement.first].component = std::move(replacement.second);
-    try {
-      RefreshOptionComponents(context_.get());
-      if (recompose)
-        context_->update_notifier()(context_.get());
-    } catch (const std::exception& e) {
-      context_->composition().clear();
-      LOG(ERROR) << "setting '" << group
-                 << "' saved, but refreshing composition failed: " << e.what();
-    }
-    message_sink_("setting", group);
-  }
-  return true;
+void ConcreteEngine::InitializeRuntimeSettings() {
+  RestoreRuntimeSettings(schema_->config(),
+                         switcher_ ? switcher_->user_config() : nullptr,
+                         schema_->schema_id(), context_.get());
 }
 
 void ConcreteEngine::OnPropertyUpdate(Context* ctx, const string& property) {
@@ -424,6 +393,7 @@ void ConcreteEngine::OnPropertyUpdate(Context* ctx, const string& property) {
 void ConcreteEngine::Compose(Context* ctx) {
   if (!ctx)
     return;
+  SettingDispatch dispatch(*this);
   code_choices_current_ = false;
   Composition& comp = ctx->composition();
   const string active_input = ctx->input().substr(0, ctx->caret_pos());
@@ -690,6 +660,8 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
   if (code_choices_current_ && from == code_choice_offset_ &&
       (!with_relations || has_code_choice_relations_))
     return code_choice_graph_;
+  // This method returns a reference to the engine's graph.
+  SettingDispatch dispatch(*this, false);
   code_choices_current_ = false;
   auto& choices = code_choice_graph_.choices;
   choices.clear();
@@ -924,9 +896,12 @@ void ConcreteEngine::OnSelect(Context* ctx) {
 void ConcreteEngine::ApplySchema(Schema* schema) {
   if (!schema)
     return;
+  SettingDispatch dispatch(*this);
+  pending_settings_.clear();
   if (switcher_ && switcher_->active())
     switcher_->Deactivate();
   code_choices_current_ = false;
+  context_->composition().clear();
   // 支持 this->schema() 原位重新加載
   if (schema != schema_.get()) {
     schema_.reset(schema);
@@ -1074,6 +1049,16 @@ void Engine::PrepareSchemaResources(Schema* schema,
     return;
   auto* user_component = Config::Require("user_config");
   the<Config> user(user_component ? user_component->Create("user") : nullptr);
+  Context preview;
+  const bool bind_preview = !config->has_runtime_settings();
+  if (bind_preview) {
+    RestoreRuntimeSettings(config, user.get(), schema->schema_id(), &preview);
+    config->BindRuntimeSettings(&preview);
+  }
+  BOOST_SCOPE_EXIT_ALL(&) {
+    if (bind_preview)
+      config->BindRuntimeSettings(nullptr);
+  };
   set<string> dictionaries, auxiliary, rewrites;
   bool grammar = false;
   // Isolate optional resource failures. Collect only mappings associated
@@ -1134,13 +1119,10 @@ void Engine::PrepareSchemaResources(Schema* schema,
                 (!scripted || !config->GetList(ns + "/canonicalize"))) {
               try {
                 vector<string> fuzzy;
-                string group, reference;
-                if (config->GetString(ns + "/fuzzy", &reference) &&
-                    ParseSettingReference(reference, &group)) {
-                  SettingGroupConfig setting;
-                  if (setting.Load(config, group))
-                    fuzzy = setting.RestoreValues(user.get(),
-                                                  schema->schema_id(), group);
+                if (auto list = config->GetList(ns + "/fuzzy")) {
+                  for (const auto& item : *list)
+                    if (auto value = As<ConfigValue>(item))
+                      fuzzy.push_back(value->str());
                 }
                 dict->SetFuzzyTypes(fuzzy);
                 dict->PrepareCodeChoiceLayers(cancelled);
@@ -1159,21 +1141,9 @@ void Engine::PrepareSchemaResources(Schema* schema,
       if (scripted) {
         grammar = true;
         string aux;
-        if (config->GetString(ns + "/aux", &aux)) {
-          string group;
-          ParseSettingReference(aux, &group);
-          if (!group.empty()) {
-            SettingGroupConfig types;
-            if (types.Load(config, group)) {
-              const auto selected =
-                  types.RestoreValues(user.get(), schema->schema_id(), group);
-              auxiliary.insert(selected.begin(), selected.end());
-            }
-          } else if (ResolveResourceReference(config, "auxiliary", &aux) &&
-                     !aux.empty()) {
-            auxiliary.insert(aux);
-          }
-        }
+        if (config->GetString(ns + "/aux", &aux) &&
+            ResolveResourceReference(config, "auxiliary", &aux) && !aux.empty())
+          auxiliary.insert(aux);
       } else {
         bool sentence = true, completion = false, contextual = false;
         config->GetBool(ns + "/enable_sentence", &sentence);
@@ -1219,76 +1189,282 @@ void Engine::PrepareSchemaResources(Schema* schema,
 }
 
 template <typename T>
-inline void CreateComponentsFromList(
-    Engine* engine,
-    Config* config,
-    const string& config_key,
-    const string& component_type,
-    vector<ComponentEntry<T>>& target_collection) {
-  if (auto component_list = config->GetList(config_key)) {
-    size_t n = component_list->size();
-    for (size_t i = 0; i < n; ++i) {
-      string prescription;
-      ComponentEntry<T> entry;
-      if (!ParseComponentSpec<T>(component_list->GetAt(i), &prescription,
-                                 &entry)) {
-        LOG(ERROR) << "invalid " << component_type << " prescription at index "
-                   << i << " in '" << config_key << "'";
-        continue;
+bool CreateComponent(Engine* engine,
+                     Config* config,
+                     const string& component_type,
+                     ComponentEntry<T>& entry) {
+  Ticket ticket{engine, component_type, entry.prescription};
+  auto* factory = T::Require(ticket.klass);
+  if (!factory) {
+    LOG(ERROR) << "error creating " << component_type << ": '" << ticket.klass
+               << "'";
+    return false;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  an<T> instance;
+  auto reads = config->TrackSettingReads(
+      [&] { instance.reset(factory->Create(ticket)); });
+  const auto cost_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  LOG(INFO) << "[ComponentTiming] type=" << component_type << " prescription='"
+            << entry.prescription << "'"
+            << " class='" << ticket.klass << "'"
+            << " namespace='" << ticket.name_space << "'"
+            << " cost_us=" << cost_us << " cost_ms=" << cost_us / 1000.0
+            << " success=" << (instance != nullptr);
+  if (!instance) {
+    LOG(ERROR) << "error creating " << component_type << " from ticket: '"
+               << ticket.klass << "'";
+    return false;
+  }
+  entry.component = std::move(instance);
+  entry.setting_reads = std::move(reads);
+  UpdateComponentEnabled(entry, engine->context());
+  return true;
+}
+
+template <typename T>
+bool CreateComponentsFromList(Engine* engine,
+                              Config* config,
+                              const string& component_type,
+                              vector<ComponentEntry<T>>& target,
+                              Config::SettingReads& setting_reads,
+                              bool strict = false) {
+  const string path = "engine/" + component_type + "s";
+  an<ConfigList> list;
+  setting_reads =
+      config->TrackSettingReads([&] { list = config->GetList(path); });
+  if (!list)
+    return !strict || config->IsNull(path);
+  for (size_t i = 0; i < list->size(); ++i) {
+    ComponentEntry<T> entry;
+    if (!ParseComponentSpec<T>(list->GetAt(i), &entry.prescription, &entry)) {
+      LOG(ERROR) << "invalid " << component_type << " prescription at index "
+                 << i << " in '" << path << "'";
+      if (strict)
+        return false;
+      continue;
+    }
+    if (CreateComponent(engine, config, component_type, entry))
+      target.push_back(std::move(entry));
+    else if (strict)
+      return false;
+  }
+  return true;
+}
+
+static bool PrepareMemoryReplacements(
+    const vector<ComponentEntry<Translator>>& previous,
+    const vector<ComponentEntry<Translator>>& next,
+    vector<pair<Memory*, Memory*>>& retired) {
+  set<Translator*> used;
+  for (const auto& entry : previous)
+    used.insert(entry.component.get());
+
+  for (const auto& entry : previous) {
+    auto* memory = dynamic_cast<Memory*>(entry.component.get());
+    if (!memory || std::any_of(next.begin(), next.end(), [&](const auto& item) {
+          return item.component == entry.component;
+        }))
+      continue;
+    auto replacement =
+        std::find_if(next.begin(), next.end(), [&](const auto& item) {
+          return item.prescription == entry.prescription &&
+                 !used.count(item.component.get());
+        });
+    Memory* successor = nullptr;
+    if (replacement != next.end()) {
+      used.insert(replacement->component.get());
+      successor = dynamic_cast<Memory*>(replacement->component.get());
+      if (successor) {
+        if (memory->dict() && memory->dict()->loaded() &&
+            (!successor->dict() || !successor->dict()->loaded()))
+          return false;
+        successor->InheritSelectedPhrases(*memory);
       }
-      Ticket ticket{engine, component_type, prescription};
-      auto c = T::Require(ticket.klass);
-      if (!c) {
-        LOG(ERROR) << "error creating " << component_type << ": '"
-                   << ticket.klass << "'";
-        continue;
-      }
-      const auto create_start = std::chrono::steady_clock::now();
-      auto component = c->Create(ticket);
-      const auto create_cost_us =
-          std::chrono::duration_cast<std::chrono::microseconds>(
-              std::chrono::steady_clock::now() - create_start)
-              .count();
-      const auto create_cost_ms = create_cost_us / 1000.0;
-      LOG(INFO) << "[ComponentTiming] type=" << component_type
-                << " prescription='" << prescription << "'"
-                << " class='" << ticket.klass << "'"
-                << " namespace='" << ticket.name_space << "'"
-                << " cost_us=" << create_cost_us
-                << " cost_ms=" << create_cost_ms
-                << " success=" << (component != nullptr);
-      if (!component) {
-        LOG(ERROR) << "error creating " << component_type << " from ticket: '"
-                   << ticket.klass << "'";
-        continue;
-      }
-      an<T> instance(component);
-      entry.component = instance;
-      entry.prescription = prescription;
-      UpdateComponentEnabled(entry, engine->context());
-      target_collection.push_back(entry);
+    }
+    retired.emplace_back(memory, successor);
+  }
+  return true;
+}
+
+void ConcreteEngine::FlushPendingSettings() {
+  if (setting_dispatch_depth_ || flushing_settings_ || Menu::IsPreparing())
+    return;
+  flushing_settings_ = true;
+  BOOST_SCOPE_EXIT_ALL(&) {
+    flushing_settings_ = false;
+  };
+  auto pending = std::exchange(pending_settings_, {});
+  auto* schema = schema_.get();
+  for (auto& [group, values] : pending) {
+    if (schema_.get() != schema)
+      break;
+    try {
+      if (!SelectConfiguredSetting(group, std::move(values)))
+        LOG(WARNING) << "could not apply deferred setting '" << group << "'";
+    } catch (const std::exception& e) {
+      LOG(ERROR) << "cannot apply deferred setting '" << group
+                 << "': " << e.what();
     }
   }
 }
 
+bool ConcreteEngine::SelectConfiguredSetting(const string& group,
+                                             vector<string> values) {
+  if (!pending_settings_.empty())
+    FlushPendingSettings();
+  const auto& groups = context_->setting_groups();
+  auto found = groups.find(group);
+  if (found == groups.end() || found->second.fixed ||
+      !found->second.Normalize(&values))
+    return false;
+  if (setting_dispatch_depth_ || Menu::IsPreparing()) {
+    pending_settings_.emplace_back(group, std::move(values));
+    return true;
+  }
+  SettingDispatch dispatch(*this);
+  auto* user = switcher_ ? switcher_->user_config() : nullptr;
+  auto save = [&] {
+    return found->second.SaveValues(user, schema_->schema_id(), group, values);
+  };
+
+  auto* config = schema_->config();
+  Context::SettingSelection proposed;
+  std::optional<decltype(processors_)> processors;
+  std::optional<decltype(segmentors_)> segmentors;
+  std::optional<decltype(translators_)> translators;
+  std::optional<decltype(filters_)> filters;
+  vector<pair<Memory*, Memory*>> retired_memories;
+  an<Translation> retained_providers;
+  bool recompose = false;
+  map<string, Config::SettingReads> list_reads;
+  auto stage = [&](const string& type, const auto& current, auto& next) {
+    if (DependsOnSetting(component_list_setting_reads_.at(type), group)) {
+      next.emplace();
+      return CreateComponentsFromList(this, config, type, *next,
+                                      list_reads[type], true);
+    }
+    for (size_t i = 0; i < current.size(); ++i) {
+      if (!DependsOnSetting(current[i].setting_reads, group))
+        continue;
+      if (!next)
+        next = current;
+      if (!CreateComponent(this, config, type, (*next)[i]))
+        return false;
+    }
+    return true;
+  };
+  try {
+    if (context_->setting_values(group) == values)
+      return save();
+    for (const auto& entry : translators_) {
+      if (!entry.component->PrepareSetting(group, values))
+        return false;
+    }
+    const bool replace_translators =
+        DependsOnSetting(component_list_setting_reads_.at("translator"), group);
+    for (const auto& entry : translators_) {
+      if ((replace_translators ||
+           DependsOnSetting(entry.setting_reads, group)) &&
+          !entry.component->PrepareForReload())
+        return false;
+    }
+    proposed = {values, found->second.MakeConfigItem(values, true)};
+    {
+      // Let new components read the proposed selection while the old
+      // components and persisted settings still belong to the session.
+      context_->SwapSettingSelection(group, proposed);
+      BOOST_SCOPE_EXIT_ALL(&) {
+        context_->SwapSettingSelection(group, proposed);
+      };
+      if (!stage("processor", processors_, processors) ||
+          !stage("segmentor", segmentors_, segmentors) ||
+          !stage("translator", translators_, translators) ||
+          !stage("filter", filters_, filters))
+        return false;
+    }
+    if (translators && !PrepareMemoryReplacements(translators_, *translators,
+                                                  retired_memories))
+      return false;
+    recompose =
+        (segmentors || translators || filters) && context_->IsComposing();
+    if (recompose &&
+        std::any_of(context_->composition().begin(),
+                    context_->composition().end(), [](const Segment& segment) {
+                      return segment.status >= Segment::kSelected &&
+                             segment.menu && !segment.menu->retired();
+                    })) {
+      vector<an<void>> providers;
+      providers.reserve(translators_.size() + filters_.size());
+      for (const auto& entry : translators_)
+        providers.push_back(entry.component);
+      for (const auto& entry : filters_)
+        providers.push_back(entry.component);
+      retained_providers = Menu::RetainProviders(std::move(providers));
+    }
+    if (!save())
+      return false;
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "cannot apply setting '" << group << "': " << e.what();
+    return false;
+  }
+
+  // Discard only the unconfirmed candidates. Selected candidates can still
+  // use the old providers for their language and syllable information.
+  if (recompose)
+    context_->ClearNonConfirmedComposition();
+  if (retained_providers) {
+    for (const auto& segment : context_->composition()) {
+      if (segment.status >= Segment::kSelected && segment.menu)
+        segment.menu->Retire(retained_providers);
+    }
+  }
+  for (auto [previous, replacement] : retired_memories)
+    previous->Retire(replacement);
+  context_->SwapSettingSelection(group, proposed);
+  if (processors)
+    processors_ = std::move(*processors);
+  if (segmentors)
+    segmentors_ = std::move(*segmentors);
+  if (translators)
+    translators_ = std::move(*translators);
+  if (filters)
+    filters_ = std::move(*filters);
+  for (auto& [type, reads] : list_reads)
+    component_list_setting_reads_.at(type) = std::move(reads);
+  try {
+    if (DependsOnSetting(schema_setting_reads_, group))
+      schema_setting_reads_ =
+          config->TrackSettingReads([&] { schema_->FetchUsefulConfigItems(); });
+    RefreshOptionComponents(context_.get(), recompose);
+  } catch (const std::exception& e) {
+    context_->ClearNonConfirmedComposition();
+    LOG(ERROR) << "setting '" << group
+               << "' saved, but refreshing composition failed: " << e.what();
+  }
+  message_sink_("setting", group);
+  return true;
+}
+
 void ConcreteEngine::InitializeComponents() {
+  SettingDispatch dispatch(*this);
   processors_.clear();
   segmentors_.clear();
   translators_.clear();
   filters_.clear();
   formatters_.clear();
   post_processors_.clear();
+  component_list_setting_reads_.clear();
+  schema_setting_reads_.reset();
+  context_->ClearSettings();
   context_->ClearSchemaOptions(schema_switches_);
   schema_switches_.clear();
 
-  if (switcher_) {
-    ComponentEntry<Processor> entry;
-    entry.component = switcher_;
-    processors_.push_back(entry);
-    if (schema_->schema_id() == ".default") {
-      if (Schema* schema = switcher_->CreateSchema()) {
-        schema_.reset(schema);
-      }
+  if (switcher_ && schema_->schema_id() == ".default") {
+    if (Schema* schema = switcher_->CreateSchema()) {
+      schema_.reset(schema);
     }
   }
 
@@ -1297,17 +1473,19 @@ void ConcreteEngine::InitializeComponents() {
     return;
 
   InitializeRuntimeSettings();
+  config->BindRuntimeSettings(context_.get());
+  schema_setting_reads_ =
+      config->TrackSettingReads([&] { schema_->FetchUsefulConfigItems(); });
   InitializeOptions();
 
-  // Create components using inline template function
-  CreateComponentsFromList<Processor>(this, config, "engine/processors",
-                                      "processor", processors_);
-  CreateComponentsFromList<Segmentor>(this, config, "engine/segmentors",
-                                      "segmentor", segmentors_);
-  CreateComponentsFromList<Translator>(this, config, "engine/translators",
-                                       "translator", translators_);
-  CreateComponentsFromList<Filter>(this, config, "engine/filters", "filter",
-                                   filters_);
+  CreateComponentsFromList(this, config, "processor", processors_,
+                           component_list_setting_reads_["processor"]);
+  CreateComponentsFromList(this, config, "segmentor", segmentors_,
+                           component_list_setting_reads_["segmentor"]);
+  CreateComponentsFromList(this, config, "translator", translators_,
+                           component_list_setting_reads_["translator"]);
+  CreateComponentsFromList(this, config, "filter", filters_,
+                           component_list_setting_reads_["filter"]);
   // create formatters
   auto c_formatter = Formatter::Require("shape_formatter");
   if (c_formatter) {

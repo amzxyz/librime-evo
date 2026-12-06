@@ -15,6 +15,7 @@
 #include <rime/dict/dict_settings.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/table.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/user_dictionary.h>
@@ -1750,6 +1751,123 @@ translator:
     ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
     EXPECT_EQ("build_dict_test", language());
   }
+}
+
+TEST_F(RimeBuildDictionaryTest, ReloadKeepsTheSameUserDictionaryWriter) {
+  WriteSchema(string(kDefinitions) + R"YAML(runtime_settings:
+  correction:
+    mode: boolean
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+translator:
+  dictionary: $build_dict_test
+  prism: $pinyin
+  user_dict_mode: auto
+  enable_correction: ${correction}
+  enable_completion: false
+)YAML");
+  Config config;
+  ASSERT_TRUE(config.LoadFromFile(schema_path_));
+  ASSERT_TRUE(config.SetString("translator/user_dict", schema_id_));
+  ASSERT_TRUE(config.SaveToFile(schema_path_));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  const string setting_path = "var/type_groups/" + schema_id_;
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  BOOST_SCOPE_EXIT_ALL(&) {
+    user->SetItem(setting_path, nullptr);
+    user->Save();
+    std::error_code error;
+    std::filesystem::remove_all(path{schema_id_ + ".userdb"}, error);
+  };
+
+  auto first = OpenEngine();
+  auto second = OpenEngine();
+  const auto memory = [](Engine* engine) {
+    auto candidate = engine->context()->GetSelectedCandidate();
+    auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(candidate));
+    return phrase ? Memory::FindManualSource(engine, phrase->language())
+                  : nullptr;
+  };
+  first->context()->set_input("hao");
+  second->context()->set_input("hao");
+  auto* first_memory = memory(first.get());
+  auto* second_memory = memory(second.get());
+  ASSERT_TRUE(first_memory && second_memory);
+  EXPECT_EQ(first_memory, first_memory->UserDbWriter());
+  EXPECT_EQ(nullptr, second_memory->UserDbWriter());
+
+  ASSERT_TRUE(first->SelectSetting("correction", {"true"}));
+  auto* replacement = memory(first.get());
+  ASSERT_TRUE(replacement);
+  EXPECT_EQ(replacement, replacement->UserDbWriter());
+  EXPECT_EQ(nullptr, second_memory->UserDbWriter());
+}
+
+TEST_F(RimeBuildDictionaryTest, DeploysDictionaryAndCharsetSettingChoices) {
+  constexpr auto kAttributes = "build_setting_chars";
+  std::ofstream(string(kAttributes) + ".tsv") << "好\ta\n号\tT\n";
+  BOOST_SCOPE_EXIT_ALL(&) {
+    std::remove((string(kAttributes) + ".tsv").c_str());
+    std::remove((string(kAttributes) + ".rewrite.bin").c_str());
+  };
+  WriteSchema(string(kDefinitions) + R"YAML(  $build_setting_chars:
+    type: rewrite
+    files: [build_setting_chars.tsv]
+runtime_settings:
+  source:
+    type: dictionary
+    mode: single
+    values: [{value: $build_dict_test}, {value: $build_dict_other}]
+  policy:
+    mode: single
+    values: [{value: all_chars}, {value: common_chars}]
+all_chars:
+  data: $build_setting_chars
+  rules: []
+common_chars:
+  data: $build_setting_chars
+  rules: [{option: "true", base: a}]
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+translator:
+  dictionary: ${source}
+  prism: $pinyin
+  charset: ${policy}
+  user_dict_mode: off
+  enable_completion: false
+)YAML");
+  Config config;
+  ASSERT_TRUE(config.LoadFromFile(schema_path_));
+  ASSERT_TRUE(ValidateSchemaResources(&config));
+  ASSERT_TRUE(
+      config.SetItem("build/$build_dict_other/prism", New<ConfigMap>()));
+  EXPECT_FALSE(ValidateSchemaResources(&config));
+  ASSERT_TRUE(SchemaUpdate(schema_path_).Run(&Service::instance().deployer()));
+
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  const string setting_path = "var/type_groups/" + schema_id_;
+  ASSERT_TRUE(user->SetItem(setting_path, nullptr));
+  BOOST_SCOPE_EXIT_ALL(&) {
+    user->SetItem(setting_path, nullptr);
+    user->Save();
+  };
+  auto engine = OpenEngine();
+  auto* context = engine->context();
+  const auto candidate = [context] {
+    auto result = context->GetSelectedCandidate();
+    return result ? result->text() : string();
+  };
+  context->set_input("hao");
+  EXPECT_EQ("好", candidate());
+  ASSERT_TRUE(engine->SelectSetting("source", {"build_dict_other"}));
+  EXPECT_EQ("号", candidate());
+  ASSERT_TRUE(engine->SelectSetting("policy", {"common_chars"}));
+  EXPECT_NE("号", candidate());
+  ASSERT_TRUE(engine->SelectSetting("policy", {"all_chars"}));
+  EXPECT_EQ("号", candidate());
 }
 
 TEST_F(RimeBuildDictionaryTest, FailedUserDictionaryReloadPreservesSetting) {

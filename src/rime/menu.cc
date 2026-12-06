@@ -6,11 +6,25 @@
 //
 #include <algorithm>
 #include <iterator>
+#include <boost/scope_exit.hpp>
 #include <rime/filter.h>
 #include <rime/menu.h>
 #include <rime/translation.h>
 
 namespace rime {
+
+namespace {
+thread_local unsigned preparing_menu_count = 0;
+
+class RetiredMenuTranslation : public FifoTranslation {
+ public:
+  explicit RetiredMenuTranslation(vector<an<void>> components)
+      : components_(std::move(components)) {}
+
+ private:
+  vector<an<void>> components_;
+};
+}  // namespace
 
 Menu::Menu() {
   merged_.reset(new MergedTranslation(candidates_));
@@ -18,16 +32,42 @@ Menu::Menu() {
 }
 
 void Menu::AddTranslation(an<Translation> translation) {
+  if (!merged_)
+    return;
   *merged_ += translation;
   DLOG(INFO) << merged_->size() << " translations added.";
 }
 
 void Menu::AddFilter(Filter* filter) {
-  result_ = filter->Apply(result_, &candidates_);
+  if (merged_)
+    result_ = filter->Apply(result_, &candidates_);
+}
+
+bool Menu::IsPreparing() {
+  return preparing_menu_count != 0;
+}
+
+an<Translation> Menu::RetainProviders(vector<an<void>> components) {
+  return New<RetiredMenuTranslation>(std::move(components));
+}
+
+void Menu::Retire(const an<Translation>& retained) {
+  if (retired())
+    return;
+  // Prepared candidates can still refer to the old components. Drop the
+  // lazy pipeline so it does not query them after the settings change.
+  result_ = retained;
+  merged_.reset();
 }
 
 size_t Menu::Prepare(size_t requested) {
   DLOG(INFO) << "preparing " << requested << " candidates.";
+  if (candidates_.size() >= requested || result_->exhausted())
+    return candidates_.size();
+  ++preparing_menu_count;
+  BOOST_SCOPE_EXIT_ALL(&) {
+    --preparing_menu_count;
+  };
   while (candidates_.size() < requested && !result_->exhausted()) {
     if (auto cand = result_->Peek()) {
       candidates_.push_back(cand);

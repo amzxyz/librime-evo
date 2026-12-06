@@ -197,6 +197,7 @@ class TranslatorOptions {
   hash_set<string> blacklist_;
   PrismConfig prism_config_;
   string fuzzy_setting_;
+  vector<string> fuzzy_types_;
   bool prism_config_valid_ = true;
   an<Prism> active_prism_;
   an<CharsetPolicy> charset_policy_;
