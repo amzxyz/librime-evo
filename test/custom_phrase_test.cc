@@ -11,7 +11,7 @@
 using namespace rime;
 
 TEST(TableDb, UnweightedCustomPhraseRoundTrip) {
-  const Tsv original = {"自定义短语", "zdydu"};
+  const TsvView original = {"自定义短语", "zdydu"};
   string key;
   string encoded;
   ASSERT_TRUE(TableDb::format.parser(original, &key, &encoded));
@@ -33,7 +33,8 @@ TEST(TableDb, WeightedCustomPhraseRoundTrip) {
   const Tsv original = {"测试", "ce shi", "100"};
   string key;
   string encoded;
-  ASSERT_TRUE(TableDb::format.parser(original, &key, &encoded));
+  const TsvView row(original.begin(), original.end());
+  ASSERT_TRUE(TableDb::format.parser(row, &key, &encoded));
   UserDbValue value;
   ASSERT_TRUE(value.Unpack(encoded));
   EXPECT_EQ(100, value.commits);

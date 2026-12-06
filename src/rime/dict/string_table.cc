@@ -23,6 +23,13 @@ class ImageStreamBuf : public std::streambuf {
   }
 };
 
+// A marisa::Agent allocates its traversal state on first use; set_query resets
+// that state before every query, so one agent can be reused per thread.
+marisa::Agent& LocalAgent() {
+  thread_local marisa::Agent agent;
+  return agent;
+}
+
 }  // namespace
 
 namespace rime {
@@ -40,7 +47,7 @@ StringTable::StringTable(const char* ptr, size_t size) {
 }
 
 bool StringTable::HasKey(const string& key) {
-  marisa::Agent agent;
+  marisa::Agent& agent = LocalAgent();
   agent.set_query(key.c_str());
   return trie_.lookup(agent);
 }
@@ -52,7 +59,7 @@ StringId StringTable::Lookup(const string& key) {
 }
 
 StringId StringTable::LookupView(std::string_view key) {
-  marisa::Agent agent;
+  marisa::Agent& agent = LocalAgent();
   agent.set_query(key.data(), key.size());
   if (trie_.lookup(agent)) {
     return agent.key().id();
@@ -63,7 +70,7 @@ StringId StringTable::LookupView(std::string_view key) {
 
 void StringTable::CommonPrefixMatch(const string& query,
                                     vector<StringId>* result) {
-  marisa::Agent agent;
+  marisa::Agent& agent = LocalAgent();
   agent.set_query(query.c_str());
   result->clear();
   while (trie_.common_prefix_search(agent)) {
@@ -72,7 +79,7 @@ void StringTable::CommonPrefixMatch(const string& query,
 }
 
 void StringTable::Predict(const string& query, vector<StringId>* result) {
-  marisa::Agent agent;
+  marisa::Agent& agent = LocalAgent();
   agent.set_query(query.c_str());
   result->clear();
   while (trie_.predictive_search(agent)) {
@@ -81,7 +88,7 @@ void StringTable::Predict(const string& query, vector<StringId>* result) {
 }
 
 string StringTable::GetString(StringId string_id) {
-  marisa::Agent agent;
+  marisa::Agent& agent = LocalAgent();
   agent.set_query(string_id);
   try {
     trie_.reverse_lookup(agent);

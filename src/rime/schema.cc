@@ -22,6 +22,7 @@ Schema::Schema(const string& schema_id) : schema_id_(schema_id) {
 }
 
 void Schema::FetchUsefulConfigItems() {
+  select_labels_.clear();
   if (!config_) {
     schema_name_ = schema_id_ + "?";
     return;
@@ -34,6 +35,14 @@ void Schema::FetchUsefulConfigItems() {
   }
   if (!config_->GetString("menu/alternative_select_keys", &select_keys_))
     select_keys_.clear();
+  if (an<ConfigList> labels =
+          config_->GetList("menu/alternative_select_labels")) {
+    select_labels_.reserve(labels->size());
+    for (size_t i = 0; i < labels->size(); ++i) {
+      an<ConfigValue> value = labels->GetValueAt(i);
+      select_labels_.push_back(value ? value->str() : string());
+    }
+  }
   if (!config_->GetBool("menu/page_down_cycle", &page_down_cycle_))
     page_down_cycle_ = false;
 }
