@@ -217,8 +217,9 @@ TEST(ReverseLookup, UsesSupplementWeightsWithoutTargetPrism) {
   std::ofstream("reverse_weight_pack.dict.yaml") << "骑\tqi\t1000\n";
   for (const rime::string name :
        {"reverse_weight_source", "reverse_weight_target"}) {
-    rime::vector<rime::of<rime::Table>> tables{
-        rime::New<rime::Table>(rime::path{name + ".table.bin"})};
+    rime::vector<rime::of<rime::Table>> tables;
+    tables.reserve(2);
+    tables.push_back(rime::New<rime::Table>(rime::path{name + ".table.bin"}));
     rime::vector<rime::string> packs;
     if (name == "reverse_weight_target") {
       packs.emplace_back("reverse_weight_pack");
