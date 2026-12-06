@@ -21,13 +21,13 @@
 只有其完整映射都能由普通拼写提供时才能成为筛选目标。
 同集合有多个拼写时，从可点选的拼写里选代表。这个标记只在部署期使用。
 `derive` 的 `shared_key` 可与 `weak` 或 `abbrev` 在同一字段内用逗号组合，
-两种顺序都有效，末尾分隔符可省略。`shared_key,weak` 保留原拼写类型并施加弱拼写折扣。
-`shared_key,abbrev` 将衍生拼写标为简拼，按普通 `abbrev` 降权一次，并加上共键标记。
+两种顺序都有效，末尾分隔符可省略。`shared_key,weak` 赋予派生拼写与单独 `weak` 相同的兜底类型和折扣。
+`shared_key,abbrev` 保留来源的拼写类型，降低一次权重。两种组合都会加上共键标记。
 
-例如九键方案用 `abbrev/^([zcs]h).+$/$1/` 从 `zhuang` 派生 `zh`，
+例如九键方案用 `weak/^([zcs]h).+$/$1/` 从 `zhuang` 派生 `zh`，
 再在字母转数字的 `xlit` 上标记 `shared_key`。这样 `94` 是共键输入，
 `zh` 可以作为点选目标。若希望 `zh` 本身也作为共键来源，可写
-`derive/^([zcs]h).+$/$1/shared_key,abbrev`。
+`derive/^([zcs]h).+$/$1/shared_key,weak`。
 
 ## 部署算法
 

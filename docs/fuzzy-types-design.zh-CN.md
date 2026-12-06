@@ -2,11 +2,14 @@
 
 ## 拼写运算
 
-原 `fuzz` 改名为 `weak`，原有类型数值、降权、分词路径保护及 strict_spelling 行为不变。旧 `fuzz` 和 `derive/.../fuzz` 不再支持。新 `fuzzy` 是有启用条件的派生运算，不增加权重惩罚，也不改变原有 SpellingType。
+`weak` 用于兜底简拼。普通音节图存在能覆盖同一段输入的更优路径时，声母拆分会让路。需要声母才能拼完时，`n + h + m` 这样的路径仍可用于组词。
+`abbrev` 用于希望保留的缩写。完整拼写和缩写可以在同一张音节图里参与后续选词。两种规则每次派生的权重折扣都是 `log(0.5)`。
+
+从上一版 EVO 迁移时，原 `abbrev` 规则改写为 `weak`，原 `weak` 规则改写为 `abbrev`。独立指令和 `derive` 的属性采用相同命名。更早的 `fuzz` 对应现在的 `abbrev`。`fuzzy` 仍由方案的模糊组开关控制，按来源的拼写类型和权重派生。
 
 ```yaml
-- weak/^([a-z]).+([a-z])$/$1$2/
-- abbrev/^([a-z]).+$/$1/
+- abbrev/^([a-z]).+([a-z])$/$1$2/
+- weak/^([a-z]).+$/$1/
 - fuzzy/^zh/z/z_zh
 - fuzzy/^z(?!h)/zh/z_zh
 - fuzzy/an$/ang/an_ang

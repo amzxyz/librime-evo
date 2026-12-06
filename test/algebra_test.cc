@@ -16,8 +16,8 @@ static const char* kTransformation = "xform/^([zcs])h(.*)$/$1$2/";
 static const int kNumOfInstructions = 5;
 static const char* kInstructions[kNumOfInstructions] = {
     "xform/^(\\l+)\\d$/$1/",       "erase/^[wxy].*$/",
-    "derive/^([zcs])h(.*)$/$1$2/", "abbrev/^(\\l).+$/$1/",
-    "abbrev/^([zcs]h).+$/$1/",
+    "derive/^([zcs])h(.*)$/$1$2/", "weak/^(\\l).+$/$1/",
+    "weak/^([zcs]h).+$/$1/",
 };
 
 TEST(RimeAlgebraTest, SpellingManipulation) {

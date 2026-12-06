@@ -82,7 +82,7 @@ class Derivation : public Transformation {
   bool deletion() override { return false; }
 };
 
-// weak/zyx/zx/
+// abbrev/zyx/zx/ keeps a discounted spelling alongside normal paths.
 class WeakDerivation : public Derivation {
  public:
   static Factory Parse;
@@ -102,7 +102,8 @@ class FuzzyDerivation : public Derivation {
   uint32_t mask_ = 0;
 };
 
-// abbrev/zyx/z/
+// weak/zyx/z/ admits a fallback spelling when better paths cannot cover the
+// input.
 class Abbreviation : public Derivation {
  public:
   static Factory Parse;

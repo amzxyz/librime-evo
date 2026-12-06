@@ -638,8 +638,9 @@ bool DictCompiler::Compile(const path& schema_file) {
           }
         }
       }
-      constexpr char kCodeChoiceIndex[] = "abbreviation_code_choices";
-      checksum.process_bytes(kCodeChoiceIndex, sizeof(kCodeChoiceIndex));
+      // Recompile existing rules when their public spelling types change.
+      constexpr char kAlgebraRevision[] = "weak_fallback_abbrev_retained";
+      checksum.process_bytes(kAlgebraRevision, sizeof(kAlgebraRevision));
     }
     if (uses_shared_key) {
       constexpr char kSharedKeyIndex[] = "shared_key_confirmations";

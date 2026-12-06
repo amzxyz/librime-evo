@@ -124,6 +124,32 @@ TEST(RimeSyllabifierAbbreviationTest, PreparedReadingsMatchOrdinaryGraph) {
   prism.Remove();
 }
 
+TEST(RimeSyllabifierAbbreviationTest, WeakInitialsYieldButAbbrevSurvives) {
+  auto rules = New<ConfigList>();
+  rules->Append(New<ConfigValue>("weak/^([nhm]).+$/$1/"));
+  rules->Append(New<ConfigValue>("abbrev/^nihk$/nh/"));
+  Projection projection;
+  ASSERT_TRUE(projection.Load(rules));
+  const Syllabary syllables{"hk", "ma", "nh", "ni", "nihk"};
+  Script script;
+  for (const auto& syllable : syllables)
+    script.AddSyllable(syllable);
+  ASSERT_TRUE(projection.Apply(&script));
+  Prism prism(path{"weak_initials_test.prism.bin"});
+  ASSERT_TRUE(prism.Build(syllables, &script));
+  Syllabifier syllabifier;
+  SyllableGraph short_form;
+  ASSERT_EQ(2, syllabifier.BuildSyllableGraph("nh", prism, &short_form));
+  EXPECT_EQ(0u, short_form.vertices.count(1));         // n + h yields.
+  EXPECT_EQ(2u, short_form.edges.at(0).at(2).size());  // nh and nihk.
+  SyllableGraph initials;
+  ASSERT_EQ(3, syllabifier.BuildSyllableGraph("nhm", prism, &initials));
+  EXPECT_EQ(1u, initials.edges.at(0).count(1));  // n + h + m is available.
+  EXPECT_EQ(1u, initials.edges.at(1).count(2));
+  EXPECT_EQ(1u, initials.edges.at(2).count(3));
+  prism.Remove();
+}
+
 TEST_F(RimeSyllabifierTest, CaseChangan) {
   Syllabifier s;
   SyllableGraph g;

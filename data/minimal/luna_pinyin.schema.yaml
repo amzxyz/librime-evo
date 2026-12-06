@@ -72,8 +72,8 @@ speller:
   delimiter: " '"
   algebra:
     - erase/^xx$/
-    - abbrev/^([a-z]).+$/$1/
-    - abbrev/^([zcs]h).+$/$1/
+    - weak/^([a-z]).+$/$1/
+    - weak/^([zcs]h).+$/$1/
     - derive/^([nl])ve$/$1ue/correction
     - derive/^([jqxy])u/$1v/correction
     - derive/un$/uen/correction

@@ -501,7 +501,7 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
   build/$workspace_prism/prism/$shared:
     - xform/^ni$/wo/
     - xform/^hao$/nz/
-    - abbrev/^ma$/h/
+    - weak/^ma$/h/
     - xform/^zhang$/zh/
   build/$workspace_prism_aux:
     type: auxiliary

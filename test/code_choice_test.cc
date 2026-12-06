@@ -275,7 +275,7 @@ build:
       $short:
         - derive/^[mn]a$/64/shared_key/
         - derive/^[mn]a$/84/shared_key/
-        - abbrev/^([mn]).$/$1/
+        - weak/^([mn]).$/$1/
         - derive/^[mnop]$/6/shared_key/
         - derive/^[mn]$/8/shared_key/
         - derive/^h$/4/shared_key/

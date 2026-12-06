@@ -16,14 +16,19 @@ const double kAbbreviationPenalty = -0.6931471805599453;  // log(0.5)
 const double kWeakSpellingPenalty = -0.6931471805599453;  // log(0.5)
 const double kCorrectionPenalty = -4.605170185988091;     // log(0.01)
 
+namespace {
+constexpr char kFallbackRule[] = "weak";
+constexpr char kRetainedRule[] = "abbrev";
+}  // namespace
+
 Calculus::Calculus() {
   Register("xlit", &Transliteration::Parse);
   Register("xform", &Transformation::Parse);
   Register("erase", &Erasion::Parse);
   Register("derive", &Derivation::Parse);
-  Register("weak", &WeakDerivation::Parse);
+  Register(kRetainedRule, &WeakDerivation::Parse);
   Register("fuzzy", &FuzzyDerivation::Parse);
-  Register("abbrev", &Abbreviation::Parse);
+  Register(kFallbackRule, &Abbreviation::Parse);
   Register("reorder", &Reorder::Parse);
   Register("aux", &Auxiliary::Parse);
 }
@@ -175,7 +180,7 @@ bool Erasion::Apply(Spelling* spelling) {
 // Derivation
 
 namespace {
-enum class SharedKeyModifier { kNone, kWeak, kAbbrev };
+enum class SharedKeyModifier { kNone, kDiscount, kFallback };
 
 std::optional<SharedKeyModifier> ParseSharedKeyModifier(const string& tag) {
   if (tag == "shared_key")
@@ -188,10 +193,10 @@ std::optional<SharedKeyModifier> ParseSharedKeyModifier(const string& tag) {
   if (second == "shared_key")
     first.swap(second);
   if (first == "shared_key") {
-    if (second == "weak")
-      return SharedKeyModifier::kWeak;
-    if (second == "abbrev")
-      return SharedKeyModifier::kAbbrev;
+    if (second == kRetainedRule)
+      return SharedKeyModifier::kDiscount;
+    if (second == kFallbackRule)
+      return SharedKeyModifier::kFallback;
   }
   return std::nullopt;
 }
@@ -241,29 +246,19 @@ Calculation* Derivation::Parse(const vector<string>& args) {
       x->replacement_.assign(right);
       return x.release();
     }
-    // 簡拼
-    if (tag == "abbrev") {
-      the<Abbreviation> x(new Abbreviation);
-      x->pattern_.assign(left);
-      x->replacement_.assign(right);
-      return x.release();
-    }
-    // 弱拼寫
-    if (tag == "weak") {
-      the<WeakDerivation> x(new WeakDerivation);
-      x->pattern_.assign(left);
-      x->replacement_.assign(right);
-      return x.release();
-    }
+    if (tag == kFallbackRule)
+      return Abbreviation::Parse(args);
+    if (tag == kRetainedRule)
+      return WeakDerivation::Parse(args);
     if (auto modifier = ParseSharedKeyModifier(tag)) {
       if (args.size() > 4 && (args.size() != 5 || !args[4].empty()))
         return nullptr;
       the<Derivation> x;
-      if (*modifier == SharedKeyModifier::kAbbrev)
+      if (*modifier == SharedKeyModifier::kFallback)
         x = make_unique<SharedKeyDerivation<Abbreviation>>();
       else
         x = make_unique<SharedKeyDerivation<Derivation>>(
-            *modifier == SharedKeyModifier::kWeak);
+            *modifier == SharedKeyModifier::kDiscount);
       x->pattern_.assign(left);
       x->replacement_.assign(right);
       return x.release();

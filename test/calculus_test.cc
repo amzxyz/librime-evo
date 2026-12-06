@@ -55,10 +55,10 @@ TEST(RimeCalculusTest, SharedKeyDerivationKeepsSpellingQuality) {
   EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/extra/"));
 }
 
-TEST(RimeCalculusTest, WeakSharedKeyDerivationOnlyDiscountsCredibility) {
+TEST(RimeCalculusTest, AbbrevSharedKeyDerivationOnlyDiscountsCredibility) {
   Calculus calc;
-  for (const auto* formula :
-       {"derive/^ab$/23/shared_key,weak", "derive|^ab$|23|weak, shared_key|"}) {
+  for (const auto* formula : {"derive/^ab$/23/shared_key,abbrev",
+                              "derive|^ab$|23|abbrev, shared_key|"}) {
     SCOPED_TRACE(formula);
     the<Calculation> rule(calc.Parse(formula));
     ASSERT_TRUE(rule);
@@ -72,8 +72,8 @@ TEST(RimeCalculusTest, WeakSharedKeyDerivationOnlyDiscountsCredibility) {
     EXPECT_FALSE(rule->Apply(&spelling));
     EXPECT_DOUBLE_EQ(-1.0 + std::log(0.5), spelling.properties.credibility);
   }
-  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/weak/"));
-  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key,weak,extra"));
+  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key/abbrev/"));
+  EXPECT_FALSE(calc.Parse("derive/^ab$/23/shared_key,abbrev,extra"));
 }
 
 TEST(RimeCalculusTest, Transformation) {
@@ -118,15 +118,19 @@ TEST(RimeCalculusTest, Derivation) {
 
 TEST(RimeCalculusTest, Abbreviation) {
   Calculus calc;
-  the<Calculation> c(calc.Parse("abbrev/^([zcs]h).*$/$1/"));
-  ASSERT_TRUE(bool(c));
-  EXPECT_TRUE(c->addition());
-  EXPECT_FALSE(c->deletion());
-  Spelling s("shang");
-  EXPECT_TRUE(c->Apply(&s));
-  EXPECT_EQ("sh", s.str);
-  EXPECT_EQ(rime::kAbbreviation, s.properties.type);
-  EXPECT_DOUBLE_EQ(log(0.5), s.properties.credibility);
+  for (const auto* formula :
+       {"abbrev/^([zcs]h).*$/$1/", "derive/^([zcs]h).*$/$1/abbrev"}) {
+    SCOPED_TRACE(formula);
+    the<Calculation> c(calc.Parse(formula));
+    ASSERT_TRUE(c);
+    EXPECT_TRUE(c->addition());
+    EXPECT_FALSE(c->deletion());
+    Spelling s("shang");
+    ASSERT_TRUE(c->Apply(&s));
+    EXPECT_EQ("sh", s.str);
+    EXPECT_EQ(kWeakSpelling, s.properties.type);
+    EXPECT_DOUBLE_EQ(log(0.5), s.properties.credibility);
+  }
 }
 
 // 基礎雙鍵與多鍵並擊亂序重排 (Inversion & Interleaving)
@@ -312,7 +316,7 @@ TEST(RimeCalculusTest, WeakRetainsPenaltyAndFuzzyIsFullQuality) {
   ASSERT_TRUE(weak);
   Spelling s("zhang");
   ASSERT_TRUE(weak->Apply(&s));
-  EXPECT_EQ(kWeakSpelling, s.properties.type);
+  EXPECT_EQ(kAbbreviation, s.properties.type);
   EXPECT_DOUBLE_EQ(log(0.5), s.properties.credibility);
   EXPECT_EQ(0u, s.properties.fuzzy_mask);
   EXPECT_EQ(nullptr, calc.Parse("fuzz/^zh/z/"));

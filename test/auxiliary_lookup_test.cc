@@ -1105,14 +1105,14 @@ TEST_F(RimeAuxiliaryLookupTest, WordAuxiliaryRespectsCompleteTailSpelling) {
     type: dictionary
     prism:
       $pinyin:
-        - abbrev/^([a-z]).+$/$1/
-        - abbrev/^fan$/fa/
+        - weak/^([a-z]).+$/$1/
+        - weak/^fan$/fa/
       $zrm:
         - xform/^zai$/zl/
         - xform/^fan$/fj/
         - xform/^kuai$/ky/
-        - abbrev/^([a-z]).+$/$1/
-        - abbrev/^fj$/fa/
+        - weak/^([a-z]).+$/$1/
+        - weak/^fj$/fa/
   $aux_path_test_aux:
     type: auxiliary
     aux:

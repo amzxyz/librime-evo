@@ -224,22 +224,22 @@ TEST_F(RimePrismTest, SharedKeySpellingsAreSourcesWithOrdinaryTargets) {
   prism.Remove();
 }
 
-TEST_F(RimePrismTest, NineKeyAbbreviationKeepsFullSyllableChoices) {
+TEST_F(RimePrismTest, NineKeyWeakInitialsKeepFullSyllableChoices) {
   // "za" distinguishes the readings of "z" from those of "zh".
   const Syllabary syllables{"za", "zhu", "zhua", "zhuan", "zhuang"};
   const std::pair<const char*, bool> variants[] = {
-      {"abbrev/^([zcs]h).+$/$1/", false},
-      {"derive/^([zcs]h).+$/$1/abbrev", false},
-      {"derive/^([zcs]h).+$/$1/shared_key,abbrev", true},
-      {"derive|^([zcs]h).+$|$1|abbrev, shared_key|", true},
+      {"weak/^([zcs]h).+$/$1/", false},
+      {"derive/^([zcs]h).+$/$1/weak", false},
+      {"derive/^([zcs]h).+$/$1/shared_key,weak", true},
+      {"derive|^([zcs]h).+$|$1|weak, shared_key|", true},
   };
   for (const auto& [formula, shared_key] : variants) {
     SCOPED_TRACE(formula);
     auto rules = New<ConfigList>();
     rules->Append(New<ConfigValue>(formula));
-    rules->Append(New<ConfigValue>("abbrev/^([a-z]).*/$1/"));
+    rules->Append(New<ConfigValue>("weak/^([a-z]).*/$1/"));
     rules->Append(New<ConfigValue>(R"(derive/^(.*)$/\U$1)"));
-    rules->Append(New<ConfigValue>("abbrev/^([A-Z]).*/$1/"));
+    rules->Append(New<ConfigValue>("weak/^([A-Z]).*/$1/"));
     rules->Append(
         New<ConfigValue>("xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/"
                          "22233344455566677778889999/shared_key"));
