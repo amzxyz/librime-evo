@@ -318,7 +318,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
 
   if (CheckEmpty())
     return false;
-  if (window) {
+  if (window && max_sentences_ == 1) {
     const auto& input = syllabifier_->input();
     if (!sentences_.empty() && !supplement_dictionary) {
       window->Remember(input, *sentences_.front());

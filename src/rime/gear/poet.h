@@ -20,7 +20,6 @@ namespace rime {
 
 using WordGraph = map<int, map<int, DictEntryList>>;
 
-class ExactCollocationGrammar;
 class Grammar;
 class Language;
 struct Line;
@@ -84,18 +83,22 @@ class Poet {
 
  private:
   template <class Strategy>
-  an<Sentence> MakeSentenceWithStrategy(
-      const WordGraph& graph,
-      size_t total_length,
-      const string& preceding_text,
-      deque<an<Sentence>>* alternatives = nullptr,
-      size_t alternative_limit = 0,
-      const ExactCollocationGrammar* supplement_model = nullptr);
+  an<Sentence> MakeSentenceWithStrategy(const WordGraph& graph,
+                                        size_t total_length,
+                                        const string& preceding_text);
+  deque<an<Sentence>> SearchSentences(const WordGraph& graph,
+                                      size_t total_length,
+                                      const string& preceding_text,
+                                      size_t max_sentences,
+                                      double cutoff_threshold,
+                                      bool allow_model,
+                                      bool supplement_only);
 
   const Language* language_;
   the<Grammar> grammar_;
   the<Grammar> contextual_grammar_;
   Compare compare_;
+  int collocation_span_ = 4;
 };
 
 }  // namespace rime

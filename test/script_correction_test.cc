@@ -69,10 +69,11 @@ translator:
         path{"script_correction.schema.yaml"}));
   }
 
-  void Open(bool correction, bool auxiliary = false) {
+  void Open(bool correction, bool auxiliary = false, int max_sentences = 1) {
     auto config = std::make_unique<Config>();
     ASSERT_TRUE(config->LoadFromFile(path{"script_correction.schema.yaml"}));
     ASSERT_TRUE(config->SetBool("translator/enable_correction", correction));
+    ASSERT_TRUE(config->SetInt("translator/max_sentences", max_sentences));
     if (auxiliary) {
       std::ofstream("script_correction_aux.yaml") << "橥\tqm\n祝\txx\n";
       ASSERT_TRUE(DictCompiler::CompileAuxiliary(
@@ -226,9 +227,17 @@ TEST_F(ScriptCorrectionTest, ConfirmedPrefixIsOutsideEditedSegment) {
   EXPECT_EQ("aaccdd", context->input());
 }
 
+size_t shared_context_queries = 0;
+
 class CorrectionTestGrammar : public ExactCollocationGrammar {
  public:
   double Query(const string& context, const string& word, bool) override {
+    if (context == "在这里" && word == "等你")
+      ++shared_context_queries;
+    if (context == "逻辑" && word == "服用")
+      return 8.8;  // A strong partial or rear match is not a full-key hit.
+    if (context == "逻辑服" && word == "用")
+      return 1.0;  // Ordinary scoring can back off to the key "服用".
     return LookupExactCollocation(context, word).value_or(-6.0);
   }
 
@@ -237,6 +246,26 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       const string& word) const override {
     if (context == "没演出" && word == "了")
       return 10.0;
+    if (context + word == "逻辑复用")
+      return 10.0;
+    if (context + word == "逻辑服从" || context + word == "逻辑服务" ||
+        context + word == "逻辑服务器")
+      return 12.0;
+    if (context == "服" && word == "用")
+      return 1.0;
+    if ((context == "甲" || context == "假" || context == "钾") && word == "在")
+      return 10.0;
+    if ((context == "在" || context == "甲在" || context == "假在" ||
+         context == "钾在") &&
+        (word == "这里" || word == "那里"))
+      return 10.0;
+    if ((context == "甲" && word == "乙丙") ||
+        (context == "假乙" && word == "丙"))
+      return 10.0;
+    if (context == "在这里" && word == "等你")
+      return 10.0;
+    if (context == "乙中" && word == "尾")
+      return 20.0;
     return std::nullopt;
   }
 
@@ -349,6 +378,214 @@ TEST_F(ScriptCorrectionModelTest, ExternalContextCanChangeTheCorrectionScore) {
   const auto contextual = poet.ScorePhrase(*sentence, "没演出", {{0, 1}});
   ASSERT_TRUE(contextual);
   EXPECT_GT(contextual->weight, isolated->weight);
+}
+
+static void AddModelWord(WordGraph& graph,
+                         int start,
+                         int end,
+                         const string& text,
+                         double weight = 0.0) {
+  auto entry = New<DictEntry>();
+  entry->text = text;
+  entry->weight = weight;
+  graph[start][end].push_back(entry);
+}
+
+TEST_F(ScriptCorrectionModelTest, EqualModelPathsSurviveSharedTail) {
+  WordGraph graph;
+  for (const string word : {"甲", "假", "钾", "贾"})
+    AddModelWord(graph, 0, 1, word);
+  AddModelWord(graph, 1, 2, "在");
+  AddModelWord(graph, 2, 3, "这里");
+  AddModelWord(graph, 3, 4, "等你");
+  Poet poet(nullptr, nullptr);
+  shared_context_queries = 0;
+  const auto sentences = poet.MakeSentences(graph, 4, "", 4, 1.0);
+  ASSERT_EQ(3u, sentences.size());
+  EXPECT_EQ("甲在这里等你", sentences[0]->text());
+  EXPECT_EQ("假在这里等你", sentences[1]->text());
+  EXPECT_EQ("钾在这里等你", sentences[2]->text());
+  EXPECT_DOUBLE_EQ(sentences[0]->weight(), sentences[1]->weight());
+  EXPECT_DOUBLE_EQ(sentences[0]->weight(), sentences[2]->weight());
+  EXPECT_EQ(1u, shared_context_queries);
+}
+
+TEST_F(ScriptCorrectionModelTest,
+       CloseScoreCannotAuthorizeUnsupportedSentence) {
+  WordGraph graph;
+  AddModelWord(graph, 0, 2, "逻辑", -10.0);
+  // Preserve the dictionary order: 服用 has a higher weight than 复用.
+  AddModelWord(graph, 2, 4, "服用", -1.0);
+  AddModelWord(graph, 2, 4, "复用", -2.0);
+  AddModelWord(graph, 2, 3, "服", -3.0);
+  AddModelWord(graph, 3, 4, "用", -3.0);
+  CorrectionTestGrammar model;
+  EXPECT_TRUE(model.LookupExactCollocation("逻辑", "复用"));
+  EXPECT_FALSE(model.LookupExactCollocation("逻辑", "服用"));
+  EXPECT_TRUE(model.LookupExactCollocation("服", "用"));
+  EXPECT_FALSE(model.LookupExactCollocation("逻辑服", "用"));
+  Poet poet(nullptr, nullptr);
+  const auto ordinary = poet.MakeSentences(graph, 4, "", 2, 0.1, false);
+  ASSERT_EQ(2u, ordinary.size());
+  EXPECT_EQ("逻辑复用", ordinary[0]->text());
+  EXPECT_EQ("逻辑服用", ordinary[1]->text());
+  const auto sentences = poet.MakeSentences(graph, 4, "", 2, 0.1);
+  ASSERT_EQ(1u, sentences.size());
+  EXPECT_EQ("逻辑复用", sentences.front()->text());
+  const auto supplements = poet.MakeModelSupplements(graph, 4, "");
+  ASSERT_EQ(1u, supplements.size());
+  EXPECT_EQ("逻辑复用", supplements.front()->text());
+}
+
+class ScriptHomophoneModelTest : public ScriptCorrectionModelTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(逻辑	luo ji	1000
+服用	fu yong	1000
+复用	fu yong	900
+服	fu	100
+用	yong	100
+)YAML";
+  }
+};
+
+TEST_F(ScriptHomophoneModelTest, DictionaryOrderAndSentencePruning) {
+  Open(false, false, 2);
+  auto* context = engine_->context();
+  context->set_input("fuyong");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("服用", CandidateAt(0)->text());
+  EXPECT_EQ("复用", CandidateAt(1)->text());
+
+  context->set_input("luojifuyong");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("逻辑复用", CandidateAt(0)->text());
+  EXPECT_EQ("sentence", CandidateAt(0)->type());
+  for (size_t i = 1; i < 16; ++i) {
+    auto candidate = CandidateAt(i);
+    if (!candidate)
+      break;
+    EXPECT_NE("逻辑服用", candidate->text());
+  }
+}
+
+TEST_F(ScriptCorrectionModelTest, DifferentHistoryCanWinAfterSharedWord) {
+  WordGraph graph;
+  AddModelWord(graph, 0, 1, "甲");
+  AddModelWord(graph, 0, 1, "乙", -1);
+  AddModelWord(graph, 1, 2, "中");
+  AddModelWord(graph, 2, 3, "尾");
+  Poet poet(nullptr, nullptr);
+  const auto sentences = poet.MakeSentences(graph, 3, "", 3, 0.0);
+  ASSERT_EQ(1u, sentences.size());
+  EXPECT_EQ("乙中尾", sentences.front()->text());
+}
+
+TEST_F(ScriptCorrectionModelTest, MultipleChangesNeedTheirOwnModelEvidence) {
+  WordGraph graph;
+  AddModelWord(graph, 0, 1, "甲", 2);
+  AddModelWord(graph, 0, 1, "假");
+  AddModelWord(graph, 0, 1, "贾", -1);
+  AddModelWord(graph, 1, 2, "在");
+  AddModelWord(graph, 2, 3, "这里", 1);
+  AddModelWord(graph, 2, 3, "那里");
+  AddModelWord(graph, 2, 3, "远处", -1);
+  Poet poet(nullptr, nullptr);
+  const auto sentences = poet.MakeSentences(graph, 3, "", 4, 0.0);
+  ASSERT_EQ(4u, sentences.size());
+  EXPECT_EQ("甲在这里", sentences.front()->text());
+  bool found = false;
+  for (const auto& sentence : sentences) {
+    EXPECT_EQ(string::npos, sentence->text().find("贾"));
+    EXPECT_EQ(string::npos, sentence->text().find("远处"));
+    found |= sentence->text() == "假在那里";
+  }
+  EXPECT_TRUE(found);
+}
+
+TEST_F(ScriptCorrectionModelTest, AlternativeSegmentationCanSurvive) {
+  WordGraph graph;
+  AddModelWord(graph, 0, 1, "甲");
+  AddModelWord(graph, 1, 3, "乙丙");
+  AddModelWord(graph, 0, 2, "假乙");
+  AddModelWord(graph, 2, 3, "丙");
+  Poet poet(nullptr, nullptr);
+  const auto sentences = poet.MakeSentences(graph, 3, "", 3, 0.0);
+  ASSERT_EQ(2u, sentences.size());
+  EXPECT_NE(sentences[0]->word_lengths(), sentences[1]->word_lengths());
+  EXPECT_NE(sentences[0]->text(), sentences[1]->text());
+}
+
+TEST_F(ScriptCorrectionModelTest, ModelSupplementsKeepDistinctFullTexts) {
+  WordGraph graph;
+  for (const string word : {"甲", "假", "钾", "贾"})
+    AddModelWord(graph, 0, 1, word);
+  AddModelWord(graph, 1, 2, "在");
+  AddModelWord(graph, 2, 3, "这里");
+  Poet poet(nullptr, nullptr);
+  const auto sentences = poet.MakeModelSupplements(graph, 3, "");
+  ASSERT_EQ(3u, sentences.size());
+  EXPECT_EQ("甲在这里", sentences[0]->text());
+  EXPECT_EQ("假在这里", sentences[1]->text());
+  EXPECT_EQ("钾在这里", sentences[2]->text());
+}
+
+class ScriptMultiSentenceWindowTest : public ScriptCorrectionModelTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(甲	aa	1000
+假	aa	1000
+钾	aa	1000
+在	bb	1000
+这里	cc dd	1000
+等你	ee ff	1000
+先	gg	1000
+走	hh	1000
+吧	ii	1000
+新	jj	1000
+)YAML";
+  }
+};
+
+TEST_F(ScriptMultiSentenceWindowTest, AppendingKeepsUnconfirmedHomophones) {
+  Open(false, false, 3);
+  auto* context = engine_->context();
+  auto expect_three = [&](const string& tail) {
+    set<string> texts;
+    for (size_t i = 0; i < 3; ++i) {
+      const auto candidate = CandidateAt(i);
+      ASSERT_TRUE(candidate);
+      EXPECT_EQ("sentence", candidate->type());
+      EXPECT_EQ(context->input().size(), candidate->end());
+      texts.insert(candidate->text());
+    }
+    EXPECT_EQ((set<string>{"甲" + tail, "假" + tail, "钾" + tail}), texts);
+  };
+
+  context->set_input("aabbccddeeffgg");
+  expect_three("在这里等你先");
+  ASSERT_TRUE(context->PushInput("hh"));
+  expect_three("在这里等你先走");
+  ASSERT_TRUE(context->PushInput("ii"));
+  expect_three("在这里等你先走吧");
+
+  ASSERT_TRUE(context->PopInput(2));
+  expect_three("在这里等你先走");
+  ASSERT_TRUE(context->PushInput("ii"));
+  expect_three("在这里等你先走吧");
+
+  ASSERT_TRUE(context->ReplaceInput(0, 2, "jj"));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("新在这里等你先走吧", CandidateAt(0)->text());
+  ASSERT_TRUE(context->ReplaceInput(0, 2, "aa"));
+  expect_three("在这里等你先走吧");
+
+  // Compare the same final input with a completely fresh lookup cache.
+  Open(false, false, 3);
+  context = engine_->context();
+  context->set_input("aabbccddeeffgghhii");
+  expect_three("在这里等你先走吧");
 }
 
 class ScriptCorrectionAuxiliaryTest : public ScriptCorrectionTest {

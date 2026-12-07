@@ -247,8 +247,13 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
+  // A previous first choice is not a confirmed prefix. In multi-sentence
+  // mode reuse the dictionary lookup cache, not the winning word sequence:
+  // a different history may still win or become a valid alternative.
   const size_t boundary =
-      window ? ReuseSentencePrefix(*dict, *window, ambiguous_runs, &graph) : 0;
+      window && max_sentences_ == 1
+          ? ReuseSentencePrefix(*dict, *window, ambiguous_runs, &graph)
+          : 0;
   set<size_t> reachable{boundary};
   const auto* blacklist = &translator_->blacklist();
   for (auto pos = syllable_graph.edges.lower_bound(boundary);
