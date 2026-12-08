@@ -5,6 +5,7 @@
 // 2012-01-03 GONG Chen <chen.sst@gmail.com>
 //
 #include <boost/algorithm/string.hpp>
+#include <memory>
 #include <rime/candidate.h>
 #include <rime/config/resource_config.h>
 #include <rime/engine.h>
@@ -38,7 +39,7 @@ class ReverseLookupTranslation : public TableTranslation {
                            DictEntryIterator&& iter,
                            bool quality)
       : TableTranslation(options,
-                         NULL,
+                         nullptr,
                          input,
                          start,
                          end,
@@ -48,8 +49,8 @@ class ReverseLookupTranslation : public TableTranslation {
         weight_tables_(weight_tables),
         options_(options),
         quality_(quality) {}
-  virtual an<Candidate> Peek();
-  virtual int Compare(an<Translation> other, const CandidateList& candidates);
+  an<Candidate> Peek() override;
+  int Compare(an<Translation> other, const CandidateList& candidates) override;
 
  protected:
   ReverseLookupDictionary* dict_;
@@ -150,7 +151,7 @@ void ReverseLookupTranslator::Initialize() {
       options_->set_enable_completion(false);  // overridden default
   }
 
-  auto rev_component =
+  auto* rev_component =
       ReverseLookupDictionary::Require("reverse_lookup_dictionary");
   if (!rev_component)
     return;

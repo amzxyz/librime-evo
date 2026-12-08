@@ -106,7 +106,7 @@ Poet::Poet(const Language* language, Config* config, Compare compare)
     config->GetInt("grammar/collocation_max_length", &collocation_span_);
 }
 
-Poet::~Poet() {}
+Poet::~Poet() = default;
 
 bool Poet::CompareWeight(const Line& one, const Line& other) {
   return one.weight < other.weight;

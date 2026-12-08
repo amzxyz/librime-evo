@@ -120,10 +120,10 @@ void RadioGroup::SelectOption(RadioOption* option) {
 
 RadioOption* RadioGroup::GetSelectedOption() const {
   if (options_.empty())
-    return NULL;
-  for (auto it = options_.begin(); it != options_.end(); ++it) {
-    if (context_->get_option((*it)->keyword()))
-      return *it;
+    return nullptr;
+  for (auto* option : options_) {
+    if (context_->get_option(option->keyword()))
+      return option;
   }
   return options_[0];
 }
@@ -249,7 +249,7 @@ void SwitchTranslation::LoadSwitches(Switcher* switcher) {
 SwitchTranslator::SwitchTranslator(const Ticket& ticket) : Translator(ticket) {}
 
 an<Translation> SwitchTranslator::Query(const string&, const Segment&) {
-  auto switcher = dynamic_cast<Switcher*>(engine_);
+  auto* switcher = dynamic_cast<Switcher*>(engine_);
   if (!switcher) {
     return nullptr;
   }

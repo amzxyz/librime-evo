@@ -19,7 +19,7 @@ class Grammar : public Class<Grammar, Config*> {
     return dynamic_cast<Component*>(Registry::instance().Find(name));
   }
 
-  virtual ~Grammar() {}
+  virtual ~Grammar() = default;
   virtual double Query(const string& context,
                        const string& word,
                        bool is_rear) = 0;

@@ -29,7 +29,7 @@ class TableTranslator : public Translator,
  public:
   TableTranslator(const Ticket& ticket);
 
-  virtual an<Translation> Query(const string& input, const Segment& segment);
+  an<Translation> Query(const string& input, const Segment& segment) override;
   void GetCodeChoices(const string& input,
                       const Segment& segment,
                       vector<CodeChoice>* result) override;
@@ -44,7 +44,7 @@ class TableTranslator : public Translator,
   void PrepareCodeChoiceLayers() override;
   bool AppliesToCodeChoice(const Segment& segment) override;
   vector<string> CodeChoiceSyllables(const string& code) override;
-  virtual bool Memorize(const CommitEntry& commit_entry);
+  bool Memorize(const CommitEntry& commit_entry) override;
   bool PrepareForReload() override { return FinishSession(); }
   bool PrepareSetting(const string& group,
                       const vector<string>& values) override {
@@ -97,8 +97,8 @@ class TableTranslation : public Translation {
                    DictEntryIterator&& iter = {},
                    UserDictEntryIterator&& uter = {});
 
-  virtual bool Next();
-  virtual an<Candidate> Peek();
+  bool Next() override;
+  an<Candidate> Peek() override;
 
  protected:
   virtual bool FetchMoreUserPhrases() { return false; }

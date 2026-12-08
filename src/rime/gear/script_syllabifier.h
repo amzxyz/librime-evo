@@ -24,7 +24,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                     const DictTextFilter& charset,
                     size_t word_auxiliary_length);
 
-  virtual Spans Syllabify(const Phrase* phrase);
+  Spans Syllabify(const Phrase* phrase) override;
   string SyllableReading(SyllableId id) override;
   size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
   string GetPreeditString(const Phrase& cand) const;

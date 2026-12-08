@@ -37,8 +37,7 @@ class ScriptTranslator : public Translator,
   ScriptTranslator(const Ticket& ticket);
   ~ScriptTranslator() override;
 
-  virtual an<Translation> Query(const string& input,
-                                const Segment& segment) override;
+  an<Translation> Query(const string& input, const Segment& segment) override;
   void GetCodeChoices(const string& input,
                       const Segment& segment,
                       vector<CodeChoice>* result) override;
@@ -58,7 +57,7 @@ class ScriptTranslator : public Translator,
   bool SupportsAuxiliarySuffix() const override {
     return !auxiliary_type_.empty();
   }
-  virtual bool Memorize(const CommitEntry& commit_entry) override;
+  bool Memorize(const CommitEntry& commit_entry) override;
   bool PrepareForReload() override { return FinishSession(); }
   bool PrepareSetting(const string& group,
                       const vector<string>& values) override;

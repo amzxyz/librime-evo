@@ -69,8 +69,8 @@ class ScriptTranslation : public Translation {
   void FormatCorrection(const string& input, const an<Phrase>& phrase);
   an<Sentence> MakeCorrectionSentence(Dictionary& dict,
                                       UserDictionary* user_dict);
-  virtual bool Next();
-  virtual an<Candidate> Peek();
+  bool Next() override;
+  an<Candidate> Peek() override;
 
  protected:
   bool CheckEmpty();

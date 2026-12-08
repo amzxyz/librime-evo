@@ -21,7 +21,7 @@ class ReverseLookupFilterTranslation : public CacheTranslation {
   ReverseLookupFilterTranslation(an<Translation> translation,
                                  ReverseLookupFilter* filter)
       : CacheTranslation(translation), filter_(filter) {}
-  virtual an<Candidate> Peek();
+  an<Candidate> Peek() override;
 
  protected:
   ReverseLookupFilter* filter_;
@@ -53,7 +53,7 @@ void ReverseLookupFilter::Initialize() {
   Ticket ticket(engine_, name_space_);
   auto* config = ticket.schema ? ticket.schema->config() : nullptr;
   Config::SettingReadScope read_scope(config, setting_reads_);
-  if (auto c = ReverseLookupDictionary::Require("reverse_lookup_dictionary")) {
+  if (auto* c = ReverseLookupDictionary::Require("reverse_lookup_dictionary")) {
     rev_dict_.reset(c->Create(ticket));
     if (rev_dict_ && !rev_dict_->Load()) {
       rev_dict_.reset();
