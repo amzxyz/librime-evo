@@ -19,8 +19,9 @@ class Dictionary;
 class UserDictionary;
 class Language;
 class Phrase;
-class Segment;
 class Memory;
+struct Ticket;
+struct Segment;
 
 struct CommitEntry : DictEntry {
   vector<const DictEntry*> elements;
