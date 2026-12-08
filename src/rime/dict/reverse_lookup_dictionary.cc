@@ -58,7 +58,15 @@ bool ReverseDb::Load() {
     Close();
     return false;
   }
-  double format = std::atof(&metadata_->format[kReverseFormatPrefixLen]);
+  // Controlled metadata format field.
+  const char* format_str = &metadata_->format[kReverseFormatPrefixLen];
+  char* format_end = nullptr;
+  double format = std::strtod(format_str, &format_end);
+  if (format_end == format_str) {
+    LOG(ERROR) << "invalid reversedb format version.";
+    Close();
+    return false;
+  }
   if (format - kReverseFormatCompatible < 0.0 - DBL_EPSILON ||
       format >
           std::atof(kReverseFormat + kReverseFormatPrefixLen) + DBL_EPSILON) {

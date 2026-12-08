@@ -283,8 +283,12 @@ bool SpellingAccessor::Next() {
       iter_ = next_;
       SelectNext();
     }
-  } else if (!iter_ || ++iter_ >= end_) {
+  } else if (!iter_) {
     spelling_id_ = -1;
+  } else {
+    ++iter_;
+    if (iter_ >= end_)
+      spelling_id_ = -1;
   }
   return exhausted();
 }

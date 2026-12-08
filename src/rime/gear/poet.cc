@@ -202,8 +202,7 @@ struct DynamicProgramming {
 
   static Line& BestLineToUpdate(State& state, const Line&) { return state; }
 
-  static const Line& BestLineInState(const State& final_state,
-                                     const Poet::Compare&) {
+  static Line BestLineInState(const State& final_state, const Poet::Compare&) {
     return final_state;
   }
 };
