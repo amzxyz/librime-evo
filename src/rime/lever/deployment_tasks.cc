@@ -13,6 +13,7 @@
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_io.hpp>
+#include <memory>
 #include <rime/common.h>
 #include <rime/resource.h>
 #include <rime/schema.h>
@@ -47,7 +48,7 @@ DetectModifications::DetectModifications(TaskInitializer arg) {
 bool DetectModifications::Run(Deployer*) {
   time_t last_modified = 0;
   try {
-    for (auto dir : data_dirs_) {
+    for (const auto& dir : data_dirs_) {
       path p = fs::canonical(dir);
       last_modified = (std::max)(last_modified,
                                  filesystem::to_time_t(fs::last_write_time(p)));
@@ -139,7 +140,7 @@ bool InstallationUpdate::Run(Deployer* deployer) {
   if (!config.IsMap("")) {
     config = Config();
   }
-  time_t now = time(NULL);
+  time_t now = time(nullptr);
   string time_str(ctime(&now));
   boost::trim(time_str);
   if (installation_id.empty()) {
@@ -404,7 +405,7 @@ static bool ConfigNeedsUpdate(Config* config) {
   }
   the<ResourceResolver> resolver(Service::instance().CreateResourceResolver(
       {"config_source_file", "", ".yaml"}));
-  for (auto entry : *timestamps.AsMap()) {
+  for (const auto& entry : *timestamps.AsMap()) {
     auto value = As<ConfigValue>(entry.second);
     int recorded_time = 0;
     if (!value || !value->GetInt(&recorded_time)) {
@@ -646,7 +647,8 @@ bool CleanupTrash::Run(Deployer* deployer) {
   if (!fs::exists(user_data_path))
     return false;
   path trash = user_data_path / "trash";
-  int success = 0, failure = 0;
+  int success = 0;
+  int failure = 0;
   for (fs::directory_iterator iter(user_data_path), end; iter != end; ++iter) {
     path entry(iter->path());
     if (!fs::is_regular_file(entry))
@@ -681,7 +683,7 @@ bool CleanOldLogFiles::Run(Deployer* deployer) {
   }
 
   char ymd[12] = {0};
-  time_t now = time(NULL);
+  time_t now = time(nullptr);
   strftime(ymd, sizeof(ymd), ".%Y%m%d", localtime(&now));
   string today(ymd);
   DLOG(INFO) << "today: " << today;

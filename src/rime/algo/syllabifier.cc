@@ -19,8 +19,7 @@ namespace rime {
 using namespace corrector;
 
 using Vertex = pair<size_t, SpellingType>;
-using VertexQueue =
-    std::priority_queue<Vertex, vector<Vertex>, std::greater<Vertex>>;
+using VertexQueue = std::priority_queue<Vertex, vector<Vertex>, std::greater<>>;
 
 // 權重階梯：
 // 1. 全拼：用戶完整輸入了所有編碼。Penalty = 0
@@ -75,8 +74,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       continue;  // discard worse spelling types
     }
 
-    if (current_pos > farthest)
-      farthest = current_pos;
+    farthest = std::max(current_pos, farthest);
 
     // consume leading delimiters
     size_t begin_pos = current_pos;
@@ -211,9 +209,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         // find the best common type in a path up to the end vertex
         // eg. pinyin "shurfa" has vertex type kNormalSpelling at position 3,
         // kAbbreviation at position 4 and kAbbreviation at position 6
-        if (end_vertex_type < vertex.second) {
-          end_vertex_type = vertex.second;
-        }
+        end_vertex_type = std::max(end_vertex_type, vertex.second);
         queue.push(Vertex{end_pos, end_vertex_type});
         DLOG(INFO) << "added to syllable graph, edge: [" << current_pos << ", "
                    << end_pos << ")";
