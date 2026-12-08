@@ -496,7 +496,7 @@ void Memory::OnDeleteEntry(Context* ctx) {
     ctx->RefreshNonConfirmedComposition();
 }
 
-void Memory::OnUnhandledKey(Context*, const KeyEvent& key) {
+void Memory::OnUnhandledKey(Context* /*ctx*/, const KeyEvent& key) {
   if (!user_dict_ || !user_db_writer_ || user_dict_->readonly())
     return;
   if (session_active_ && (key.modifier() & ~kShiftMask) == 0) {

@@ -100,7 +100,7 @@ ProcessResult Navigator::ProcessKeyEvent(const KeyEvent& key_event) {
                                               FallbackOptions::IgnoreShift);
 }
 
-void Navigator::OnSelect(Context*) {
+void Navigator::OnSelect(Context* /*ctx*/) {
   spans_.Clear();
 }
 
