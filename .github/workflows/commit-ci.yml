@@ -16,12 +16,30 @@ jobs:
       - name: Checkout last commit
         uses: actions/checkout@v7
 
-      - name: Install clang-format
-        run: |
-          ./action-install-clang-format.sh 23
+      - name: Install clang tools
+        run: ./action-install-clang-tools.sh
 
       - name: Code style lint
         run: make clang-format-lint
+
+  # EVO has additional code not covered by the upstream clang-tidy cleanup.
+  # Keep static analysis independent of the platform builds during migration.
+  clang-tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout last commit
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install clang tools
+        run: ./action-install-clang-tools.sh
+
+      - name: Install build dependencies
+        run: ./action-install-linux.sh
+
+      - name: Static analysis
+        run: make clang-tidy-lint
 
   linux:
     needs: lint
