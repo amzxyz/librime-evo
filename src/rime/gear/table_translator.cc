@@ -173,7 +173,7 @@ LazyTableTranslation::LazyTableTranslation(TableTranslator* translator,
     : TableTranslation(*translator, input, start, end, preedit),
       dict_(translator->dict()),
       blacklist_(&translator->blacklist()),
-      user_dict_(user_dict_available ? translator->user_dict() : NULL),
+      user_dict_(user_dict_available ? translator->user_dict() : nullptr),
       limit_(kInitialSearchLimit),
       user_dict_limit_(kInitialSearchLimit),
       charset_(std::move(charset)) {
@@ -234,7 +234,7 @@ bool LazyTableTranslation::FetchMoreTableEntries() {
       more.Skip(previous);
       if (!blacklist_->empty()) {
         more.AddFilter([blacklist = blacklist_](an<DictEntry> entry) {
-          return entry && !blacklist->count(entry->text);
+          return entry && !blacklist->contains(entry->text);
         });
       }
       more.AddTextFilter(charset_);

@@ -553,8 +553,10 @@ void PreferCandidateReading(const string& input,
   if (preferred.reading.empty() || preferred.end > input.size())
     return;
   for (size_t i = 0; i < providers.size(); ++i) {
-    size_t begin = preferred.start, end = preferred.end;
-    if (auto* options = dynamic_cast<const TranslatorOptions*>(providers[i])) {
+    size_t begin = preferred.start;
+    size_t end = preferred.end;
+    if (const auto* options =
+            dynamic_cast<const TranslatorOptions*>(providers[i])) {
       const auto& delimiters = options->delimiters();
       while (begin < end && delimiters.find(input[begin]) != string::npos)
         ++begin;
@@ -676,13 +678,12 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
     providers.clear();
     vector<CodeChoiceDetail> dictionary_choices;
     for (auto& entry : translators_) {
-      if (!entry.enabled)
+      if (!entry.enabled || !entry.component)
         continue;
-      if (auto* provider =
+      if (auto* const provider =
               dynamic_cast<CodeChoiceDetailsProvider*>(entry.component.get())) {
         if (!provider->AppliesToCodeChoice(segment))
           continue;
-        providers.push_back(provider);
         auto* prism = dynamic_cast<PrismCodeChoiceProvider*>(provider);
         const auto before = dictionary_choices.size();
         if (prism && from > segment.start)
@@ -690,6 +691,7 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
                                           &dictionary_choices);
         else
           provider->GetCodeChoiceDetails(code, segment, &dictionary_choices);
+        providers.push_back(provider);
         if (with_relations && prism) {
           for (size_t i = before; i < dictionary_choices.size(); ++i)
             dictionary_choices[i].dictionary_choice = true;
@@ -1059,7 +1061,9 @@ void Engine::PrepareSchemaResources(Schema* schema,
     if (bind_preview)
       config->BindRuntimeSettings(nullptr);
   };
-  set<string> dictionaries, auxiliary, rewrites;
+  set<string> dictionaries;
+  set<string> auxiliary;
+  set<string> rewrites;
   bool grammar = false;
   // Isolate optional resource failures. Collect only mappings associated
   // with a successfully retained object; keep actual load order.
@@ -1145,7 +1149,9 @@ void Engine::PrepareSchemaResources(Schema* schema,
             ResolveResourceReference(config, "auxiliary", &aux) && !aux.empty())
           auxiliary.insert(aux);
       } else {
-        bool sentence = true, completion = false, contextual = false;
+        bool sentence = true;
+        bool completion = false;
+        bool contextual = false;
         config->GetBool(ns + "/enable_sentence", &sentence);
         config->GetBool(ns + "/sentence_over_completion", &completion);
         config->GetBool(ns + "/contextual_suggestions", &contextual);

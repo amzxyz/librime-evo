@@ -358,8 +358,11 @@ bool ScriptTranslation::Next() {
       case kSentence:
         if (!sentences_.empty())
           sentences_.pop_front();
-        if (supplements_remaining_ && --supplements_remaining_ == 0)
-          sentences_.clear();
+        if (supplements_remaining_) {
+          --supplements_remaining_;
+          if (supplements_remaining_ == 0)
+            sentences_.clear();
+        }
         break;
       case kUserPhrase: {
         UserDictEntryIterator& uter(user_phrase_iter_->second);

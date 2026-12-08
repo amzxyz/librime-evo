@@ -177,7 +177,7 @@ build:
   }
 
   static void Initialize(const path& data, const path& staging) {
-    auto api = rime_get_api();
+    auto* api = rime_get_api();
     api->finalize();
     const auto data_dir = data.to_utf8_string();
     const auto staging_dir = staging.to_utf8_string();
@@ -454,7 +454,7 @@ version: "1"
         base: a
 )YAML";
   ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   auto session = api->create_session();
   ASSERT_NE(0, session);
   ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
@@ -517,7 +517,7 @@ TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
         base: a
 )YAML";
   ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
-  const auto api = rime_get_api();
+  auto* const api = rime_get_api();
   auto session = api->create_session();
   ASSERT_NE(0, session);
   ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
@@ -586,7 +586,7 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
   ASSERT_TRUE(update.Run(&deployer_));
   EXPECT_EQ(built, fs::last_write_time(output));
 
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   auto session = api->create_session();
   ASSERT_NE(0, session);
   ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
@@ -776,7 +776,7 @@ TEST(RimeDeploymentLifecycleTest, PublicResultRetainsPartialSchemaStatus) {
         result->successful_schemas.insert("good");
         return false;
       }));
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   RimeDeploymentResult result{};
   ASSERT_TRUE(api->get_deployment_result(&result));
   EXPECT_FALSE(result.success);
@@ -970,7 +970,7 @@ TEST_F(RimeWorkspacePrismTest, InvalidPrismBindingDoesNotBlockOtherSchemas) {
   EXPECT_EQ((set<string>{"workspace_prism_sub"}), result->failed_schemas);
   EXPECT_TRUE(
       fs::exists(deployer_.staging_dir / "workspace_prism.shared.prism.bin"));
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   RimeSchemaList list{};
   ASSERT_TRUE(api->get_schema_list(&list));
   ASSERT_EQ(1u, list.size);

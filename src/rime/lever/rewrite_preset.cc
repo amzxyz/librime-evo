@@ -71,7 +71,7 @@ bool RewritePresetCatalog::Load() {
     return false;
   }
 
-  impl_->config.reset(new Config);
+  impl_->config = std::make_unique<Config>();
   if (!impl_->config->LoadFromFile(preset_path)) {
     LOG(ERROR) << "cannot load rewrite preset file '" << preset_path << "'.";
     impl_->config.reset();

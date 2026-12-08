@@ -113,7 +113,8 @@ TEST(RimeSyllabifierAbbreviationTest, PreparedReadingsMatchOrdinaryGraph) {
       syllabifier.SetFuzzyMask(mask);
       for (const string input : {"a", "ab", "aab", "a'b", "'aab", "aaba"}) {
         SCOPED_TRACE(input);
-        SyllableGraph expected, actual;
+        SyllableGraph expected;
+        SyllableGraph actual;
         EXPECT_EQ(
             syllabifier.BuildSyllableGraph(input, prism, &expected),
             syllabifier.BuildSyllableGraph(input, prism, &actual, view.get()));

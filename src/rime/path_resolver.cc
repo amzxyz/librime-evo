@@ -141,7 +141,7 @@ path ExistingFile(const path& root, const std::string& relative_name) {
   if (base.empty())
     return {};
   std::error_code ec;
-  const path target(fs::canonical(base / path(relative_name), ec));
+  path target(fs::canonical(base / path(relative_name), ec));
   if (ec || !Within(base, target) || !fs::is_regular_file(target, ec) || ec)
     return {};
   return target;
@@ -158,7 +158,7 @@ path WritableFile(const path& root,
   const auto relative = fs::path(path(relative_name));
   if (!NoSymlinksBelow(base, relative.parent_path(), create_parents))
     return {};
-  const path target(base / relative);
+  path target(base / relative);
   std::error_code ec;
   // Check the resolved parent too: Windows junctions/reparse points are not
   // universally reported as symlinks by every std::filesystem implementation.
@@ -223,7 +223,7 @@ path ExistingFileNoSymlinks(const path& root, const path& candidate) {
   const auto status = fs::symlink_status(target, ec);
   if (ec || fs::is_symlink(status) || !fs::is_regular_file(status))
     return {};
-  const path canonical(fs::canonical(target, ec));
+  path canonical(fs::canonical(target, ec));
   if (ec || canonical != target || !Within(base, canonical))
     return {};
   return canonical;

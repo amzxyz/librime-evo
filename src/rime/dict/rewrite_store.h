@@ -12,6 +12,7 @@
 #include <rime/dict/rewrite_stage.h>
 
 // Public exact-query helpers on RewriteStore and RewriteResource.
+// NOLINTNEXTLINE(modernize-macro-to-enum): public preprocessor feature flag.
 #define RIME_EVO_REWRITE_LOOKUP 1
 
 namespace rime {

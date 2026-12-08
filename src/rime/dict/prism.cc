@@ -479,7 +479,7 @@ bool Prism::Build(const Syllabary& syllabary,
   metadata->num_spellings = num_spellings;
   metadata->max_key_length = max_key_length;
   metadata->has_packs = has_packs;
-  auto codes = Allocate<String>(syllabary.size());
+  auto* codes = Allocate<String>(syllabary.size());
   if (!codes)
     return false;
   metadata->syllabary.at = codes;
@@ -490,7 +490,7 @@ bool Prism::Build(const Syllabary& syllabary,
       return false;
   }
   if (!fuzzy_groups.empty()) {
-    auto groups = Allocate<String>(fuzzy_groups.size());
+    auto* groups = Allocate<String>(fuzzy_groups.size());
     if (!groups)
       return false;
     metadata->fuzzy_groups.at = groups;
@@ -538,7 +538,7 @@ bool Prism::Build(const Syllabary& syllabary,
         LOG(ERROR) << "Error creating spelling descriptors.";
         return false;
       }
-      auto desc = item->begin();
+      auto* desc = item->begin();
       auto write = [&](const Spelling& spelling) {
         auto id = syllable_to_id.find(spelling.str);
         if (id == syllable_to_id.end())
@@ -584,8 +584,8 @@ bool Prism::Build(const Syllabary& syllabary,
     metadata->spelling_map = spelling_map;
   }
   if (!choice_data.words.empty()) {
-    auto words = Allocate<uint32_t>(choice_data.words.size());
-    auto strings = Allocate<char>(choice_data.strings.size());
+    auto* words = Allocate<uint32_t>(choice_data.words.size());
+    auto* strings = Allocate<char>(choice_data.strings.size());
     if (!words || !strings) {
       LOG(ERROR) << "error allocating prism code choice data.";
       return false;
@@ -787,8 +787,9 @@ void Prism::CommonPrefixSearch(std::string_view key, vector<Match>* result) {
   result->resize(length);
   if (!length)
     return;
-  size_t num_results =
-      trie_->commonPrefixSearch(key.data(), &result->front(), length, length);
+  key = key.substr(0, length);
+  size_t num_results = trie_->commonPrefixSearch(key.data(), result->data(),
+                                                 key.size(), key.size());
   result->resize(num_results);
 }
 

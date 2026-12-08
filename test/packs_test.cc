@@ -180,7 +180,7 @@ TEST_F(RimePacksTest,
     for (const char* type : {"script_translator", "table_translator",
                              "reverse_lookup_translator"}) {
       SCOPED_TRACE(type);
-      the<Config> config(new Config);
+      the<Config> config = std::make_unique<Config>();
       ASSERT_TRUE(config->LoadFromFile(path{"packs_test.schema.yaml"}));
       ASSERT_TRUE(config->SetItem("build", nullptr));
       ASSERT_TRUE(config->SetString("translator/prism", prism));

@@ -380,11 +380,11 @@ TEST_F(ScriptCorrectionModelTest, ExternalContextCanChangeTheCorrectionScore) {
   EXPECT_GT(contextual->weight, isolated->weight);
 }
 
-static void AddModelWord(WordGraph& graph,
-                         int start,
-                         int end,
-                         const string& text,
-                         double weight = 0.0) {
+void AddModelWord(WordGraph& graph,
+                  int start,
+                  int end,
+                  const string& text,
+                  double weight = 0.0) {
   auto entry = New<DictEntry>();
   entry->text = text;
   entry->weight = weight;

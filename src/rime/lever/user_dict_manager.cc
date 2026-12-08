@@ -39,7 +39,8 @@ UserDictManager::UserDictManager(Deployer* deployer)
 namespace {
 bool IsMergeUserDb(Db* db) {
   // 按数据库元数据识别用户词库，不遍历词条。
-  string db_type, format;
+  string db_type;
+  string format;
   return db && db->MetaFetch("/db_type", &db_type) && db_type == "userdb" &&
          db->MetaFetch("/userdb_format", &format) && format == kUserDbFormat;
 }
@@ -457,7 +458,7 @@ bool UserDictManager::RestoreMerge(const path& snapshot_file,
                << dest->file_path();
     return false;
   }
-  auto transaction = dynamic_cast<Transactional*>(dest.get());
+  auto* transaction = dynamic_cast<Transactional*>(dest.get());
   if (!transaction) {
     LOG(ERROR) << "UserDB merge destination does not support transactions: "
                << dest->file_path();
@@ -644,7 +645,8 @@ bool UserDictManager::GetSyncUserDictList(UserDictList* names) {
   FallbackResourceResolver resolver({"compiled_schema", "", ".schema.yaml"});
   resolver.set_root_path(deployer_->staging_dir);
   resolver.set_fallback_root_path(deployer_->prebuilt_data_dir);
-  set<string> seen_schemas, referenced;
+  set<string> seen_schemas;
+  set<string> referenced;
   for (const auto& item : *schemas) {
     auto entry = As<ConfigMap>(item);
     auto id = entry ? entry->GetValue("schema") : nullptr;

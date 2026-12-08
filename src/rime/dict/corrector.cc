@@ -158,7 +158,7 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
 inline uint8_t SubstCost(char left, char right) {
   if (left == right)
     return 0;
-  if (KeyboardNeighbors(left).count(right)) {
+  if (KeyboardNeighbors(left).contains(right)) {
     return 1;
   }
   return 4;

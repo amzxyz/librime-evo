@@ -94,8 +94,8 @@ Code TableAccessor::code() const {
     return index_code();
   }
   Code code(index_code());
-  for (auto p = extra->begin(); p != extra->end(); ++p) {
-    code.push_back(code_map_ ? code_map_->Global(*p) : *p);
+  for (int syllable : *extra) {
+    code.push_back(code_map_ ? code_map_->Global(syllable) : syllable);
   }
   return code;
 }
@@ -158,7 +158,7 @@ static table::TrunkIndexNode* find_node(table::TrunkIndexNode* first,
                                         SyllableId key) {
   if (key < 0)  // This table has no mapping for the incoming syllable.
     return last;
-  auto it = std::lower_bound(first, last, key, [](const auto& node, auto id) {
+  auto* it = std::lower_bound(first, last, key, [](const auto& node, auto id) {
     return node.key < id;
   });
   return it != last && it->key == key ? it : last;

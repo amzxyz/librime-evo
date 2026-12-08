@@ -49,8 +49,7 @@ namespace {
 
 constexpr size_t kMinPrunedRunLength = 5;
 
-static bool HasCompleteSpellingAfter(const EdgeMap::mapped_type& ends,
-                                     size_t pos) {
+bool HasCompleteSpellingAfter(const EdgeMap::mapped_type& ends, size_t pos) {
   return std::any_of(ends.upper_bound(pos), ends.end(), [](const auto& end) {
     return std::any_of(end.second.begin(), end.second.end(),
                        [](const auto& spelling) {

@@ -136,7 +136,7 @@ translator:
   }
 
   static string Candidates(RimeSessionId session, const char* input) {
-    auto api = rime_get_api();
+    auto* api = rime_get_api();
     api->clear_composition(session);
     for (const char* key = input; *key; ++key)
       api->process_key(session, static_cast<unsigned char>(*key), 0);
@@ -154,7 +154,7 @@ translator:
   }
 
   the<Engine> OpenEngine() {
-    the<Config> config(new Config);
+    the<Config> config = std::make_unique<Config>();
     EXPECT_TRUE(config->LoadFromFile(schema_path_));
     the<Engine> engine(Engine::Create());
     engine->ApplySchema(new Schema(schema_id_, config.release()));
@@ -273,7 +273,10 @@ class RimeSequentialUserPhraseTest : public RimeBuildDictionaryTest {
     return reader_->GetUserState(entry, state);
   }
 
-  void Input(const string& code) { engine_->context()->set_input(code); }
+  void Input(const string& code) {
+    ASSERT_TRUE(engine_);
+    engine_->context()->set_input(code);
+  }
   void Press(int key, int modifiers = 0) {
     ASSERT_TRUE(engine_->ProcessKey(KeyEvent(key, modifiers)));
   }
@@ -366,6 +369,7 @@ TEST_F(RimeSequentialUserPhraseTest, CtrlDeleteCanMarkWordFromAnotherSession) {
   auto first_session = std::move(engine_);
 
   ASSERT_NO_FATAL_FAILURE(Start("manual"));
+  ASSERT_TRUE(engine_);
   Input("nihao");
   const size_t index = CandidateIndex("拟好");
   ASSERT_NE(string::npos, index);
@@ -686,7 +690,7 @@ TEST_F(RimeBuildDictionaryTest, PrewarmSharesReadOnlyDictionaryMappings) {
   SchemaUpdate update(schema_path_);
   ASSERT_TRUE(update.Run(&Service::instance().deployer()));
 
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   RimeStringList files{};
   EXPECT_FALSE(api->prewarm_schema("missing_prewarm_schema", &files));
   ASSERT_TRUE(api->prewarm_schema(schema_id_.c_str(), &files));
@@ -728,7 +732,7 @@ TEST_F(RimeBuildDictionaryTest, PrewarmSharesReadOnlyDictionaryMappings) {
 TEST_F(RimeBuildDictionaryTest, RuntimeSwitchesDictionaryQualifiedPrisms) {
   WriteSchema(kDefinitions, true);
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   const auto session = api->create_session();
   ASSERT_NE(0, session);
   EXPECT_TRUE(api->select_schema(session, schema_id_.c_str()));
@@ -932,7 +936,7 @@ TEST_F(RimeBuildDictionaryTest, TableEncoderLoadsStemsAndCreatesUserPhrase) {
   the<Translator> translator(Translator::Require("table_translator")
                                  ->Create(Ticket(engine.get(), "translator")));
   ASSERT_TRUE(translator);
-  auto table = static_cast<TableTranslator*>(translator.get());
+  auto* table = static_cast<TableTranslator*>(translator.get());
   ASSERT_TRUE(table->encoder());
   ASSERT_TRUE(table->encoder()->loaded());
   vector<string> codes;
@@ -1160,7 +1164,7 @@ translator:
     - {name: zrm, option: compact_input}
 )YAML");
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   auto session = api->create_session();
   ASSERT_NE(0, session);
   ASSERT_TRUE(api->select_schema(session, schema_id_.c_str()));
@@ -1354,7 +1358,7 @@ TEST_F(RimeBuildDictionaryTest, TableUserEntriesWorkWithoutStaticDictionary) {
   the<Translator> translator(Translator::Require("table_translator")
                                  ->Create(Ticket(engine.get(), "lookup")));
   ASSERT_TRUE(translator);
-  auto table = static_cast<TableTranslator*>(translator.get());
+  auto* table = static_cast<TableTranslator*>(translator.get());
   ASSERT_FALSE(table->dict());
   ASSERT_TRUE(table->user_dict());
   DictEntry entry;

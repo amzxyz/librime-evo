@@ -43,9 +43,9 @@ class SafePathTest : public ::testing::Test {
 };
 
 TEST_F(SafePathTest, RejectsUnsafeNames) {
-  for (const char* s :
-       {"", "../secret", "data/../source", "./data", "/etc/passwd", "C:/secret",
-        "\\\\server\\path", "data//source", "data/", "data\\file", "data/."}) {
+  for (const char* s : {"", "../secret", "data/../source", "./data",
+                        "/etc/passwd", "C:/secret", R"(\\server\path)",
+                        "data//source", "data/", R"(data\file)", "data/."}) {
     EXPECT_FALSE(safe_path::ValidRelativeName(s)) << s;
   }
   EXPECT_TRUE(safe_path::ValidRelativeName("lua/sequence"));

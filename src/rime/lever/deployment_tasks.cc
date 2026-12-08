@@ -281,7 +281,7 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
         the<Config> user_config(Config::Require("user_config")->Create("user"));
         // TODO: store as 64-bit number to avoid the year 2038 problem
         if (!user_config ||
-            !user_config->SetInt("var/last_build_time", (int)time(NULL)) ||
+            !user_config->SetInt("var/last_build_time", (int)time(nullptr)) ||
             !user_config->Save()) {
           LOG(ERROR) << "workspace: failed to save last build time.";
           return false;
@@ -573,7 +573,10 @@ bool BackupConfigFiles::Run(Deployer* deployer) {
     return false;
   }
 
-  int success = 0, failure = 0, latest = 0, skipped = 0;
+  int success = 0;
+  int failure = 0;
+  int latest = 0;
+  int skipped = 0;
   for (fs::directory_iterator iter(user_data_path, ec), end; !ec && iter != end;
        iter.increment(ec)) {
     const path entry(iter->path());

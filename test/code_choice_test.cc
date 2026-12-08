@@ -418,7 +418,9 @@ use_preset_vocabulary: false
   };
   ASSERT_TRUE(api->set_input_with_caret(session, "533", 3));
   ASSERT_TRUE(query(0));
-  const auto m = node("m"), mang = node("mang"), nang = node("nang");
+  const auto m = node("m");
+  const auto mang = node("mang");
+  const auto nang = node("nang");
   ASSERT_LT(m, graph.num_nodes);
   ASSERT_LT(mang, graph.num_nodes);
   ASSERT_LT(nang, graph.num_nodes);

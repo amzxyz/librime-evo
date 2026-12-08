@@ -341,7 +341,7 @@ bool Syllabifier::AddCompletions(const string& input,
                                  size_t start,
                                  Prism& prism,
                                  const prism::SpellingView* view,
-                                 SyllableGraph* graph) {
+                                 SyllableGraph* graph) const {
   const size_t kExpandSearchLimit = 512;
   const size_t remaining = input.length() - start;
   vector<Prism::Match> keys;
@@ -435,7 +435,7 @@ bool AuxiliaryPath::Matches(const string& text) const {
     utf8::next(p, text.end());
     characters.emplace_back(begin, p);
   }
-  for (auto node = this; node; node = node->previous.get()) {
+  for (const auto* node = this; node; node = node->previous.get()) {
     if (node->character_index >= characters.size() ||
         !node->allowed_chars->count(characters[node->character_index]))
       return false;

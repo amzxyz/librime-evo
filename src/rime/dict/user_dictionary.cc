@@ -248,7 +248,8 @@ bool UserDictionary::Load() {
     return false;
   }
   // 已有数据库必须通过格式校验，不能擅自改写标记。
-  string db_type, format;
+  string db_type;
+  string format;
   const bool ready =
       db_->MetaFetch("/db_type", &db_type) && db_type == "userdb" &&
       db_->MetaFetch("/userdb_format", &format) && format == kUserDbFormat;
@@ -274,7 +275,7 @@ bool UserDictionary::Load() {
     }
   }
 #if RIME_USER_DICT_CACHE_ENABLED
-  if (auto level_db = dynamic_cast<LevelDb*>(db_.get()))
+  if (auto* level_db = dynamic_cast<LevelDb*>(db_.get()))
     level_db->EnableQueryCache();
 #endif
   load_valid_ = true;
@@ -285,7 +286,7 @@ bool UserDictionary::Reload() {
   if (!Load())
     return false;
 #if RIME_USER_DICT_CACHE_ENABLED
-  if (auto level_db = dynamic_cast<LevelDb*>(db_.get()))
+  if (auto* level_db = dynamic_cast<LevelDb*>(db_.get()))
     return level_db->RebuildQueryCache();
 #endif
   return true;
@@ -615,13 +616,11 @@ bool UserDictionary::WriteEntry(const DictEntry& entry,
     if (ok)
       ok = state.Learn(commits, tick_);
   } else if (commits < 0) {
-    if (state.last_tick > tick_)
-      state.last_tick = tick_;
+    state.last_tick = (std::min)(state.last_tick, tick_);
     ok = state.MarkDeleted(tick_);
   } else {
     // commits=0 时仅增加 0.1 动态值。
-    if (state.last_tick > tick_)
-      state.last_tick = tick_;
+    state.last_tick = (std::min)(state.last_tick, tick_);
     ok = state.Learn(0, tick_);
   }
   const bool written = ok && db_->Update(key, state.Pack());
@@ -761,7 +760,7 @@ bool UserDictionary::NewTransaction() {
     return false;
   }
 
-  transaction_time_ = time(NULL);
+  transaction_time_ = time(nullptr);
   if (!db->BeginTransaction())
     return false;
   transaction_active_ = true;
@@ -769,7 +768,7 @@ bool UserDictionary::NewTransaction() {
 }
 
 bool UserDictionary::RevertRecentTransaction() {
-  if (!transaction_active_ || time(NULL) - transaction_time_ > 3 /*seconds*/)
+  if (!transaction_active_ || time(nullptr) - transaction_time_ > 3 /*seconds*/)
     return false;
   return AbortPendingTransaction();
 }
@@ -965,7 +964,7 @@ UserDictionary* UserDictionaryComponent::Create(const Ticket& ticket) {
       !ResolveConfig(ticket.schema->config(), ticket.name_space, &config,
                      ticket.engine ? ticket.engine->context() : nullptr))
     return nullptr;
-  auto user_dict = Create(config.name, config.db_class);
+  auto* user_dict = Create(config.name, config.db_class);
   if (user_dict)
     user_dict->SetUserDictMode(config.mode);
   return user_dict;

@@ -154,7 +154,9 @@ TEST(RimeUserDbStateTest, FiveNumbersAndUpstreamDynamics) {
   EXPECT_EQ(decoded.Pack(), value.Pack());
 }
 TEST(RimeUserDbStateTest, ManualStampAndClear) {
-  UserDbState a, b, c;
+  UserDbState a;
+  UserDbState b;
+  UserDbState c;
   a.SetManualVersion(3, 1);
   b.SetManualVersion(6, 2);
   c.SetManualVersion(4, 3);
@@ -172,7 +174,9 @@ TEST(RimeUserDbStateTest, ManualStampAndClear) {
 }
 
 TEST(RimeUserDbStateTest, SyncKeepsDeletionUntilTheWordIsRecreated) {
-  UserDbState original, deleted, recreated;
+  UserDbState original;
+  UserDbState deleted;
+  UserDbState recreated;
   ASSERT_TRUE(original.Unpack("1,0,0,0,0"));
   ASSERT_TRUE(deleted.Unpack("-1,0,0,0,0"));
   ASSERT_TRUE(recreated.Unpack("2,0,0,0,0"));
@@ -191,7 +195,8 @@ TEST(RimeUserDbStateTest, SyncKeepsDeletionUntilTheWordIsRecreated) {
 
 TEST(RimeUserDbStateTest, UpstreamAutomaticMergerUsesEachDatabaseTick) {
   // 本机按 /tick 衰减，远端取原值；动态值取较大者。
-  UserDbState local, remote;
+  UserDbState local;
+  UserDbState remote;
   ASSERT_TRUE(local.Unpack("10,4,10,1," + Stamp(1700000000)));
   ASSERT_TRUE(remote.Unpack("5,2,50,3," + Stamp(1700000001)));
   local.Merge(remote, 210, 50);
@@ -207,7 +212,8 @@ TEST(RimeUserDbStateTest, UpstreamAutomaticMergerUsesEachDatabaseTick) {
 }
 
 TEST(RimeUserDbStateTest, OriginalSignedDeletionWinsByAbsoluteCount) {
-  UserDbState local, remote;
+  UserDbState local;
+  UserDbState remote;
   ASSERT_TRUE(local.Unpack("3,3,40,2," + Stamp(1800000001)));
   ASSERT_TRUE(remote.Unpack("-5,1,30,0," + Stamp(1800000002)));
   local.Merge(remote, 40, 50);
@@ -241,7 +247,8 @@ TEST(RimeUserDbStateTest, DeletionDoesNotEraseManualAndSelectionRevives) {
 }
 
 TEST(RimeUserDbStateTest, ManualClearDoesNotOverwriteAutomaticData) {
-  UserDbState a, b;
+  UserDbState a;
+  UserDbState b;
   ASSERT_TRUE(a.Unpack("3,2,40,1," + Stamp(1800000000)));
   ASSERT_TRUE(b.Unpack("8,4,42,0," + Stamp(1800000001)));
   a.Merge(b, 40, 42);
@@ -253,7 +260,8 @@ TEST(RimeUserDbStateTest, ManualClearDoesNotOverwriteAutomaticData) {
 }
 
 TEST(RimeUserDbStateTest, OriginalAbsoluteCountHandlesMinInt) {
-  UserDbState local, remote;
+  UserDbState local;
+  UserDbState remote;
   ASSERT_TRUE(local.Unpack("-2147483648,0,1,2," + Stamp(10)));
   ASSERT_TRUE(remote.Unpack("3,1,2,0," + Stamp(11)));
   local.Merge(remote, 1, 2);
@@ -585,10 +593,12 @@ TEST(RimeUserDbManualOrderTest, SwapAlreadyPinnedDifferentCodes) {
   ASSERT_TRUE(db.Update("ni3 \t尼", "5,2,12,2,2"));
   ASSERT_TRUE(
       user_manual_order::MoveAdjacent(&db, "ni ", "泥", "ni3 ", "尼", 3, -1));
-  string first, second;
+  string first;
+  string second;
   ASSERT_TRUE(db.Fetch("ni \t泥", &first));
   ASSERT_TRUE(db.Fetch("ni3 \t尼", &second));
-  UserDbState a, b;
+  UserDbState a;
+  UserDbState b;
   ASSERT_TRUE(a.Unpack(first));
   ASSERT_TRUE(b.Unpack(second));
   EXPECT_EQ(a.position, 2);
@@ -610,10 +620,12 @@ TEST(RimeUserDbManualOrderTest, SameCodeOccupiedPositionSwaps) {
   ASSERT_TRUE(db.Update("ni \t泥", "3,1,10,3,1"));
   ASSERT_TRUE(db.Update("ni \t你", "1,2,11,2,2"));
   ASSERT_TRUE(user_manual_order::MoveAdjacent(&db, "ni ", "泥", "", "", 3, -1));
-  string first, second;
+  string first;
+  string second;
   ASSERT_TRUE(db.Fetch("ni \t泥", &first));
   ASSERT_TRUE(db.Fetch("ni \t你", &second));
-  UserDbState a, b;
+  UserDbState a;
+  UserDbState b;
   ASSERT_TRUE(a.Unpack(first));
   ASSERT_TRUE(b.Unpack(second));
   EXPECT_EQ(a.position, 2);
@@ -634,10 +646,12 @@ TEST(RimeUserDbManualOrderTest, UnpinnedNeighborWithDifferentCodeIsIgnored) {
   ASSERT_TRUE(db.Update("ni3 \t尼", "1,2,11,0,0"));
   ASSERT_TRUE(
       user_manual_order::MoveAdjacent(&db, "ni ", "泥", "ni3 ", "尼", 3, -1));
-  string first, second;
+  string first;
+  string second;
   ASSERT_TRUE(db.Fetch("ni \t泥", &first));
   ASSERT_TRUE(db.Fetch("ni3 \t尼", &second));
-  UserDbState a, b;
+  UserDbState a;
+  UserDbState b;
   ASSERT_TRUE(a.Unpack(first));
   ASSERT_TRUE(b.Unpack(second));
   EXPECT_EQ(a.position, 2);

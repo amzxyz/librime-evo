@@ -795,7 +795,7 @@ struct StageView {
           if (replacement_changed) {
             if (!changed) {
               result->reserve(text.size());
-              result->assign(text.data(), pos);
+              result->assign(text.substr(0, pos));
             }
             changed = true;
           }

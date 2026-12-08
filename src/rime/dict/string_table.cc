@@ -46,7 +46,9 @@ bool StringTable::HasKey(const string& key) {
 }
 
 StringId StringTable::Lookup(const string& key) {
-  return LookupView(std::string_view(key.c_str()));
+  // Preserve the C-string lookup semantics of HasKey().
+  const char* data = key.c_str();
+  return LookupView(std::string_view(data));
 }
 
 StringId StringTable::LookupView(std::string_view key) {

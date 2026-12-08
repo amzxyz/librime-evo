@@ -108,7 +108,8 @@ TEST(RimeAlgebraTest, FuzzyPathsComposeAndAlternativesRemainIndependent) {
   for (const auto& syllable : {"zang", "zhang", "zan", "zhan"})
     script.AddSyllable(syllable);
   ASSERT_TRUE(projection.Apply(&script));
-  rime::set<uint32_t> zhang, zhan;
+  rime::set<uint32_t> zhang;
+  rime::set<uint32_t> zhan;
   size_t native = 0;
   for (const auto& spelling : script["zang"]) {
     EXPECT_EQ(rime::kNormalSpelling, spelling.properties.type);

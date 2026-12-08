@@ -11,7 +11,7 @@ namespace rime {
 
 namespace {
 
-static bool CanTakeAuxiliarySuffix(const Segment& segment, size_t marker) {
+bool CanTakeAuxiliarySuffix(const Segment& segment, size_t marker) {
   return segment.start < marker && segment.end == marker &&
          (segment.HasTag("abc") || segment.auxiliary_suffix);
 }

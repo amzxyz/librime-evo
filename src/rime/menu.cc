@@ -27,7 +27,7 @@ class RetiredMenuTranslation : public FifoTranslation {
 }  // namespace
 
 Menu::Menu() {
-  merged_.reset(new MergedTranslation(candidates_));
+  merged_ = std::make_shared<MergedTranslation>(candidates_);
   result_ = merged_;
 }
 

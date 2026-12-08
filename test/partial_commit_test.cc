@@ -36,7 +36,8 @@ class PartialCommitTest : public ::testing::Test {
     config->SetString("partial_commit/first_key", "[");
     config->SetString("partial_commit/last_key", "]");
     engine_->ApplySchema(new Schema("partial_commit_test", config));
-    processor_.reset(new PartialCommit(Ticket(engine_.get(), "processor")));
+    processor_ =
+        std::make_unique<PartialCommit>(Ticket(engine_.get(), "processor"));
   }
 
   void SetPhraseComposition() {

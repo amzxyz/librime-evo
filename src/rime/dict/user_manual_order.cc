@@ -46,7 +46,8 @@ bool FindPinnedAt(Db* db,
   auto cursor = db->Query(code + '\t');
   if (!cursor)
     return false;
-  string key, value;
+  string key;
+  string value;
   while (cursor->GetNextRecord(&key, &value)) {
     UserDbState state;
     if (!state.Unpack(value))
@@ -66,7 +67,7 @@ bool SetManual(Db* db, const string& code, const string& text, int position) {
     return false;
   }
   const string key = code + '\t' + text;
-  auto tx = dynamic_cast<Transactional*>(db);
+  auto* tx = dynamic_cast<Transactional*>(db);
   if (!tx || tx->in_transaction() || !tx->BeginTransaction()) {
     return false;
   }
@@ -95,7 +96,7 @@ bool ResetAuto(Db* db, const string& code, const string& text) {
   if (!db || code.empty() || text.empty())
     return false;
   const string key = code + '\t' + text;
-  auto tx = dynamic_cast<Transactional*>(db);
+  auto* tx = dynamic_cast<Transactional*>(db);
   if (!tx || tx->in_transaction() || !tx->BeginTransaction()) {
     return false;
   }
@@ -145,7 +146,7 @@ bool ResetManual(Db* db, const string& code, const string& text) {
   if (!db || code.empty() || text.empty())
     return false;
   const string key = code + '\t' + text;
-  auto tx = dynamic_cast<Transactional*>(db);
+  auto* tx = dynamic_cast<Transactional*>(db);
   if (!tx || tx->in_transaction() || !tx->BeginTransaction()) {
     return false;
   }
@@ -187,7 +188,7 @@ bool MoveAdjacent(Db* db,
   const int target_position = static_cast<int>(target);
   const string source_key = code + '\t' + selected;
 
-  auto tx = dynamic_cast<Transactional*>(db);
+  auto* tx = dynamic_cast<Transactional*>(db);
   if (!tx || tx->in_transaction() || !tx->BeginTransaction())
     return false;
 

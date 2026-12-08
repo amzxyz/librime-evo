@@ -1237,7 +1237,7 @@ Dictionary* DictionaryComponent::Create(const Ticket& ticket) {
   const string primary_prism_name = prism_name;
   if (!default_prism)
     prism_name = ResolvePrismName(config, dict_name, prism_name);
-  auto dictionary =
+  auto* dictionary =
       Create(std::move(dict_name), std::move(prism_name), std::move(packs));
   if (!dictionary)
     return nullptr;
@@ -1256,7 +1256,7 @@ Dictionary* DictionaryComponent::Create(const Ticket& ticket) {
 string DictionaryComponent::ResolvePrismName(Config* config,
                                              const string& dict_name,
                                              const string& prism_name) {
-  const string qualified_name = dict_name + "." + prism_name;
+  string qualified_name = dict_name + "." + prism_name;
   if (auto definition = FindBuildResource(config, "dictionary", dict_name)) {
     auto groups = As<ConfigMap>(definition->Get("prism"));
     if (groups && groups->HasKey("$" + prism_name))
@@ -1321,8 +1321,8 @@ Dictionary* DictionaryComponent::Create(string dict_name,
   if (!packs.empty()) {
     tables.push_back(GetTable(dict_name + ".packs"));
   }
-  auto dictionary = new Dictionary(std::move(dict_name), std::move(packs),
-                                   std::move(tables), std::move(prism));
+  auto* dictionary = new Dictionary(std::move(dict_name), std::move(packs),
+                                    std::move(tables), std::move(prism));
   dictionary->AddPrism(prism_name, dictionary->prism());
   return dictionary;
 }

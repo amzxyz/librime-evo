@@ -19,27 +19,30 @@ const char kRecordSeparator = '\x1e';
 const char kFieldSeparator = '\x1f';
 const char kDisplayFlag = 'd';
 
-static string Encode(double value) {
+string Encode(double value) {
   std::ostringstream out;
   out.precision(17);
   out << value;
   return out.str();
 }
 
-static bool Decode(const string& value, double* result) {
+bool Decode(const string& value, double* result) {
   if (!result)
     return false;
   std::istringstream in(value);
-  in >> *result;
-  return bool(in);
+  double decoded = 0.0;
+  if (!(in >> decoded))
+    return false;
+  *result = decoded;
+  return true;
 }
 
-static string EncodeCharacterRecord(const AuxiliaryCharacter& value) {
+string EncodeCharacterRecord(const AuxiliaryCharacter& value) {
   return value.text + kFieldSeparator + std::to_string(value.type) +
          kFieldSeparator + Encode(value.credibility);
 }
 
-static string EncodeCodeRecord(const AuxiliaryCode& value) {
+string EncodeCodeRecord(const AuxiliaryCode& value) {
   string record = value.code + kFieldSeparator + std::to_string(value.type) +
                   kFieldSeparator + Encode(value.credibility);
   if (value.display) {
@@ -49,7 +52,7 @@ static string EncodeCodeRecord(const AuxiliaryCode& value) {
   return record;
 }
 
-static vector<string> SplitRecords(const string& value) {
+vector<string> SplitRecords(const string& value) {
   vector<string> result;
   size_t start = 0;
   while (start <= value.size()) {
@@ -65,7 +68,7 @@ static vector<string> SplitRecords(const string& value) {
   return result;
 }
 
-static vector<string> SplitFields(const string& value) {
+vector<string> SplitFields(const string& value) {
   vector<string> result;
   size_t start = 0;
   while (start <= value.size()) {
@@ -80,7 +83,7 @@ static vector<string> SplitFields(const string& value) {
   return result;
 }
 
-static void DecodeCharacters(
+void DecodeCharacters(
     std::string_view value,
     const std::function<bool(const string&)>& accepts_character,
     vector<AuxiliaryCharacter>* result) {
@@ -100,8 +103,9 @@ static void DecodeCharacters(
     if (type_end == string::npos)
       continue;
     int type;
-    const char* type_limit = record.data() + type_end;
-    const auto parsed = std::from_chars(record.data(), type_limit, type);
+    const char* type_begin = record.data();
+    const char* type_limit = type_begin + type_end;
+    const auto parsed = std::from_chars(type_begin, type_limit, type);
     if (parsed.ec != std::errc() || parsed.ptr != type_limit ||
         type < kNormalSpelling || type > kInvalidSpelling)
       continue;
@@ -202,14 +206,14 @@ bool AuxiliaryDb::Load() {
     Close();
     return false;
   }
-  character_keys_ = the<StringTable>(new StringTable(
-      metadata_->character_keys.get(), metadata_->character_key_size));
-  character_values_ = the<StringTable>(new StringTable(
-      metadata_->character_values.get(), metadata_->character_value_size));
-  code_keys_ = the<StringTable>(
-      new StringTable(metadata_->code_keys.get(), metadata_->code_key_size));
-  code_values_ = the<StringTable>(new StringTable(metadata_->code_values.get(),
-                                                  metadata_->code_value_size));
+  character_keys_ = std::make_unique<StringTable>(
+      metadata_->character_keys.get(), metadata_->character_key_size);
+  character_values_ = std::make_unique<StringTable>(
+      metadata_->character_values.get(), metadata_->character_value_size);
+  code_keys_ = std::make_unique<StringTable>(metadata_->code_keys.get(),
+                                             metadata_->code_key_size);
+  code_values_ = std::make_unique<StringTable>(metadata_->code_values.get(),
+                                               metadata_->code_value_size);
   return true;
 }
 

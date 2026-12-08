@@ -30,7 +30,7 @@ struct SyllabifyTask {
   size_t correction_end = 0;
 };
 
-static vector<string> SplitCharacters(const string& text) {
+vector<string> SplitCharacters(const string& text) {
   vector<string> result;
   for (auto p = text.begin(); p != text.end();) {
     const auto begin = p;
@@ -40,9 +40,7 @@ static vector<string> SplitCharacters(const string& text) {
   return result;
 }
 
-static bool syllabify_dfs(SyllabifyTask* task,
-                          size_t depth,
-                          size_t current_pos) {
+bool syllabify_dfs(SyllabifyTask* task, size_t depth, size_t current_pos) {
   if (depth == task->code.size()) {
     return current_pos == task->target_pos;
   }

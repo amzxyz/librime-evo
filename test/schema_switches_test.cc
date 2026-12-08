@@ -15,7 +15,7 @@ namespace rime {
 namespace {
 
 Schema* MakeSwitchSchema(const string& id, bool reset = false) {
-  auto config = new Config;
+  auto* config = new Config;
   const char* forced = R"(
 switches:
   - {name: scoped_emoji, reset: 1}
@@ -130,7 +130,8 @@ runtime_settings:
 }
 
 TEST(SchemaSwitchesTest, FixedSettingPreservesSavedChoice) {
-  Config config, user;
+  Config config;
+  Config user;
   std::istringstream yaml(R"(
 runtime_settings:
   layout:
@@ -326,7 +327,7 @@ TEST(SchemaSwitchesTest, NativeRuntimeSettingsMenu) {
   user->SetItem(path, nullptr);
   the<Engine> engine(Engine::Create());
   defaults->SetItem("switcher/hotkeys", old_hotkeys);
-  auto config = new Config;
+  auto* config = new Config;
   std::istringstream yaml(R"(
 runtime_settings:
   a_input:

@@ -476,8 +476,8 @@ namespace rime {
 
 Calculation* Auxiliary::Parse(const vector<string>& args) {
   if (args.size() < 3 || args[1].empty())
-    return NULL;
-  the<Auxiliary> x(new Auxiliary);
+    return nullptr;
+  the<Auxiliary> x = std::make_unique<Auxiliary>();
   x->pattern_.assign(args[1]);
   x->replacement_.assign(args[2]);
   if (args.size() > 3 && !args[3].empty()) {

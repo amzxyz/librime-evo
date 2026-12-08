@@ -58,15 +58,22 @@ bool ValidateSnapshot(const path& snapshot,
   size_t line_number = 0;
   size_t count = 0;
   std::set<std::string> metadata;
-  bool format_seen = false, type_seen = false, user_seen = false;
-  bool name_seen = false, version_seen = false;
-  bool count_seen = false, clock_seen = false, rows_started = false;
-  std::string expected_count, db_name;
+  bool format_seen = false;
+  bool type_seen = false;
+  bool user_seen = false;
+  bool name_seen = false;
+  bool version_seen = false;
+  bool count_seen = false;
+  bool clock_seen = false;
+  bool rows_started = false;
+  std::string expected_count;
+  std::string db_name;
   uint64_t manual_clock = 0;
   uint64_t max_revision = 0;
   uint64_t max_last_tick = 0;
   uint64_t global_tick = 0;
-  bool tick_seen = false, fields_seen = false;
+  bool tick_seen = false;
+  bool fields_seen = false;
   while (std::getline(input, line)) {
     ++line_number;
     if (!line.empty() && line.back() == '\r')

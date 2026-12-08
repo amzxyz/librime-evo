@@ -117,7 +117,7 @@ sort: by_weight
         DictCompiler::CompileAuxiliary(path{"aux_path_test.schema.yaml"}));
     ASSERT_TRUE(
         DictCompiler::CompileDictionaries(path{"aux_path_test.schema.yaml"}));
-    database_.reset(new AuxiliaryDb(path{"aux_path_test.aux.bin"}));
+    database_ = std::make_unique<AuxiliaryDb>(path{"aux_path_test.aux.bin"});
     ASSERT_TRUE(database_->Load());
   }
 

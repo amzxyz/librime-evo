@@ -67,9 +67,11 @@ bool ReverseDb::Load() {
     Close();
     return false;
   }
-  if (format - kReverseFormatCompatible < 0.0 - DBL_EPSILON ||
-      format >
-          std::atof(kReverseFormat + kReverseFormatPrefixLen) + DBL_EPSILON) {
+  const char* latest_str = kReverseFormat + kReverseFormatPrefixLen;
+  const double latest = std::strtod(latest_str, &format_end);
+  if (format_end == latest_str ||
+      format - kReverseFormatCompatible < 0.0 - DBL_EPSILON ||
+      format > latest + DBL_EPSILON) {
     LOG(ERROR) << "incompatible reversedb format.";
     Close();
     return false;

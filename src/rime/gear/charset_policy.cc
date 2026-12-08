@@ -49,8 +49,8 @@ void ReadStrings(const an<ConfigItem>& item, vector<string>* result) {
     if (!value->str().empty())
       result->push_back(value->str());
   } else if (auto list = As<ConfigList>(item)) {
-    for (auto it = list->begin(); it != list->end(); ++it)
-      if (auto value = As<ConfigValue>(*it))
+    for (const auto& element : *list)
+      if (auto value = As<ConfigValue>(element))
         if (!value->str().empty())
           result->push_back(value->str());
   }
@@ -92,8 +92,8 @@ struct Checker {
     const auto ch = utf8::next(p, text.end());
     if (p != text.end() || !IsHan(ch))
       return true;
-    return !ban.count(ch) &&
-           (add.count(ch) ||
+    return !ban.contains(ch) &&
+           (add.contains(ch) ||
             (base.any() &&
              (CharacterAttributes(*store, text, ch) & base).any()));
   }
@@ -116,8 +116,8 @@ an<CharsetPolicy> CharsetPolicy::Load(Config* config,
   }
   ReadStrings(config->GetItem(name_space + "/exclude_tags"),
               &policy->exclude_tags_);
-  for (auto it = rules->begin(); it != rules->end(); ++it) {
-    auto map = As<ConfigMap>(*it);
+  for (const auto& item : *rules) {
+    auto map = As<ConfigMap>(item);
     if (!map)
       continue;
     Rule rule;

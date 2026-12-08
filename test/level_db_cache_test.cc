@@ -36,7 +36,8 @@ class RimeLevelDbCacheTest : public ::testing::TestWithParam<bool> {
   }
   static vector<pair<string, string>> Records(an<DbAccessor> cursor) {
     vector<pair<string, string>> result;
-    string key, value;
+    string key;
+    string value;
     while (cursor->GetNextRecord(&key, &value))
       result.emplace_back(key, value);
     EXPECT_TRUE(cursor->exhausted());
@@ -236,6 +237,8 @@ TEST(RimeLevelDbCacheParityTest, RandomUpdatesMatchLevelDbIterators) {
     ASSERT_TRUE(plain.Open());
     ASSERT_TRUE(cached.Open());
     ASSERT_TRUE(cached.EnableQueryCache());
+    // Fixed seed makes the cache parity regression reproducible.
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     std::mt19937 random(12345);
     for (int batch = 0; batch < 24; ++batch) {
       ASSERT_TRUE(plain.BeginTransaction());
@@ -265,7 +268,10 @@ TEST(RimeLevelDbCacheParityTest, RandomUpdatesMatchLevelDbIterators) {
              {string(prefix), string("key-53"), string("z")}) {
           ASSERT_TRUE(a->Jump(seek));
           ASSERT_TRUE(b->Jump(seek));
-          string ak, av, bk, bv;
+          string ak;
+          string av;
+          string bk;
+          string bv;
           while (a->GetNextRecord(&ak, &av)) {
             ASSERT_TRUE(b->GetNextRecord(&bk, &bv));
             EXPECT_EQ(ak, bk);

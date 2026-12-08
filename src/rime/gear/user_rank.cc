@@ -83,7 +83,8 @@ void RankReading(const DictEntryIterator* system,
     }
   };
   // 只为有效手排遍历候选，不创建候选窗口。
-  size_t base_consumed = 0, pins_placed = 0;
+  size_t base_consumed = 0;
+  size_t pins_placed = 0;
   double previous = std::numeric_limits<double>::infinity();
   double upcoming = next_weight();
   for (const auto& pin : pins) {
@@ -113,7 +114,7 @@ bool PreferUser(const DictEntry& user,
 }
 
 bool HasManualPin(const UserDictEntryIterator& users) {
-  for (auto& e : users.entries())
+  for (const auto& e : users.entries())
     if (IsVisiblePin(users, e))
       return true;
   return false;

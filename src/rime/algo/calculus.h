@@ -132,7 +132,7 @@ class Reorder : public Calculation {
 class Auxiliary : public Derivation {
  public:
   static Factory Parse;
-  bool Apply(Spelling* spelling);
+  bool Apply(Spelling* spelling) override;
 
  private:
   bool abbreviation_ = false;

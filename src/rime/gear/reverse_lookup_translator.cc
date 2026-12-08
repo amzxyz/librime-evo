@@ -113,7 +113,8 @@ bool ReverseLookupTranslator::PrepareSetting(const string& group,
                                              const vector<string>& values) {
   if (!options_ && engine_) {
     auto* config = engine_->schema()->config();
-    string reference, dependency;
+    string reference;
+    string dependency;
     if (config && config->GetRawString(name_space_ + "/prism", &reference) &&
         ParseSettingReference(reference, &dependency) && dependency == group) {
       InitializeDictionary();
@@ -126,8 +127,8 @@ void ReverseLookupTranslator::InitializeDictionary() {
   Ticket ticket(engine_, name_space_);
   auto* config = ticket.schema ? ticket.schema->config() : nullptr;
   Config::SettingReadScope read_scope(config, setting_reads_);
-  options_.reset(new TranslatorOptions(ticket));
-  if (auto component = Dictionary::Require("dictionary"))
+  options_ = std::make_unique<TranslatorOptions>(ticket);
+  if (auto* component = Dictionary::Require("dictionary"))
     dict_.reset(component->Create(ticket));
 }
 

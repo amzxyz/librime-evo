@@ -52,7 +52,7 @@ bool ValidateMode(const Settings& settings,
                   const set<string>& allowed) {
   if (reference.empty() || reference.front() != '$')
     return true;
-  auto setting = ReferencedSetting(settings, reference);
+  const auto* setting = ReferencedSetting(settings, reference);
   if (!setting || setting->mode != SettingGroupConfig::kSingle ||
       !setting->resource_type.empty())
     return false;
@@ -82,7 +82,7 @@ bool ValidateTranslator(Config* config,
     return false;
   string aux;
   if (config->GetString(ns + "/aux", &aux)) {
-    if (auto setting = ReferencedSetting(settings, aux)) {
+    if (const auto* setting = ReferencedSetting(settings, aux)) {
       if (setting->mode != SettingGroupConfig::kSingle ||
           setting->resource_type != "auxiliary")
         return false;
@@ -97,7 +97,7 @@ bool ValidateTranslator(Config* config,
   }
   string fuzzy;
   if (config->GetString(ns + "/fuzzy", &fuzzy)) {
-    auto setting = ReferencedSetting(settings, fuzzy);
+    const auto* setting = ReferencedSetting(settings, fuzzy);
     if (!setting || setting->mode != SettingGroupConfig::kMultiple ||
         !setting->resource_type.empty() ||
         setting->options.size() > kMaxFuzzyGroups)

@@ -194,7 +194,9 @@ TEST_F(RimePrismTest, SharedKeySpellingsAreSourcesWithOrdinaryTargets) {
   prism.Remove();
   const Syllabary syllables{"a", "b", "c"};
   Script script;
-  Spelling shared_a("a"), shared_b("b"), shared_c("c");
+  Spelling shared_a("a");
+  Spelling shared_b("b");
+  Spelling shared_c("c");
   shared_a.properties.shared_key = true;
   shared_b.properties.shared_key = true;
   shared_c.properties.shared_key = true;

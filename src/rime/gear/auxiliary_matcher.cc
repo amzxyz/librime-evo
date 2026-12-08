@@ -11,7 +11,7 @@ namespace rime {
 
 namespace {
 
-static bool MatchPrefix(const vector<string>& codes, const string& input) {
+bool MatchPrefix(const vector<string>& codes, const string& input) {
   for (const auto& code : codes) {
     if (code.compare(0, input.size(), input) == 0)
       return true;
@@ -180,8 +180,11 @@ bool AuxiliaryMatcher::Match(const string& text, const string& input) {
     for (const auto& code : codes) {
       size_t next = matched;
       for (char key : code) {
-        if (key == input[next] && ++next == input.size())
-          return true;
+        if (key == input[next]) {
+          ++next;
+          if (next == input.size())
+            return true;
+        }
       }
       best = std::max(best, next);
     }

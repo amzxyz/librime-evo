@@ -149,7 +149,7 @@ bool Service::PrewarmSchema(const string& schema_id,
   prewarm_schema_.reset();
   prewarm_paths_.clear();
   prewarm_code_choice_layers_ = false;
-  the<Schema> schema(new Schema(id));
+  the<Schema> schema = std::make_unique<Schema>(id);
   string compiled_id;
   if (!schema->config() ||
       !schema->config()->GetString("schema/schema_id", &compiled_id) ||

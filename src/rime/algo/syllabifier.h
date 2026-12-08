@@ -113,7 +113,7 @@ class Syllabifier {
                       size_t start,
                       Prism& prism,
                       const prism::SpellingView* view,
-                      SyllableGraph* graph);
+                      SyllableGraph* graph) const;
   void CheckOverlappedSpellings(SyllableGraph* graph, size_t start, size_t end);
   void Transpose(SyllableGraph* graph);
 

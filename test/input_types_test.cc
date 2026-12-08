@@ -176,7 +176,7 @@ TEST(TypeGroupsTest, TypeChoicesPersistButOrdinarySwitchesReset) {
   the<Config> user(Config::Require("user_config")->Create("user"));
   ASSERT_TRUE(user->SetItem(path, nullptr));
   auto schema = [&]() {
-    auto config = new Config;
+    auto* config = new Config;
     std::istringstream data(R"YAML(runtime_settings:
   input_types:
     type: prism
@@ -231,7 +231,7 @@ TEST(TypeGroupsTest, RemovedChoiceFallsBackToFirstOption) {
   const string path = "var/type_groups/" + id + "/input_types";
   the<Config> user(Config::Require("user_config")->Create("user"));
   ASSERT_TRUE(user->SetString(path, "zrm"));
-  auto config = new Config;
+  auto* config = new Config;
   std::istringstream data(R"YAML(runtime_settings:
   input_types:
     type: prism
@@ -275,7 +275,7 @@ schema: {schema_id: type_options_api_test}
 )YAML";
     ASSERT_TRUE(file.good());
   }
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   the<Config> user(Config::Require("user_config")->Create("user"));
   const string path = "var/type_groups/" + id;
   ASSERT_TRUE(user->SetItem(path, nullptr));
@@ -327,7 +327,7 @@ schema: {schema_id: type_options_api_test}
 }
 
 TEST(TypeGroupsTest, CandidateEditRejectsMissingTarget) {
-  auto api = rime_get_api();
+  auto* api = rime_get_api();
   EXPECT_FALSE(api->edit_candidate(0, 0, True, "manual_up"));
   const auto session = api->create_session();
   ASSERT_NE(0u, session);
@@ -345,7 +345,7 @@ TEST(TypeGroupsTest, IndependentGroupsPersistAcrossSessions) {
   the<Config> user(Config::Require("user_config")->Create("user"));
   ASSERT_TRUE(user->SetItem(path, nullptr));
   auto schema = [&]() {
-    auto config = new Config;
+    auto* config = new Config;
     std::istringstream data(R"YAML(runtime_settings:
   input_types:
     type: prism
@@ -398,7 +398,7 @@ TEST(TypeGroupsTest, TypedSettingsPersistValuesNotOptions) {
   the<Config> user(Config::Require("user_config")->Create("user"));
   ASSERT_TRUE(user->SetItem(path, nullptr));
   auto make_schema = [&]() {
-    auto config = new Config;
+    auto* config = new Config;
     std::istringstream data(R"YAML(
 runtime_settings:
   input_types:

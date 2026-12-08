@@ -21,7 +21,8 @@ class KeypadProcessorTest : public ::testing::Test {
     auto* config = new Config;
     config->SetString("keypad_processor/mode", mode);
     engine_->ApplySchema(new Schema("keypad_processor_test", config));
-    processor_.reset(new KeypadProcessor(Ticket(engine_.get(), "processor")));
+    processor_ =
+        std::make_unique<KeypadProcessor>(Ticket(engine_.get(), "processor"));
   }
 
   the<Engine> engine_;

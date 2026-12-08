@@ -340,9 +340,16 @@ bool UserDbHelper::UniformBackup(const path& snapshot_file) {
   if (!entries)
     return false;
 
-  string key, value, row;
+  string key;
+  string value;
+  string row;
   // 导出真实元数据，/record_count 仅用于快照校验。
-  string db_name, db_type, rime_version, user_id, format, clock_value;
+  string db_name;
+  string db_type;
+  string rime_version;
+  string user_id;
+  string format;
+  string clock_value;
   if (!db_->MetaFetch("/db_name", &db_name)) {
     LOG(ERROR) << "UserDB snapshot missing metadata /db_name: " << db_->name();
     return false;
@@ -621,7 +628,8 @@ bool UserDbMerger::Put(const string& key, const string& value) {
     failed_ = true;
     return false;
   }
-  UserDbState incoming, local;
+  UserDbState incoming;
+  UserDbState local;
   if (!incoming.Unpack(value) || incoming.last_tick > remote_tick_) {
     failed_ = true;
     return false;
@@ -680,7 +688,8 @@ bool UserDbImporter::Put(const string& key, const string& value) {
   if (!db_)
     return false;
   // 普通导入与快照同步使用不同合并入口。
-  UserDbState incoming, local;
+  UserDbState incoming;
+  UserDbState local;
   if (!incoming.Unpack(value))
     return false;
   string raw;
