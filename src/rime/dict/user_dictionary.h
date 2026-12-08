@@ -189,7 +189,7 @@ class UserDictionaryComponent : public UserDictionary::Component {
                             UserDictionaryConfig* result,
                             const Context* context = nullptr,
                             bool include_inactive = false);
-  UserDictionary* Create(const Ticket& ticket);
+  UserDictionary* Create(const Ticket& ticket) override;
   UserDictionary* Create(const string& dict_name, const string& db_class);
 
  private:

@@ -437,7 +437,7 @@ bool Prism::Build(const Syllabary& syllabary,
     LOG(ERROR) << "error building prism code choice index.";
     return false;
   }
-  if (0 != trie_->build(num_spellings, &keys[0])) {
+  if (0 != trie_->build(num_spellings, keys.data())) {
     LOG(ERROR) << "Error building double-array trie.";
     return false;
   }
@@ -464,7 +464,7 @@ bool Prism::Build(const Syllabary& syllabary,
     return false;
   }
   // creating metadata
-  auto metadata = Allocate<prism::Metadata>();
+  auto* metadata = Allocate<prism::Metadata>();
   if (!metadata) {
     LOG(ERROR) << "Error creating metadata in file '" << file_path() << "'.";
     return false;
@@ -519,13 +519,13 @@ bool Prism::Build(const Syllabary& syllabary,
   metadata->double_array_size = array_size;
   // building spelling map
   if (script) {
-    auto spelling_map = CreateArray<prism::SpellingMapItem>(num_spellings);
+    auto* spelling_map = CreateArray<prism::SpellingMapItem>(num_spellings);
     if (!spelling_map) {
       LOG(ERROR) << "Error creating spelling map.";
       return false;
     }
     auto i = script->begin();
-    auto item = spelling_map->begin();
+    auto* item = spelling_map->begin();
     for (; i != script->end(); ++i, ++item) {
       size_t list_size = i->second.size();
       item->size = list_size;

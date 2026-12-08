@@ -50,10 +50,10 @@ struct DfsState {
 
   size_t depth() const { return code.size(); }
 
-  bool IsExactMatch(const string& prefix) {
+  bool IsExactMatch(const string& prefix) const {
     return boost::starts_with(key, prefix + '\t');
   }
-  bool IsPrefixMatch(const string& prefix) {
+  bool IsPrefixMatch(const string& prefix) const {
     return boost::starts_with(key, prefix);
   }
   void RecruitEntry(size_t pos,
@@ -96,11 +96,11 @@ void DfsState::RecruitEntry(size_t pos,
       vector<string> syllables =
           strings::split(full_code, " ", strings::SplitBehavior::SkipToken);
       Code numeric_code;
-      for (auto s = syllables.begin(); s != syllables.end(); ++s) {
-        auto found = syllabary->find(*s);
+      for (auto& syllable : syllables) {
+        auto found = syllabary->find(syllable);
         if (found == syllabary->end()) {
           LOG(ERROR) << "failed to recruit dict entry '" << e->text
-                     << "', unrecognized syllable: " << *s;
+                     << "', unrecognized syllable: " << syllable;
           return;
         }
         numeric_code.push_back(found->second);
@@ -240,7 +240,7 @@ bool UserDictionary::Load() {
   if (!db_->loaded() && !db_->Open()) {
     // try to recover managed db in available work thread
     Deployer& deployer(Service::instance().deployer());
-    auto task = DeploymentTask::Require("userdb_recovery_task");
+    auto* task = DeploymentTask::Require("userdb_recovery_task");
     if (task && Is<Recoverable>(db_) && !deployer.IsWorking()) {
       deployer.ScheduleTask(an<DeploymentTask>(task->Create(db_)));
       deployer.StartWork();
@@ -345,7 +345,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
     if (!TranslateCodeToString(state->code, &prefix))
       continue;
     for (size_t i = 0; i < spelling.second.size(); ++i) {
-      auto props = spelling.second[i];
+      const auto* props = spelling.second[i];
       if (i > 0 && props->type >= kAbbreviation && !props->auxiliary_chars)
         continue;
       auto previous_path = state->auxiliary_path;
@@ -401,8 +401,8 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
                 break;
               }
               SyllableId syllable_id = 0;
-              for (auto s = syllabary.begin(); s != syllabary.end(); ++s) {
-                syllabary_[*s] = syllable_id++;
+              for (const auto& s : syllabary) {
+                syllabary_[s] = syllable_id++;
               }
             }
             state->RecruitEntry(end_pos, &syllabary_);
@@ -871,16 +871,16 @@ an<DictEntry> UserDictionary::CreateDictEntry(const string& key,
 
 // UserDictionaryComponent members
 
-UserDictionaryComponent::UserDictionaryComponent() {}
+UserDictionaryComponent::UserDictionaryComponent() = default;
 
 UserDictionary* UserDictionaryComponent::Create(const string& dict_name,
                                                 const string& db_class) {
   auto db = db_pool_[dict_name].lock();
   if (!db) {
-    auto component = Db::Require(db_class);
+    auto* component = Db::Require(db_class);
     if (!component) {
       LOG(ERROR) << "undefined db class '" << db_class << "'.";
-      return NULL;
+      return nullptr;
     }
     db.reset(component->Create(dict_name));
     db_pool_[dict_name] = db;

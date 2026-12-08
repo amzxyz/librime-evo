@@ -27,7 +27,7 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
  public:
   DictEntryIterator();
   explicit DictEntryIterator(vector<an<DictEntry>> entries);
-  virtual ~DictEntryIterator() = default;
+  ~DictEntryIterator() override = default;
   DictEntryIterator(const DictEntryIterator& other);
   DictEntryIterator& operator=(const DictEntryIterator& other);
   DictEntryIterator(DictEntryIterator&& other) = default;
