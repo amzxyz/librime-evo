@@ -24,7 +24,7 @@ struct KeyEdit {
   size_t complete_span = 0;
   bool repairs_gap = false;
   std::optional<double> word_weight = std::nullopt;
-  std::optional<double> component_weight = std::nullopt;
+  std::pair<size_t, double> component_rank = {};
 
   size_t end() const { return begin + 1; }
   void Apply(string& input) const { input[begin] = replacement; }
@@ -61,7 +61,8 @@ vector<KeyEdit> FindNeighborEdits(const string& input,
          vertex != original.vertices.end() && vertex->first <= edit.begin;
          ++vertex) {
       const auto start = trial.find_first_not_of(delimiters, vertex->first);
-      if (start > edit.begin)
+      if (start > edit.begin || edit.begin - start >= max_length ||
+          trial.size() - start < 2)
         continue;
       matches.clear();
       prism.CommonPrefixSearch(std::string_view(trial).substr(start), &matches);
@@ -72,7 +73,10 @@ vector<KeyEdit> FindNeighborEdits(const string& input,
             !IsCompleteSpelling(prism, it->value))
           continue;
         edit.complete_span = it->length;
+        break;
       }
+      if (edit.complete_span == max_length)
+        break;
     }
     trial[edit.begin] = input[edit.begin];
     if (edit.complete_span) {
@@ -106,20 +110,45 @@ void RankNeighborEdits(const string& input,
                        const DictTextFilter& charset,
                        const CorrectionAuxiliary& auxiliary,
                        vector<KeyEdit>& neighbors) {
+  const auto* sentence =
+      has_model ? dynamic_cast<const Sentence*>(&phrase) : nullptr;
+  const bool short_phrase = phrase.code().size() <= Code::kIndexCodeMaxLength;
+  if (!short_phrase && !sentence)
+    return;
+  struct Boundary {
+    size_t position;
+    double weight;
+  };
+  vector<Boundary> boundaries;
+  if (sentence) {
+    boundaries.reserve(sentence->size() + 1);
+    boundaries.push_back({0, 0.0});
+    for (size_t i = 0; i < sentence->size(); ++i) {
+      const auto& previous = boundaries.back();
+      boundaries.push_back(
+          {previous.position + sentence->word_lengths()[i],
+           previous.weight + sentence->components()[i].weight});
+    }
+  }
+
   Syllabifier parser(translator.delimiters(), false,
                      translator.strict_spelling(), translator.canonicalizer());
   parser.SetFuzzyMask(dict.fuzzy_mask());
   const size_t max_length =
       Code::kIndexCodeMaxLength * (dict.prism()->max_key_length() + 1);
-  auto rank_words = [&](size_t begin, size_t end, bool prefixes) {
+  auto rank_words = [&](size_t first, size_t end, bool prefixes,
+                        std::optional<std::pair<size_t, size_t>> edited = {}) {
+    const auto [begin, prefix_weight] =
+        sentence ? boundaries[first] : Boundary{0, 0.0};
     // Bound this preliminary lookup even for arbitrary-length direct AUX.
     if (end - begin > max_length)
       return;
     string trial = input.substr(begin, end - begin);
+    const auto [edit_begin, edit_end] = edited.value_or(std::pair{begin, end});
     auto edit = std::lower_bound(
-        neighbors.begin(), neighbors.end(), begin,
+        neighbors.begin(), neighbors.end(), edit_begin,
         [](const KeyEdit& e, size_t pos) { return e.begin < pos; });
-    for (; edit != neighbors.end() && edit->begin < end; ++edit) {
+    for (; edit != neighbors.end() && edit->begin < edit_end; ++edit) {
       const size_t pos = edit->begin - begin;
       trial[pos] = edit->replacement;
       parser.SetAuxiliaryLookup(auxiliary(*edit, end));
@@ -134,43 +163,74 @@ void RankNeighborEdits(const string& input,
       if (!words)
         continue;
       for (auto it = words->upper_bound(pos); it != words->end(); ++it) {
+        const size_t word_end = begin + it->first;
+        const auto boundary =
+            std::lower_bound(boundaries.begin(), boundaries.end(), word_end,
+                             [](const Boundary& entry, size_t pos) {
+                               return entry.position < pos;
+                             });
+        const bool aligned =
+            boundary != boundaries.end() && boundary->position == word_end;
+        if (edited && !aligned)
+          continue;
         auto& entries = it->second;
         if (charset)
           entries.AddTextFilter(charset);
         auto word = entries.Peek();
         if (!word || word->code.size() < 2 || word->abbreviated_auxiliary)
           continue;
-        auto& weight =
-            begin == 0 && static_cast<size_t>(it->first) == input.size()
-                ? edit->word_weight
-                : edit->component_weight;
-        if (!weight || word->weight > *weight)
-          weight = word->weight;
+        if (begin == 0 && it->first == input.size()) {
+          if (!edit->word_weight || word->weight > *edit->word_weight)
+            edit->word_weight = word->weight;
+        } else {
+          // Aligned repairs keep the words outside this window. Compare
+          // the weight gained over the words that the repair replaces.
+          const double weight =
+              aligned ? word->weight - (boundary->weight - prefix_weight)
+                      : word->weight;
+          edit->component_rank =
+              std::max(edit->component_rank, {word->code.size(), weight});
+        }
       }
     }
   };
-  const bool short_phrase = phrase.code().size() <= Code::kIndexCodeMaxLength;
   if (short_phrase)
     rank_words(0, input.size(), has_model);
-  const auto* sentence = dynamic_cast<const Sentence*>(&phrase);
-  if (!has_model || !sentence)
+  if (!sentence)
     return;
-  size_t pos = 0;
-  for (size_t i = 0; i < sentence->size(); ++i) {
-    const auto length = sentence->word_lengths()[i];
-    const auto syllables = sentence->components()[i].code.size();
-    if ((!short_phrase || pos) && syllables >= 2 &&
-        syllables <= Code::kIndexCodeMaxLength)
-      rank_words(pos, pos + length, false);
-    pos += length;
+  const auto& words = sentence->components();
+  for (size_t first = short_phrase ? 1 : 0; first < sentence->size(); ++first) {
+    const size_t length = words[first].code.size();
+    if (length >= 2 && length <= Code::kIndexCodeMaxLength)
+      rank_words(first, boundaries[first + 1].position, false);
+
+    size_t last = first;
+    size_t syllables = 0;
+    while (last < sentence->size()) {
+      const size_t next = syllables + words[last].code.size();
+      if (next > Code::kIndexCodeMaxLength)
+        break;
+      syllables = next;
+      ++last;
+    }
+    // A neighboring-key edit can join a raw single syllable to an adjacent
+    // word. Look across whole words only for edits in that single syllable.
+    if (last <= first + 1)
+      continue;
+    for (size_t i = first; i < last; ++i) {
+      if (words[i].code.size() == 1)
+        rank_words(
+            first, boundaries[last].position, true,
+            std::pair{boundaries[i].position, boundaries[i + 1].position});
+    }
   }
 }
 
 void SelectKeyEdits(vector<KeyEdit>& edits) {
   auto order = [](const KeyEdit& edit) {
     return std::make_tuple(edit.repairs_gap, edit.word_weight,
-                           edit.component_weight, edit.complete_span,
-                           edit.begin, edit.replacement);
+                           edit.component_rank, edit.complete_span, edit.begin,
+                           edit.replacement);
   };
   const auto top = std::min(kMaxNeighborEdits, edits.size());
   std::partial_sort(
@@ -201,19 +261,24 @@ bool IsTwoCharacters(const an<Sentence>& sentence) {
                      });
 }
 
-}  // namespace
-
-bool ScriptTranslation::EvaluateCorrection(Dictionary* dict,
-                                           UserDictionary* user_dict,
-                                           bool full_words_only,
-                                           AuxMatchProvider auxiliary) {
-  syllabifier_->SetAuxiliaryLookup(std::move(auxiliary));
-  const bool found = Evaluate(dict, user_dict, nullptr, full_words_only);
-  syllabifier_->SetAuxiliaryLookup({});
-  return found;
+double DictionaryWeight(const Sentence& sentence) {
+  double weight = 0.0;
+  for (const auto& word : sentence.components())
+    weight += word.weight;
+  return weight;
 }
 
-an<Phrase> ScriptTranslation::GetCorrectionWord() {
+}  // namespace
+
+an<Phrase> ScriptTranslation::EvaluateCorrectionWord(
+    Dictionary* dict,
+    UserDictionary* user_dict,
+    AuxMatchProvider auxiliary) {
+  syllabifier_->SetAuxiliaryLookup(std::move(auxiliary));
+  const bool found = Evaluate(dict, user_dict, nullptr, true);
+  syllabifier_->SetAuxiliaryLookup({});
+  if (!found)
+    return nullptr;
   const size_t length = end_of_input_ - start_;
   if ((!phrase_ || !phrase_->count(length)) &&
       (!user_phrase_ || !user_phrase_->count(length)))
@@ -298,76 +363,78 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   SelectKeyEdits(edits);
   const auto original_sentence = As<Sentence>(original_phrase);
   const bool weak_original = IsTwoCharacters(original_sentence);
-  if (original_phrase) {
-    std::stable_partition(edits.begin(), edits.end(), [&](const KeyEdit& edit) {
-      return !original.HasCompleteCorrection(*original_phrase, edit.begin,
-                                             edit.end());
-    });
-  }
-  const auto preceding = GetPrecedingText(start);
+  const double minimum_gain = kNeighborCost + kPromotionMargin;
+  auto is_correction = [&](const ScriptTranslation& translation,
+                           const an<Phrase>& phrase, const KeyEdit& edit) {
+    return phrase && (!first || phrase->text() != first->text()) &&
+           translation.HasCompleteCorrection(*phrase, edit.begin, edit.end()) &&
+           !original.HasCompleteCorrection(*phrase, edit.begin, edit.end());
+  };
   an<Phrase> best;
   an<ScriptTranslation> best_translation;
   bool best_first = false;
   double best_score = 0.0;
-  bool sentence_searched = false;
+  const KeyEdit* sentence_edit = nullptr;
+  an<ScriptTranslation> sentence_translation;
   for (const auto& edit : edits) {
     string alternative = input;
     edit.Apply(alternative);
     auto translation =
         New<ScriptTranslation>(this, nullptr, poet_.get(), alternative, start,
                                end, 0, 0.0, false, string{}, charset);
-    const bool can_make_sentence = has_model && !sentence_searched;
-    if (!translation->EvaluateCorrection(dict_.get(), user_dict,
-                                         !can_make_sentence,
-                                         auxiliary(edit, input.size())))
+    auto candidate = translation->EvaluateCorrectionWord(
+        dict_.get(), user_dict, auxiliary(edit, input.size()));
+    if (!candidate) {
+      if (has_model && !best && !sentence_edit &&
+          translation->syllable_graph().interpreted_length == input.size()) {
+        sentence_edit = &edit;
+        sentence_translation = std::move(translation);
+      }
       continue;
-    auto candidate = translation->GetCorrectionWord();
-    if (!candidate && can_make_sentence &&
-        translation->syllable_graph().interpreted_length == input.size()) {
-      sentence_searched = true;
-      candidate = translation->MakeCorrectionSentence(*dict_, user_dict);
     }
-    if (!candidate || (first && candidate->text() == first->text()) ||
-        !translation->HasCompleteCorrection(*candidate, edit.begin,
-                                            edit.end()) ||
-        original.HasCompleteCorrection(*candidate, edit.begin, edit.end()))
+    if (!IsWord(*candidate) || !is_correction(*translation, candidate, edit))
       continue;
 
-    double score;
-    bool promote;
-    if (IsWord(*candidate)) {
-      score = candidate->weight() - kNeighborCost;
-      promote = !original_phrase;
-      if (weak_original && candidate->code().size() >= 2) {
-        promote = !original.HasCompleteCorrection(*original_phrase, edit.begin,
-                                                  edit.end());
-        if (!promote && has_model) {
-          promote = poet_->SupportsCorrectedWord(
-              *candidate, *original_sentence, kNeighborCost + kPromotionMargin);
-        }
-      }
-    } else if (has_model) {
-      const auto sentence = As<Sentence>(candidate);
-      if (!sentence ||
-          !poet_->SupportsCorrection(*sentence, preceding,
-                                     {start + edit.begin, start + edit.end()}))
-        continue;
-      // With no external context the beam already used exactly this grammar
-      // for every word. An external boundary can use a different grammar.
-      score = (preceding.empty()
-                   ? sentence->weight()
-                   : poet_->ScorePhrase(*sentence, preceding)->weight) -
-              kNeighborCost;
-      // A generated sentence follows the first candidate from the raw input.
-      promote = false;
-    } else {
-      continue;
+    const double score = candidate->weight() - kNeighborCost;
+    bool promote = !original_phrase;
+    const bool weak_pair = weak_original && candidate->code().size() == 2;
+    if (weak_pair) {
+      promote = !original.HasCompleteCorrection(*original_phrase, edit.begin,
+                                                edit.end());
     }
+    if (!promote && has_model)
+      promote =
+          poet_->RankCorrection(*candidate, *original_phrase, minimum_gain,
+                                weak_pair) == Poet::CorrectionRank::kPreferred;
     if (!best || std::tie(promote, score) > std::tie(best_first, best_score)) {
       best = std::move(candidate);
       best_translation = std::move(translation);
       best_first = promote;
       best_score = score;
+    }
+  }
+  // A corrected dictionary entry already fills the correction slot. Only
+  // run the sentence search for the strongest remaining spelling.
+  if (!best && sentence_edit) {
+    auto sentence =
+        sentence_translation->MakeCorrectionSentence(*dict_, user_dict);
+    if (is_correction(*sentence_translation, sentence, *sentence_edit)) {
+      const auto rank =
+          original_phrase
+              ? poet_->RankCorrection(*sentence, *original_phrase, minimum_gain)
+              : Poet::CorrectionRank::kUnsupported;
+      const bool promote = rank == Poet::CorrectionRank::kPreferred;
+      const bool improves_dictionary_path =
+          rank == Poet::CorrectionRank::kSupported && original_sentence &&
+          DictionaryWeight(*sentence) > DictionaryWeight(*original_sentence);
+      if (promote || improves_dictionary_path ||
+          poet_->SupportsCorrection(
+              *sentence, GetPrecedingText(start),
+              {start + sentence_edit->begin, start + sentence_edit->end()})) {
+        best = std::move(sentence);
+        best_translation = std::move(sentence_translation);
+        best_first = promote;
+      }
     }
   }
   if (!best)

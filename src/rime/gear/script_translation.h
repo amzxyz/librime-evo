@@ -61,11 +61,9 @@ class ScriptTranslation : public Translation {
   }
   void CacheAuxiliaryMatches() { syllabifier_->CacheAuxiliaryMatches(); }
   auto TakeAuxiliaryMatches() { return syllabifier_->TakeAuxiliaryMatches(); }
-  bool EvaluateCorrection(Dictionary* dict,
-                          UserDictionary* user_dict,
-                          bool full_words_only,
-                          AuxMatchProvider auxiliary);
-  an<Phrase> GetCorrectionWord();
+  an<Phrase> EvaluateCorrectionWord(Dictionary* dict,
+                                    UserDictionary* user_dict,
+                                    AuxMatchProvider auxiliary);
   void FormatCorrection(const string& input, const an<Phrase>& phrase);
   an<Sentence> MakeCorrectionSentence(Dictionary& dict,
                                       UserDictionary* user_dict);

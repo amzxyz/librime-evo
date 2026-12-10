@@ -47,20 +47,14 @@ class Poet {
                                     double cutoff_threshold,
                                     bool allow_model = true);
   bool HasExactCollocationModel() const;
-  struct PhraseScore {
-    double weight = 0.0;
-    double context = 0.0;
-  };
-  std::optional<PhraseScore> ScorePhrase(
-      const Phrase& phrase,
-      const string& preceding_text,
-      std::optional<std::pair<size_t, size_t>> correction = std::nullopt) const;
   bool SupportsCorrection(const Sentence& sentence,
                           const string& preceding_text,
                           std::pair<size_t, size_t> correction) const;
-  bool SupportsCorrectedWord(const Phrase& word,
-                             const Sentence& original,
-                             double minimum_gain) const;
+  enum class CorrectionRank { kUnsupported, kSupported, kPreferred };
+  CorrectionRank RankCorrection(const Phrase& corrected,
+                                const Phrase& original,
+                                double minimum_gain,
+                                bool original_is_weak_pair = false) const;
   deque<an<Sentence>> MakeModelSupplements(const WordGraph& graph,
                                            size_t total_length,
                                            const string& preceding_text);

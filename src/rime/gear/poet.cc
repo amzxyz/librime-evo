@@ -282,29 +282,6 @@ bool Poet::HasExactCollocationModel() const {
   return model && model->HasExactCollocationModel();
 }
 
-bool Poet::SupportsCorrectedWord(const Phrase& word,
-                                 const Sentence& original,
-                                 double minimum_gain) const {
-  const auto* model =
-      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
-  const auto& text = word.text();
-  if (!model || !model->HasExactCollocationModel() || original.size() != 2 ||
-      word.code().size() != 2 || utf8::distance(text.begin(), text.end()) != 2)
-    return false;
-  auto middle = text.begin();
-  utf8::next(middle, text.end());
-  const auto corrected = model->LookupExactCollocation(
-      string(text.begin(), middle), string(middle, text.end()));
-  if (!corrected)
-    return false;
-  const auto& parts = original.components();
-  const auto baseline =
-      model->LookupExactCollocation(parts[0].text, parts[1].text);
-  const auto fallback = grammar_->Query({}, {}, false);
-  return *corrected >
-         std::max(fallback, baseline.value_or(fallback)) + minimum_gain;
-}
-
 bool Poet::SupportsCorrection(const Sentence& sentence,
                               const string& preceding_text,
                               std::pair<size_t, size_t> correction) const {
@@ -343,34 +320,6 @@ bool Poet::SupportsCorrection(const Sentence& sentence,
   return false;
 }
 
-std::optional<Poet::PhraseScore> Poet::ScorePhrase(
-    const Phrase& phrase,
-    const string& preceding_text,
-    std::optional<std::pair<size_t, size_t>> correction) const {
-  const auto* sentence = dynamic_cast<const Sentence*>(&phrase);
-  if (correction && (!sentence || !SupportsCorrection(*sentence, preceding_text,
-                                                      *correction)))
-    return std::nullopt;
-  if (!sentence) {
-    const auto context = Grammar::Evaluate(preceding_text, phrase.text(), 0.0,
-                                           true, grammar_.get());
-    return PhraseScore{phrase.weight() + context, context};
-  }
-  const auto& words = sentence->components();
-  PhraseScore score;
-  for (size_t i = 0; i < words.size(); ++i) {
-    const auto& word = words[i];
-    const auto context = i == 0   ? preceding_text
-                         : i == 1 ? words[i - 1].text
-                                  : words[i - 2].text + words[i - 1].text;
-    const auto link = Grammar::Evaluate(context, word.text, 0.0,
-                                        i + 1 == words.size(), grammar_.get());
-    score.weight += word.weight + link;
-    score.context += link;
-  }
-  return score;
-}
-
 namespace {
 
 using SentenceBeam = std::list<Line>;
@@ -400,6 +349,15 @@ void RetainLine(SentenceBeam& lines, const Line& candidate, size_t limit) {
     lines.pop_back();
 }
 
+vector<size_t> TextOffsets(const string& text) {
+  vector<size_t> offsets{0};
+  for (auto it = text.begin(); it != text.end();) {
+    utf8::next(it, text.end());
+    offsets.push_back(it - text.begin());
+  }
+  return offsets;
+}
+
 // A long sentence need not exist verbatim in the model. A complete model
 // window must cover the entire changed span and its neighboring context.
 // Short sentences are handled exclusively by the full-key matches.
@@ -407,11 +365,7 @@ bool HasChangedWindow(const string& primary,
                       const string& text,
                       const ExactCollocationGrammar& model,
                       size_t span) {
-  vector<size_t> offsets{0};
-  for (auto it = text.begin(); it != text.end();) {
-    utf8::next(it, text.end());
-    offsets.push_back(it - text.begin());
-  }
+  const auto offsets = TextOffsets(text);
   const size_t length = offsets.size() - 1;
   if (span < 2 || length <= span)
     return false;
@@ -453,6 +407,59 @@ bool HasChangedWindow(const string& primary,
 }
 
 }  // namespace
+
+Poet::CorrectionRank Poet::RankCorrection(const Phrase& corrected,
+                                          const Phrase& original,
+                                          double minimum_gain,
+                                          bool original_is_weak_pair) const {
+  if (!grammar_)
+    return CorrectionRank::kUnsupported;
+
+  const auto& text = corrected.text();
+  const auto& raw = original.text();
+  const auto offsets = TextOffsets(text);
+  const auto raw_offsets = TextOffsets(raw);
+  const size_t length = offsets.size() - 1;
+  if (length < 2 || offsets.size() != raw_offsets.size())
+    return CorrectionRank::kUnsupported;
+  const double fallback = grammar_->Query({}, {}, false);
+  const double minimum_score =
+      fallback + (original_is_weak_pair && length == 2 ? 0.0 : minimum_gain);
+  const size_t side = std::max(2, collocation_span_) - 1;
+  auto query = [&](const string& value, const vector<size_t>& positions,
+                   size_t split) {
+    if (!split || split == length)
+      return fallback;
+    const size_t left = positions[split > side ? split - side : 0];
+    const size_t middle = positions[split];
+    const size_t right = positions[std::min(length, split + side)];
+    return grammar_->Query(value.substr(left, middle - left),
+                           value.substr(middle, right - middle), false);
+  };
+
+  bool changed = false;
+  bool preferred = true;
+  for (size_t i = 0; i < length; ++i) {
+    if (text.compare(offsets[i], offsets[i + 1] - offsets[i], raw,
+                     raw_offsets[i], raw_offsets[i + 1] - raw_offsets[i]) == 0)
+      continue;
+    // A match can back off to a suffix on the left or a prefix on the right.
+    // Place the join beside the changed character so either match covers it.
+    const double score =
+        std::max(query(text, offsets, i), query(text, offsets, i + 1));
+    if (score <= minimum_score)
+      return CorrectionRank::kUnsupported;
+    if (preferred) {
+      const double baseline =
+          std::max(query(raw, raw_offsets, i), query(raw, raw_offsets, i + 1));
+      preferred = baseline <= fallback || score > baseline + minimum_gain;
+    }
+    changed = true;
+  }
+  if (!changed)
+    return CorrectionRank::kUnsupported;
+  return preferred ? CorrectionRank::kPreferred : CorrectionRank::kSupported;
+}
 
 deque<an<Sentence>> Poet::MakeModelSupplements(const WordGraph& graph,
                                                size_t total_length,
@@ -513,35 +520,43 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
         continue;
       const auto& entries = ev.second;
       const bool is_rear = end_pos == total_length;
+      const bool require_exact = supplement_only && is_rear;
+      const bool check_model = model && is_rear;
+      const bool reuse_scores = model && source_state.size() > 1;
       auto& target_state = states[end_pos];
       // Reuse link scores, not search paths, when histories share a context.
-      map<string, vector<double>> scores;
+      map<string, vector<std::optional<double>>> scores;
       for (const auto& source_line : source_state) {
         const bool starts_sentence = source_line.empty();
         const string context =
             starts_sentence ? initial_context : source_line.context();
         Grammar* scorer = starts_sentence && boundary_grammar ? boundary_grammar
                                                               : grammar_.get();
-        auto* steps =
-            model && source_state.size() > 1 ? &scores[context] : nullptr;
-        const bool reuse = steps && !steps->empty();
-        const bool check_model = model && is_rear;
+        vector<std::optional<double>>* steps = nullptr;
         const string prefix = check_model ? source_line.text() : string();
-        size_t index = 0;
-        for (const auto& entry : entries) {
-          const double step =
-              reuse ? (*steps)[index]
-                    : Grammar::Evaluate(context, entry->text, entry->weight,
-                                        is_rear, scorer);
-          ++index;
-          if (steps && !reuse)
-            steps->push_back(step);
-          const double weight = source_line.weight + step;
-          const bool retain = !(supplement_only && is_rear) &&
-                              CanRetain(target_state, weight, beam_width);
+        for (size_t i = 0; i < entries.size(); ++i) {
+          const auto& entry = entries[i];
+          // An unsupported final word cannot be a supplement. Skip ordinary
+          // scoring for it even when another history shares this context.
+          const auto exact =
+              require_exact ? model->LookupExactCollocation(prefix, entry->text)
+                            : std::nullopt;
+          if (require_exact && !exact)
+            continue;
+          if (reuse_scores && !steps)
+            steps = &scores.try_emplace(context, entries.size()).first->second;
+          std::optional<double> uncached_step;
+          auto& step = steps ? (*steps)[i] : uncached_step;
+          if (!step)
+            step = Grammar::Evaluate(context, entry->text, entry->weight,
+                                     is_rear, scorer);
+          const double weight =
+              source_line.weight +
+              (exact ? std::max(*step, entry->weight + *exact) : *step);
+          const bool retain =
+              !require_exact && CanRetain(target_state, weight, beam_width);
           const bool check_exact =
-              check_model &&
-              (supplement_only || CanRetain(supported, weight, max_sentences));
+              check_model && CanRetain(supported, weight, max_sentences);
           if (!retain && !check_exact)
             continue;
           size_t hash = source_line.text_hash;
@@ -550,16 +565,9 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
           Line line{&source_line, entry.get(), end_pos, weight, hash};
           if (retain)
             RetainLine(target_state, line, beam_width);
-          if (check_exact) {
-            const auto exact =
-                model->LookupExactCollocation(prefix, entry->text);
-            if (exact) {
-              if (supplement_only)
-                line.weight =
-                    source_line.weight + std::max(step, entry->weight + *exact);
-              RetainLine(supported, line, max_sentences);
-            }
-          }
+          if (check_exact &&
+              (exact || model->LookupExactCollocation(prefix, entry->text)))
+            RetainLine(supported, line, max_sentences);
         }
       }
     }

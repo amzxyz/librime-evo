@@ -228,28 +228,57 @@ TEST_F(ScriptCorrectionTest, ConfirmedPrefixIsOutsideEditedSegment) {
 }
 
 size_t shared_context_queries = 0;
+size_t unsupported_supplement_queries = 0;
 
 class CorrectionTestGrammar : public ExactCollocationGrammar {
  public:
   double Query(const string& context, const string& word, bool) override {
     if (context == "在这里" && word == "等你")
       ++shared_context_queries;
-    if (context == "逻辑" && word == "服用")
+    if (context == "逻辑" && word == "服用") {
+      ++unsupported_supplement_queries;
       return 8.8;  // A strong partial or rear match is not a full-key hit.
+    }
     if (context == "逻辑服" && word == "用")
       return 1.0;  // Ordinary scoring can back off to the key "服用".
+    if (context == "电子" && word.rfind("稿", 0) == 0)
+      return 8.0;
+    if ((context == "电子过" || context == "电子应") &&
+        word.rfind("校对", 0) == 0)
+      return 8.0;
+    if (context == "原" &&
+        (word.rfind("稿", 0) == 0 || word.rfind("作", 0) == 0))
+      return 8.0;
+    // Match a shorter suffix and prefix around the changed character.
+    const size_t character_bytes = string("稿").size();
+    if (context.size() >= character_bytes && word.rfind("转换", 0) == 0) {
+      if (const auto score = LookupExactCollocation(
+              context.substr(context.size() - character_bytes), "转换"))
+        return *score;
+    }
     return LookupExactCollocation(context, word).value_or(-6.0);
   }
 
   std::optional<double> LookupExactCollocation(
       const string& context,
       const string& word) const override {
-    if (context == "没演出" && word == "了")
+    const string text = context + word;
+    if (text == "没演出了" || text == "没删除了")
       return 10.0;
-    if (context + word == "逻辑复用")
+    if (context == "联" && (word == "系" || word == "谈"))
+      return -5.5;
+    if (!context.empty() && !word.empty() &&
+        (text == "电子稿" || text == "过校对" || text == "应校对"))
+      return 8.0;
+    if (text == "稿转换" || text == "抓紧")
+      return 8.0;
+    if (text == "过转换" || text == "抓点")
+      return 1.0;
+    if (context == "应转换" && word == "器")
       return 10.0;
-    if (context + word == "逻辑服从" || context + word == "逻辑服务" ||
-        context + word == "逻辑服务器")
+    if (text == "逻辑复用")
+      return 10.0;
+    if (text == "逻辑服从" || text == "逻辑服务" || text == "逻辑服务器")
       return 12.0;
     if (context == "服" && word == "用")
       return 1.0;
@@ -314,7 +343,7 @@ class ScriptCorrectionModelTest : public ScriptCorrectionTest {
   bool grammar_registered_ = false;
 };
 
-TEST_F(ScriptCorrectionModelTest, ModelSentenceFollowsOriginalSentence) {
+TEST_F(ScriptCorrectionModelTest, EqualModelScoresKeepTheOriginalSentence) {
   Open(true);
   auto* context = engine_->context();
   context->set_input("mzujiu");
@@ -344,6 +373,113 @@ TEST_F(ScriptCorrectionModelTest, ModelSentenceCanFillAnEmptyMenu) {
   EXPECT_EQ(8u, first->end());
 }
 
+class ScriptCorrectionRankingTest : public ScriptCorrectionModelTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(联	la	100
+说	bo	100
+谈	bu	100
+联系	la bi	1000
+电子	dm zi	2000
+垫子	fm zi	3000
+凳子	dm xi	3000
+担子	sm zi	3000
+过	go	1200
+电子稿	dm zi gi	10
+应转换	fo vh hr	3000
+转换器	vh hr qi	2000
+校对	jx dv	200000
+应校对	fo jx dv	200
+原稿	dk gi	2000
+原作	dk go	1000
+器	qi	100
+后	hz	100
+抓点	ca do	1000
+抓紧	ca di	1000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionRankingTest, ExactWordCanReplaceAnUnsupportedPair) {
+  Open(true);
+  engine_->context()->set_input("labo");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("联系", CandidateAt(0)->text());
+  EXPECT_EQ("联说", CandidateAt(1)->text());
+
+  engine_->context()->set_input("labu");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("联谈", CandidateAt(0)->text());
+  EXPECT_EQ("联系", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest, ShorterModelMatchPromotesCorrection) {
+  CorrectionTestGrammar model;
+  EXPECT_FALSE(model.LookupExactCollocation("电子稿", "转换器"));
+  EXPECT_GT(model.Query("电子稿", "转换器", false),
+            model.Query("电子过", "转换器", false));
+  Open(true, false, 2);
+  engine_->context()->set_input("dmzigovhhrqi");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("电子稿转换器", CandidateAt(0)->text());
+  EXPECT_EQ("电子过转换器", CandidateAt(1)->text());
+  EXPECT_EQ(12u, CandidateAt(0)->end());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       ShorterModelMatchAlsoPromotesLongCorrection) {
+  Open(true, false, 2);
+  engine_->context()->set_input("dmzigovhhrqihz");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("电子稿转换器后", CandidateAt(0)->text());
+  EXPECT_EQ("电子过转换器后", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       LocalDictionaryGainKeepsTheBetterCorrectionWhenModelScoresTie) {
+  CorrectionTestGrammar model;
+  EXPECT_FALSE(model.LookupExactCollocation("电子稿", "校对"));
+  EXPECT_FALSE(model.LookupExactCollocation("", "电子稿"));
+  EXPECT_EQ(model.Query("电子", "稿校对", false),
+            model.Query("电子过", "校对", false));
+
+  Open(true, false, 2);
+  auto* context = engine_->context();
+  context->set_input("dmzigijxdv");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("电子稿校对", CandidateAt(0)->text());
+
+  context->set_input("dmzigojxdv");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("电子过校对", CandidateAt(0)->text());
+  EXPECT_EQ("电子稿校对", CandidateAt(1)->text());
+  EXPECT_EQ(10u, CandidateAt(1)->end());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       TiedModelScoresDoNotSuggestAWeakerDictionaryPath) {
+  Open(true, false, 2);
+  engine_->context()->set_input("dkgijxdv");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("原稿校对", CandidateAt(0)->text());
+  for (size_t i = 1; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("原作校对", candidate->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest, StrongerModelEvidenceCanPromoteAWord) {
+  Open(true);
+  engine_->context()->set_input("cado");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("抓紧", CandidateAt(0)->text());
+  EXPECT_EQ("抓点", CandidateAt(1)->text());
+}
+
 TEST_F(ScriptCorrectionModelTest, ModelEvidenceMustOverlapTheCorrectedKey) {
   Poet poet(nullptr, nullptr);
   Sentence sentence(nullptr);
@@ -358,7 +494,7 @@ TEST_F(ScriptCorrectionModelTest, ModelEvidenceMustOverlapTheCorrectedKey) {
   EXPECT_TRUE(poet.SupportsCorrection(sentence, "", {10, 11}));
 }
 
-TEST_F(ScriptCorrectionModelTest, ExternalContextCanChangeTheCorrectionScore) {
+TEST_F(ScriptCorrectionModelTest, ExternalContextCanSupportACorrection) {
   WordGraph graph;
   auto first = New<DictEntry>();
   first->text = "了";
@@ -372,12 +508,8 @@ TEST_F(ScriptCorrectionModelTest, ExternalContextCanChangeTheCorrectionScore) {
   Poet poet(nullptr, nullptr);
   auto sentence = poet.MakeSentence(graph, 2, "");
   ASSERT_TRUE(sentence);
-  const auto isolated = poet.ScorePhrase(*sentence, "");
-  ASSERT_TRUE(isolated);
-  EXPECT_DOUBLE_EQ(sentence->weight(), isolated->weight);
-  const auto contextual = poet.ScorePhrase(*sentence, "没演出", {{0, 1}});
-  ASSERT_TRUE(contextual);
-  EXPECT_GT(contextual->weight, isolated->weight);
+  EXPECT_FALSE(poet.SupportsCorrection(*sentence, "", {0, 1}));
+  EXPECT_TRUE(poet.SupportsCorrection(*sentence, "没演出", {0, 1}));
 }
 
 void AddModelWord(WordGraph& graph,
@@ -432,9 +564,11 @@ TEST_F(ScriptCorrectionModelTest,
   const auto sentences = poet.MakeSentences(graph, 4, "", 2, 0.1);
   ASSERT_EQ(1u, sentences.size());
   EXPECT_EQ("逻辑复用", sentences.front()->text());
+  unsupported_supplement_queries = 0;
   const auto supplements = poet.MakeModelSupplements(graph, 4, "");
   ASSERT_EQ(1u, supplements.size());
   EXPECT_EQ("逻辑复用", supplements.front()->text());
+  EXPECT_EQ(0u, unsupported_supplement_queries);
 }
 
 class ScriptHomophoneModelTest : public ScriptCorrectionModelTest {
