@@ -243,6 +243,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return 1.0;  // Ordinary scoring can back off to the key "服用".
     if (context == "电子" && word.rfind("稿", 0) == 0)
       return 8.0;
+    if (context == "常" && word.rfind("用", 0) == 0)
+      return -5.5;
     if ((context == "电子过" || context == "电子应") &&
         word.rfind("校对", 0) == 0)
       return 8.0;
@@ -274,6 +276,10 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return 8.0;
     if (text == "过转换" || text == "抓点")
       return 1.0;
+    if (text == "专用项")
+      return -0.9;
+    if (text == "专用组")
+      return 9.0;
     if (context == "应转换" && word == "器")
       return 10.0;
     if (text == "逻辑复用")
@@ -396,6 +402,11 @@ class ScriptCorrectionRankingTest : public ScriptCorrectionModelTest {
 后	hz	100
 抓点	ca do	1000
 抓紧	ca di	1000
+常用	wh bo	300000
+项	xk	60000
+组	zu	60000
+专用项	eh bo xk	100
+专用组	eh bo zu	120
 )YAML";
   }
 };
@@ -478,6 +489,27 @@ TEST_F(ScriptCorrectionRankingTest, StrongerModelEvidenceCanPromoteAWord) {
   ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("抓紧", CandidateAt(0)->text());
   EXPECT_EQ("抓点", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       ModelGainMustOutweighTheDictionaryWordAtTheEditedKey) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("whboxk");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("常用项", CandidateAt(0)->text());
+  EXPECT_EQ("专用项", CandidateAt(1)->text());
+
+  context->set_input("ehboxk");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("专用项", CandidateAt(0)->text());
+
+  context->set_input("whbozu");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("专用组", CandidateAt(0)->text());
+  EXPECT_EQ("常用组", CandidateAt(1)->text());
 }
 
 TEST_F(ScriptCorrectionModelTest, ModelEvidenceMustOverlapTheCorrectedKey) {

@@ -261,6 +261,22 @@ bool IsTwoCharacters(const an<Sentence>& sentence) {
                      });
 }
 
+double DictionaryCostAtEdit(const Sentence& original,
+                            const Phrase& corrected,
+                            size_t position) {
+  size_t end = 0;
+  for (size_t i = 0; i < original.size(); ++i) {
+    end += original.word_lengths()[i];
+    if (position < end) {
+      const auto& word = original.components()[i];
+      return word.code.size() > 1
+                 ? std::max(0.0, word.weight - corrected.weight())
+                 : 0.0;
+    }
+  }
+  return 0.0;
+}
+
 double DictionaryWeight(const Sentence& sentence) {
   double weight = 0.0;
   for (const auto& word : sentence.components())
@@ -402,10 +418,22 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
       promote = !original.HasCompleteCorrection(*original_phrase, edit.begin,
                                                 edit.end());
     }
-    if (!promote && has_model)
+    if (!promote && has_model) {
+      double required_gain = minimum_gain;
+      if (original_sentence &&
+          DictionaryWeight(*original_sentence) > candidate->weight()) {
+        // Unchanged words outside the edit do not dilute the evidence for
+        // the dictionary word that the correction would replace.
+        const double cost =
+            DictionaryCostAtEdit(*original_sentence, *candidate, edit.begin);
+        if (cost > 0.0 && original.HasCompleteCorrection(
+                              *original_phrase, edit.begin, edit.end()))
+          required_gain += cost;
+      }
       promote =
-          poet_->RankCorrection(*candidate, *original_phrase, minimum_gain,
+          poet_->RankCorrection(*candidate, *original_phrase, required_gain,
                                 weak_pair) == Poet::CorrectionRank::kPreferred;
+    }
     if (!best || std::tie(promote, score) > std::tie(best_first, best_score)) {
       best = std::move(candidate);
       best_translation = std::move(translation);
