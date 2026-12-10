@@ -13,13 +13,35 @@
 
 using namespace rime;
 
+namespace {
+class FaultInjectingUserDb : public UserDbWrapper<LevelDb> {
+ public:
+  using UserDbWrapper<LevelDb>::UserDbWrapper;
+
+  bool Update(const string& key, const string& value) override {
+    if (!rejected_key.empty() && key == rejected_key)
+      return false;
+    return LevelDb::Update(key, value);
+  }
+  bool CommitTransaction() override {
+    if (!reject_commit)
+      return LevelDb::CommitTransaction();
+    LevelDb::AbortTransaction();
+    return false;
+  }
+
+  string rejected_key;
+  bool reject_commit = false;
+};
+}  // namespace
+
 class RimeLevelDbCacheTest : public ::testing::TestWithParam<bool> {
  protected:
   void SetUp() override {
     dir_ = path(std::filesystem::temp_directory_path()) /
            boost::uuids::to_string(boost::uuids::random_generator()());
     ASSERT_TRUE(std::filesystem::create_directory(dir_));
-    db_ = New<UserDbWrapper<LevelDb>>(dir_ / "cache.userdb", "cache");
+    db_ = New<FaultInjectingUserDb>(dir_ / "cache.userdb", "cache");
     ASSERT_TRUE(db_->Open());
     ASSERT_TRUE(db_->Update("a", "base-a"));
     ASSERT_TRUE(db_->Update("ab", "base-ab"));
@@ -50,7 +72,7 @@ class RimeLevelDbCacheTest : public ::testing::TestWithParam<bool> {
                : string();
   }
   path dir_;
-  an<UserDbWrapper<LevelDb>> db_;
+  an<FaultInjectingUserDb> db_;
 };
 
 TEST_P(RimeLevelDbCacheTest, MergesOverwritesDeletionsAndSeeks) {
@@ -109,6 +131,133 @@ TEST_P(RimeLevelDbCacheTest, PendingWritesCommitAndRollback) {
   EXPECT_EQ("committed", Value("a"));
   EXPECT_TRUE(Value("ab").empty());
   EXPECT_EQ("new", Value("ac"));
+}
+
+TEST_P(RimeLevelDbCacheTest, RecoverySuspendsUserDictionaryAccess) {
+  UserDictionary dict("cache", db_);
+  ASSERT_TRUE(dict.Load());
+  ASSERT_TRUE(dict.NewTransaction());
+
+  DictEntry entry;
+  entry.text = "你";
+  entry.custom_code = "ni ";
+  db_->disable();
+  EXPECT_FALSE(dict.loaded());
+  EXPECT_TRUE(dict.readonly());
+  UserDictEntryIterator result;
+  string resume_key;
+  EXPECT_EQ(0u, dict.LookupWords(&result, "ni", true, 1, &resume_key));
+  EXPECT_EQ("\xff", resume_key);
+  EXPECT_FALSE(dict.UpdateEntry(entry, 1));
+  EXPECT_FALSE(dict.UpdateTickCount(1));
+  EXPECT_FALSE(dict.NewTransaction());
+  EXPECT_FALSE(dict.CommitPendingTransaction());
+  EXPECT_FALSE(dict.RevertRecentTransaction());
+  EXPECT_FALSE(dict.AbortPendingTransaction());
+
+  db_->enable();
+  EXPECT_TRUE(dict.HasPendingTransaction());
+  ASSERT_TRUE(dict.AbortPendingTransaction());
+  EXPECT_EQ(0u, dict.tick());
+  ASSERT_TRUE(dict.UpdateEntry(entry, 1));
+  EXPECT_EQ(1u, dict.tick());
+}
+
+TEST_P(RimeLevelDbCacheTest, RejectedLearningEntryKeepsTheClock) {
+  auto tick = std::make_shared<std::atomic<TickCount>>(0);
+  UserDictionary writer("cache", db_, tick);
+  UserDictionary reader("cache", db_, tick);
+  ASSERT_TRUE(writer.Load());
+  ASSERT_TRUE(reader.Load());
+  DictEntry rejected;
+  rejected.text = "你";
+  rejected.custom_code = "ni ";
+  db_->rejected_key = "ni \t你";
+
+  EXPECT_FALSE(writer.UpdateEntry(rejected, 1));
+  EXPECT_FALSE(db_->in_transaction());
+  string value;
+  ASSERT_TRUE(db_->MetaFetch("/tick", &value));
+  EXPECT_EQ("0", value);
+  EXPECT_EQ(0u, writer.tick());
+
+  DictEntry accepted;
+  accepted.text = "拟";
+  accepted.custom_code = "ni ";
+  ASSERT_TRUE(writer.NewTransaction());
+  ASSERT_TRUE(writer.UpdateEntry(accepted, 1));
+  EXPECT_FALSE(writer.UpdateEntry(rejected, 1));
+  EXPECT_EQ(0u, writer.tick());
+  EXPECT_EQ(0u, reader.tick());
+  UserDictEntryIterator pending;
+  EXPECT_EQ(0u, reader.LookupWords(&pending, "ni", false));
+
+  ASSERT_TRUE(writer.CommitPendingTransaction());
+  ASSERT_TRUE(db_->MetaFetch("/tick", &value));
+  EXPECT_EQ("1", value);
+  EXPECT_EQ(1u, reader.tick());
+  UserDbState state;
+  ASSERT_TRUE(reader.GetUserState(accepted, &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(1u, state.last_tick);
+  EXPECT_FALSE(reader.GetUserState(rejected, &state));
+}
+
+TEST_P(RimeLevelDbCacheTest, LearningCanRetryAfterFailedCommit) {
+  auto tick = std::make_shared<std::atomic<TickCount>>(0);
+  UserDictionary writer("cache", db_, tick);
+  UserDictionary reader("cache", db_, tick);
+  ASSERT_TRUE(writer.Load());
+  ASSERT_TRUE(reader.Load());
+  DictEntry entry;
+  entry.text = "你";
+  entry.custom_code = "ni ";
+
+  db_->reject_commit = true;
+  EXPECT_FALSE(writer.UpdateEntry(entry, 1));
+  EXPECT_FALSE(writer.HasPendingTransaction());
+  EXPECT_FALSE(db_->in_transaction());
+  EXPECT_EQ(0u, reader.tick());
+  UserDbState state;
+  EXPECT_FALSE(reader.GetUserState(entry, &state));
+
+  db_->reject_commit = false;
+  ASSERT_TRUE(reader.UpdateEntry(entry, 1));
+  EXPECT_EQ(1u, writer.tick());
+  ASSERT_TRUE(writer.GetUserState(entry, &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(1u, state.last_tick);
+}
+
+TEST_P(RimeLevelDbCacheTest, StaleHandleCannotEndAnotherBatch) {
+  auto tick = std::make_shared<std::atomic<TickCount>>(0);
+  UserDictionary first("cache", db_, tick);
+  UserDictionary second("cache", db_, tick);
+  ASSERT_TRUE(first.Load());
+  ASSERT_TRUE(second.Load());
+  ASSERT_TRUE(first.NewTransaction());
+  ASSERT_TRUE(db_->AbortTransaction());
+
+  ASSERT_TRUE(second.NewTransaction());
+  DictEntry entry;
+  entry.text = "你";
+  entry.custom_code = "ni ";
+  ASSERT_TRUE(second.UpdateEntry(entry, 1));
+  EXPECT_FALSE(first.HasPendingTransaction());
+  EXPECT_FALSE(first.UpdateTickCount(1));
+  EXPECT_FALSE(first.UpdateEntry(entry, 1));
+  EXPECT_FALSE(first.RevertRecentTransaction());
+  EXPECT_FALSE(first.CommitPendingTransaction());
+  EXPECT_FALSE(first.AbortPendingTransaction());
+  EXPECT_FALSE(first.NewTransaction());
+
+  EXPECT_TRUE(second.HasPendingTransaction());
+  ASSERT_TRUE(second.CommitPendingTransaction());
+  EXPECT_EQ(1u, first.tick());
+  UserDbState state;
+  ASSERT_TRUE(first.GetUserState(entry, &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(1u, state.last_tick);
 }
 
 TEST_P(RimeLevelDbCacheTest, MetadataAndReopen) {

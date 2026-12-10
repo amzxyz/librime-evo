@@ -512,6 +512,7 @@ bool LevelDb::BeginTransaction() {
   if (!loaded() || readonly() || in_transaction())
     return false;
   db_->ClearBatch();
+  ++transaction_id_;
   in_transaction_ = true;
   return true;
 }

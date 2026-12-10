@@ -274,7 +274,8 @@ Memory* Memory::UserDbWriter() {
 }
 
 bool Memory::StartSession() {
-  if (!user_dict_ || !user_db_writer_ || !user_dict_->write_owner())
+  if (!user_dict_ || !user_db_writer_ || !user_dict_->write_owner() ||
+      !user_dict_->loaded())
     return false;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
@@ -305,6 +306,8 @@ bool Memory::StartSession() {
 bool Memory::FinishSession() {
   if (!user_dict_ || !user_db_writer_ || !session_active_)
     return true;
+  if (!user_dict_->loaded())
+    return false;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
   const Db* storage = user_dict_->storage_identity();
@@ -331,7 +334,8 @@ bool Memory::FinishSession() {
 }
 
 bool Memory::DiscardSession() {
-  if (!user_dict_ || !user_db_writer_ || !session_active_)
+  if (!user_dict_ || !user_db_writer_ || !session_active_ ||
+      !user_dict_->loaded())
     return false;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
@@ -361,7 +365,8 @@ bool Memory::DiscardSession() {
 }
 
 bool Memory::AbortSession() {
-  if (!user_dict_ || !user_db_writer_ || !session_active_)
+  if (!user_dict_ || !user_db_writer_ || !session_active_ ||
+      !user_dict_->loaded())
     return false;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
@@ -377,7 +382,7 @@ bool Memory::AbortSession() {
   }
   if (it->second != this)
     return false;
-  if (!user_dict_->AbortPendingTransaction())
+  if (!user_dict_->AbortPendingTransaction() && tx->in_transaction())
     return false;
   sources.session_owner.erase(it);
   session_active_ = false;
@@ -393,6 +398,8 @@ bool Memory::FinishSharedSession(UserDictionary* user_dict) {
 }
 
 Memory* Memory::FinishSharedSessionLocked(UserDictionary* user_dict) {
+  if (!user_dict->loaded())
+    return nullptr;
   auto& sources = MemoryRegistryInstance();
   const Db* storage = user_dict->storage_identity();
   const auto* tx = dynamic_cast<const Transactional*>(storage);

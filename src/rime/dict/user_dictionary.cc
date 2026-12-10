@@ -6,6 +6,7 @@
 //
 #include <algorithm>
 #include <cfloat>
+#include <charconv>
 #include <climits>
 #include <limits>
 #include <cmath>
@@ -219,7 +220,7 @@ UserDictionary::UserDictionary(
 UserDictionary::~UserDictionary() {
   // A handle may only abort the transaction it started; it must never commit
   // a transaction merely because another handle shares the same Db.
-  if (transaction_active_)
+  if (transaction_id_)
     AbortPendingTransaction();
 }
 
@@ -256,23 +257,10 @@ bool UserDictionary::Load() {
   if (!ready)
     return false;
   const auto* transaction = dynamic_cast<const Transactional*>(db_.get());
-  if (transaction && transaction->in_transaction()) {
-    tick_ = shared_tick_->load(std::memory_order_relaxed);
-  } else {
-    string raw_tick;
-    if (!db_->MetaFetch("/tick", &raw_tick))
+  if (!transaction || !transaction->in_transaction()) {
+    if (!RefreshTick())
       return false;
-    try {
-      size_t consumed = 0;
-      const TickCount persisted = std::stoull(raw_tick, &consumed);
-      if (consumed != raw_tick.size())
-        return false;
-      tick_ =
-          (std::max)(persisted, shared_tick_->load(std::memory_order_relaxed));
-      shared_tick_->store(tick_, std::memory_order_relaxed);
-    } catch (...) {
-      return false;
-    }
+    shared_tick_->store(tick_, std::memory_order_relaxed);
   }
 #if RIME_USER_DICT_CACHE_ENABLED
   if (auto* level_db = dynamic_cast<LevelDb*>(db_.get()))
@@ -298,7 +286,14 @@ bool UserDictionary::loaded() const {
 }
 
 bool UserDictionary::readonly() const {
-  return db_ && db_->readonly();
+  return db_ && (db_->disabled() || db_->readonly());
+}
+
+bool UserDictionary::HasPendingTransaction() const {
+  if (!transaction_id_ || !loaded())
+    return false;
+  const auto* db = dynamic_cast<const Transactional*>(db_.get());
+  return db && db->in_transaction() && db->transaction_id() == *transaction_id_;
 }
 
 // this is a one-pass scan for the user db which supports sequential access
@@ -454,7 +449,8 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
   state.credibility.push_back(initial_credibility);
   state.quality_len.push_back(0.0);
   state.accessor = db_->Query("");
-  state.accessor->Jump(" ");  // skip metadata
+  if (!state.accessor || !state.accessor->Jump(" "))  // skip metadata
+    return nullptr;
   string prefix;
   DfsLookup(syll_graph, start_pos, prefix, &state);
   if (state.query_result.empty())
@@ -486,8 +482,12 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
                                    bool predictive,
                                    size_t limit,
                                    string* resume_key) {
-  if (!result || !loaded())
+  constexpr char kEnd[] = "\xff";
+  if (!result || !loaded()) {
+    if (resume_key)
+      *resume_key = kEnd;
     return 0;
+  }
   const TickCount current_tick = tick();
   TickCount present_tick = current_tick == std::numeric_limits<TickCount>::max()
                                ? current_tick
@@ -496,7 +496,6 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
   size_t start = result->cache_size();
   size_t count = 0;
   size_t exact_match_count = 0;
-  const string kEnd = "\xff";
   string key;
   string value;
   string full_code;
@@ -562,6 +561,20 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
   // 自动学习和自动删除只修改自动权重字段。
   if (user_dict_mode_ != "auto")
     return commits >= 0;
+  if (auto db = As<Transactional>(db_); db && !HasPendingTransaction()) {
+    if (db->in_transaction())
+      return false;
+    if (commits > 0) {
+      // Standalone learning uses the same batch as session learning.
+      if (!NewTransaction())
+        return false;
+      if (!WriteEntry(entry, commits, new_entry_prefix)) {
+        AbortPendingTransaction();
+        return false;
+      }
+      return CommitPendingTransaction();
+    }
+  }
   return WriteEntry(entry, commits, new_entry_prefix);
 }
 
@@ -569,7 +582,7 @@ bool UserDictionary::RecordPhrase(const DictEntry& entry, bool learn) {
   if (!loaded() || readonly() || !write_owner_)
     return false;
   if (learn)
-    return transaction_active_ && WriteEntry(entry, 1, "");
+    return HasPendingTransaction() && WriteEntry(entry, 1, "");
   const auto* transaction = dynamic_cast<const Transactional*>(db_.get());
   return (!transaction || !transaction->in_transaction()) &&
          WriteEntry(entry, 1, "", false);
@@ -600,31 +613,39 @@ bool UserDictionary::WriteEntry(const DictEntry& entry,
     state.commits = 1 - state.commits;
     return db_->Update(key, state.Pack());
   }
-  bool ok = true;
-  // 沿用原版学习公式；只有主动选择增加 /tick。
-  if (commits > 0) {
-    // 先检查次数溢出，再增加 /tick。
-    if (state.commits == INT_MIN ||
-        (state.commits >= 0 && state.commits > INT_MAX - commits) ||
-        (state.commits < 0 && -int64_t(state.commits) > INT_MAX - commits))
-      return false;
-    if (tick_ == std::numeric_limits<TickCount>::max())
-      return false;
-    ok = UpdateTickCount(1);
-    if (ok && state.last_tick > tick_)
-      state.last_tick = tick_;
-    if (ok)
-      ok = state.Learn(commits, tick_);
-  } else if (commits < 0) {
-    state.last_tick = (std::min)(state.last_tick, tick_);
-    ok = state.MarkDeleted(tick_);
-  } else {
-    // commits=0 时仅增加 0.1 动态值。
-    state.last_tick = (std::min)(state.last_tick, tick_);
-    ok = state.Learn(0, tick_);
+  // Only an explicit selection advances the learning clock.
+  const bool advances_tick = commits > 0;
+  const bool pending = HasPendingTransaction();
+  if (advances_tick && !pending && !RefreshTick())
+    return false;
+  const TickCount previous_tick = pending || advances_tick ? tick_ : tick();
+  if (advances_tick && previous_tick == std::numeric_limits<TickCount>::max())
+    return false;
+  const TickCount present_tick = previous_tick + (advances_tick ? 1 : 0);
+  state.last_tick = (std::min)(state.last_tick, present_tick);
+  const bool updated = commits < 0 ? state.MarkDeleted(present_tick)
+                                   : state.Learn(commits, present_tick);
+  if (!updated)
+    return false;
+
+  const string value = state.Pack();
+  if (!advances_tick)
+    return db_->Update(key, value);
+  if (!db_->MetaUpdate("/tick", std::to_string(present_tick)))
+    return false;
+  if (!db_->Update(key, value)) {
+    // Keep the previous clock when this write is rejected inside a batch.
+    if (!db_->MetaUpdate("/tick", std::to_string(previous_tick))) {
+      LOG(ERROR) << "failed to restore UserDB learning clock: " << name_;
+      if (pending)
+        AbortPendingTransaction();
+    }
+    return false;
   }
-  const bool written = ok && db_->Update(key, state.Pack());
-  return written;
+  tick_ = present_tick;
+  if (!pending)
+    shared_tick_->store(tick_, std::memory_order_relaxed);
+  return true;
 }
 
 bool UserDictionary::GetEntryCode(const DictEntry& entry, string* code) {
@@ -698,26 +719,28 @@ bool UserDictionary::MoveManualOneStep(const DictEntry& selected,
       source_position, direction, neighbor_visible);
 }
 
-bool UserDictionary::UpdateTickCount(TickCount increment) {
-  // NewTransaction refreshes the persisted value once. Publish the shared
-  // committed tick only after commit, so readers never see aborted ticks.
-  if (!write_owner_)
+bool UserDictionary::RefreshTick() {
+  string raw_tick;
+  if (!db_->MetaFetch("/tick", &raw_tick))
     return false;
-  if (!transaction_active_) {
-    // Preserve direct UserDictionary callers; the normal translator path has
-    // already refreshed /tick in NewTransaction and avoids this extra read.
-    string raw_tick;
-    if (!db_->MetaFetch("/tick", &raw_tick))
+  TickCount persisted;
+  const char* end = raw_tick.data() + raw_tick.size();
+  const auto parsed = std::from_chars(raw_tick.data(), end, persisted);
+  if (parsed.ec != std::errc() || parsed.ptr != end)
+    return false;
+  tick_ = (std::max)(persisted, tick());
+  return true;
+}
+
+bool UserDictionary::UpdateTickCount(TickCount increment) {
+  if (!loaded() || readonly() || !write_owner_)
+    return false;
+  const bool pending = HasPendingTransaction();
+  if (!pending) {
+    if (auto db = As<Transactional>(db_); db && db->in_transaction())
       return false;
-    try {
-      size_t used = 0;
-      const TickCount persisted = std::stoull(raw_tick, &used);
-      if (used != raw_tick.size())
-        return false;
-      tick_ = (std::max)(tick_, persisted);
-    } catch (...) {
+    if (!RefreshTick())
       return false;
-    }
   }
   if (increment > std::numeric_limits<TickCount>::max() - tick_)
     return false;
@@ -725,7 +748,7 @@ bool UserDictionary::UpdateTickCount(TickCount increment) {
   if (!db_->MetaUpdate("/tick", std::to_string(next)))
     return false;
   tick_ = next;
-  if (!transaction_active_)
+  if (!pending)
     shared_tick_->store(tick_, std::memory_order_relaxed);
   return true;
 }
@@ -736,68 +759,47 @@ bool UserDictionary::NewTransaction() {
   auto db = As<Transactional>(db_);
   if (!db)
     return false;
-  if (transaction_active_) {
-    if (db->in_transaction())
-      return true;
-    transaction_active_ = false;
-    tick_ = shared_tick_->load(std::memory_order_relaxed);
-  }
-  // Never commit a transaction started by another handle.
-  if (db->in_transaction())
+  if (HasPendingTransaction())
+    return true;
+  transaction_id_.reset();
+  if (db->in_transaction() || !RefreshTick() || !db->BeginTransaction())
     return false;
-
-  string raw_tick;
-  if (!db_->MetaFetch("/tick", &raw_tick))
-    return false;
-  try {
-    size_t used = 0;
-    const TickCount persisted = std::stoull(raw_tick, &used);
-    if (used != raw_tick.size())
-      return false;
-    tick_ = (std::max)(tick_, persisted);
-    tick_ = (std::max)(tick_, shared_tick_->load(std::memory_order_relaxed));
-  } catch (...) {
-    return false;
-  }
-
+  transaction_id_ = db->transaction_id();
   transaction_time_ = time(nullptr);
-  if (!db->BeginTransaction())
-    return false;
-  transaction_active_ = true;
   return true;
 }
 
 bool UserDictionary::RevertRecentTransaction() {
-  if (!transaction_active_ || time(nullptr) - transaction_time_ > 3 /*seconds*/)
+  if (!HasPendingTransaction() ||
+      time(nullptr) - transaction_time_ > 3 /*seconds*/)
     return false;
   return AbortPendingTransaction();
 }
 
 bool UserDictionary::CommitPendingTransaction() {
+  if (!HasPendingTransaction() || readonly() || !write_owner_)
+    return false;
   auto db = As<Transactional>(db_);
-  if (!write_owner_ || !transaction_active_ || !db || !db->in_transaction())
+  if (!db->CommitTransaction()) {
+    AbortPendingTransaction();
     return false;
-  if (!db->CommitTransaction())
-    return false;
-  transaction_active_ = false;
+  }
+  transaction_id_.reset();
   shared_tick_->store(tick_, std::memory_order_relaxed);
   return true;
 }
 
 bool UserDictionary::AbortPendingTransaction() {
+  if (!loaded() || !transaction_id_)
+    return false;
   auto db = As<Transactional>(db_);
-  if (!transaction_active_ || !db)
+  if (!db)
     return false;
-  if (!db->in_transaction()) {
-    transaction_active_ = false;
-    tick_ = shared_tick_->load(std::memory_order_relaxed);
-    return true;
-  }
-  if (!db->AbortTransaction())
+  if (HasPendingTransaction() && !db->AbortTransaction())
     return false;
-  transaction_active_ = false;
-  tick_ = shared_tick_->load(std::memory_order_relaxed);
-  return true;
+  transaction_id_.reset();
+  tick_ = tick();
+  return !db->in_transaction();
 }
 
 bool UserDictionary::TranslateCodeToString(const Code& code, string* result) {

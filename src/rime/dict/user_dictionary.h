@@ -14,6 +14,7 @@
 #include <time.h>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <rime/common.h>
 #include <rime/component.h>
 #include <rime/dict/user_db.h>
@@ -73,13 +74,9 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
   RIME_DLL bool Reload();
   bool loaded() const;
   bool readonly() const;
-  void SetWriteOwner(bool owner) {
-    if (owner && !write_owner_)
-      tick_ = shared_tick_->load(std::memory_order_relaxed);
-    write_owner_ = owner;
-  }
+  void SetWriteOwner(bool owner) { write_owner_ = owner; }
   bool write_owner() const { return write_owner_; }
-  bool HasPendingTransaction() const { return transaction_active_; }
+  bool HasPendingTransaction() const;
 
   an<UserDictEntryCollector> Lookup(const SyllableGraph& syllable_graph,
                                     size_t start_pos,
@@ -129,8 +126,9 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
   bool AbortPendingTransaction();
 
   const string& name() const { return name_; }
+  // Queries use the same committed clock as the records in their snapshots.
   TickCount tick() const {
-    return write_owner_ ? tick_ : shared_tick_->load(std::memory_order_relaxed);
+    return shared_tick_->load(std::memory_order_relaxed);
   }
 
   RIME_DLL static an<DictEntry> CreateDictEntry(const string& key,
@@ -155,6 +153,7 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                  DfsState* state);
 
  private:
+  bool RefreshTick();
   bool WriteEntry(const DictEntry& entry,
                   int commits,
                   const string& new_entry_prefix,
@@ -172,7 +171,7 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
   bool load_attempted_ = false;
   bool load_valid_ = false;
   bool write_owner_ = true;
-  bool transaction_active_ = false;
+  std::optional<size_t> transaction_id_;
 };
 
 struct UserDictionaryConfig {
