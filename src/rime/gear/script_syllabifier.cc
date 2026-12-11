@@ -138,18 +138,23 @@ string ScriptSyllabifier::SyllableReading(SyllableId id) {
   return translator_->SyllableReading(id);
 }
 
-vector<size_t> ScriptSyllabifier::SyllableVertices(const Code& code,
-                                                   size_t begin,
-                                                   size_t end,
-                                                   const string& text) const {
+vector<size_t> ScriptSyllabifier::SyllableVertices(
+    const Code& code,
+    size_t begin,
+    size_t end,
+    const string& text,
+    size_t correction_begin,
+    size_t correction_end) const {
   vector<size_t> vertices;
   vertices.reserve(code.size() + 1);
-  vertices.push_back(start_);
+  vertices.push_back(start_ + begin);
   SyllabifyTask task{code, syllable_graph_, end,
                      [&](SyllabifyTask*, size_t, size_t, size_t next_pos) {
                        vertices.push_back(start_ + next_pos);
                      },
                      [&](SyllabifyTask*, size_t) { vertices.pop_back(); }};
+  task.correction_begin = correction_begin;
+  task.correction_end = correction_end;
   if (syllable_graph_.has_auxiliary)
     task.characters = SplitCharacters(text);
   if (!syllabify_dfs(&task, 0, begin))
@@ -220,18 +225,29 @@ bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
   return syllabify_dfs(&task, 0, phrase.start() - start_);
 }
 
-bool ScriptSyllabifier::HasCompleteCorrection(const Phrase& phrase,
-                                              size_t begin,
-                                              size_t end) const {
-  auto push = [](SyllabifyTask*, size_t, size_t, size_t) {};
-  auto pop = [](SyllabifyTask*, size_t) {};
-  SyllabifyTask task{phrase.code(), syllable_graph_, phrase.end() - start_,
-                     push, pop};
-  task.correction_begin = begin;
-  task.correction_end = end;
-  if (syllable_graph_.has_auxiliary)
-    task.characters = SplitCharacters(phrase.text());
-  return syllabify_dfs(&task, 0, phrase.start() - start_);
+vector<size_t> ScriptSyllabifier::SpellingVertices(
+    const Phrase& phrase,
+    size_t correction_begin,
+    size_t correction_end) const {
+  size_t begin = phrase.start() - start_;
+  if (const auto* sentence = dynamic_cast<const Sentence*>(&phrase)) {
+    // Recover the syllables within each word of the selected decoding.
+    // The same sentence code can also have paths across its word boundaries.
+    vector<size_t> vertices{phrase.start()};
+    for (size_t i = 0; i < sentence->size(); ++i) {
+      const auto& word = sentence->components()[i];
+      const auto end = begin + sentence->word_lengths()[i];
+      const auto part = SyllableVertices(word.code, begin, end, word.text,
+                                         correction_begin, correction_end);
+      if (part.empty())
+        return {};
+      vertices.insert(vertices.end(), part.begin() + 1, part.end());
+      begin = end;
+    }
+    return vertices;
+  }
+  return SyllableVertices(phrase.code(), begin, phrase.end() - start_,
+                          phrase.text(), correction_begin, correction_end);
 }
 
 bool ScriptSyllabifier::IsCorrection(const Code& code,
@@ -274,7 +290,6 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
 
 string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
   const auto& delimiters = translator_->delimiters();
-  const auto& display_input = raw_preedit_.empty() ? input_ : raw_preedit_;
   std::stack<size_t> lengths;
   string output;
   SyllabifyTask task{
@@ -286,7 +301,7 @@ string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
             delimiters.find(output[len - 1]) == string::npos) {
           output += delimiters.at(0);
         }
-        output.append(display_input, current_pos, next_pos - current_pos);
+        output.append(input_, current_pos, next_pos - current_pos);
         lengths.push(len);
       },
       [&](SyllabifyTask*, size_t) {

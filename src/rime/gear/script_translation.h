@@ -54,19 +54,17 @@ class ScriptTranslation : public Translation {
   const SyllableGraph& syllable_graph() const {
     return syllabifier_->syllable_graph();
   }
-  bool HasCompleteCorrection(const Phrase& phrase,
-                             size_t begin,
-                             size_t end) const {
-    return syllabifier_->HasCompleteCorrection(phrase, begin, end);
+  vector<size_t> SpellingVertices(const Phrase& phrase,
+                                  size_t begin = string::npos,
+                                  size_t end = 0) const {
+    return syllabifier_->SpellingVertices(phrase, begin, end);
   }
   void CacheAuxiliaryMatches() { syllabifier_->CacheAuxiliaryMatches(); }
   auto TakeAuxiliaryMatches() { return syllabifier_->TakeAuxiliaryMatches(); }
   an<Phrase> EvaluateCorrectionWord(Dictionary* dict,
                                     UserDictionary* user_dict,
-                                    AuxMatchProvider auxiliary);
-  void FormatCorrection(const string& input, const an<Phrase>& phrase);
-  an<Sentence> MakeCorrectionSentence(Dictionary& dict,
-                                      UserDictionary* user_dict);
+                                    AuxMatchProvider auxiliary,
+                                    bool full_word_only);
   bool Next() override;
   an<Candidate> Peek() override;
 

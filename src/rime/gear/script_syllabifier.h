@@ -34,9 +34,9 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool HasCompleteTail(const Phrase& phrase) const;
   bool HasTwoSingleLetterSyllables(const DictEntry& entry,
                                    size_t spelling_end) const;
-  bool HasCompleteCorrection(const Phrase& phrase,
-                             size_t begin,
-                             size_t end) const;
+  vector<size_t> SpellingVertices(const Phrase& phrase,
+                                  size_t correction_begin = string::npos,
+                                  size_t correction_end = 0) const;
   using AuxiliaryMatches = map<size_t, vector<AuxGraphMatch>>;
   void CacheAuxiliaryMatches() {
     auxiliary_matches_ = std::make_unique<AuxiliaryMatches>();
@@ -45,7 +45,6 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   void SetAuxiliaryLookup(AuxMatchProvider lookup) {
     syllabifier_.SetAuxiliaryLookup(std::move(lookup));
   }
-  void SetRawPreedit(const string& input) { raw_preedit_ = input; }
 
   bool CanSpellWord(const DictEntry& word, size_t begin, size_t end) const {
     return !SyllableVertices(word.code, begin, end, word.text).empty();
@@ -61,10 +60,11 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   vector<size_t> SyllableVertices(const Code& code,
                                   size_t begin,
                                   size_t end,
-                                  const string& text) const;
+                                  const string& text,
+                                  size_t correction_begin = string::npos,
+                                  size_t correction_end = 0) const;
   ScriptTranslator* translator_;
   string input_;
-  string raw_preedit_;
   size_t start_;
   size_t word_auxiliary_length_;
   Syllabifier syllabifier_;
