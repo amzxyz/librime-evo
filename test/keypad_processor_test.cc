@@ -4,6 +4,8 @@
 //
 
 #include <gtest/gtest.h>
+#include <sstream>
+#include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/context.h>
 #include <rime/engine.h>
@@ -59,6 +61,52 @@ TEST_F(KeypadProcessorTest, AutoModeAppendsToNumericInput) {
 
   EXPECT_EQ(kAccepted, processor_->ProcessKeyEvent(KeyEvent(XK_KP_2, 0)));
   EXPECT_EQ("12", engine_->context()->input());
+}
+
+TEST_F(KeypadProcessorTest, RecognizedInputKeepsTranslation) {
+  for (const string mode :
+       {"auto", "compose", "select", "no keypad processor"}) {
+    SCOPED_TRACE(mode);
+    std::istringstream definitions(R"YAML(
+engine:
+  processors: [recognizer, key_binder, speller, express_editor]
+  segmentors: [matcher, abc_segmentor, fallback_segmentor]
+  translators: [echo_translator]
+recognizer:
+  patterns:
+    numeric_command: "^Q-?[0-9]+([.][0-9]*)?$"
+key_binder:
+  bindings:
+    - {accept: KP_Decimal, send: period, when: composing}
+speller:
+  alphabet: "Q"
+)YAML");
+    auto config = std::make_unique<Config>();
+    ASSERT_TRUE(config->LoadFromStream(definitions));
+    if (mode != "no keypad processor") {
+      ASSERT_TRUE(
+          config->SetString("engine/processors/@after 0", "keypad_processor"));
+      ASSERT_TRUE(config->SetString("keypad_processor/mode", mode));
+    }
+    engine_.reset(Engine::Create());
+    engine_->ApplySchema(new Schema("keypad_command_test", config.release()));
+    auto* context = engine_->context();
+
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_Q, 0)));
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_KP_4, 0)));
+    EXPECT_EQ("Q4", context->input());
+    EXPECT_TRUE(context->HasMenu());
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_KP_Decimal, 0)));
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_KP_5, 0)));
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_BackSpace, 0)));
+    EXPECT_TRUE(engine_->ProcessKey(KeyEvent(XK_KP_6, 0)));
+    EXPECT_EQ("Q4.6", context->input());
+    ASSERT_FALSE(context->composition().empty());
+    EXPECT_TRUE(context->composition().back().HasTag("numeric_command"));
+    auto candidate = context->GetSelectedCandidate();
+    ASSERT_TRUE(candidate);
+    EXPECT_EQ("Q4.6", candidate->text());
+  }
 }
 
 TEST_F(KeypadProcessorTest, KeypadDigitsKeepLetterPrefixRaw) {

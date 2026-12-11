@@ -87,9 +87,15 @@ ProcessResult Recognizer::ProcessKeyEvent(const KeyEvent& key_event) {
     return kNoop;
   }
   int ch = key_event.keycode();
+  Context* ctx = engine_->context();
+  if (ch >= XK_KP_0 && ch <= XK_KP_9) {
+    // Give an active recognizer pattern first chance at keypad digits.
+    if (ctx->input().empty() || key_event.shift())
+      return kNoop;
+    ch = XK_0 + (ch - XK_KP_0);
+  }
   if ((use_space_ && ch == ' ') || (ch > 0x20 && ch < 0x80)) {
     // pattern matching against the input string plus the incoming character
-    Context* ctx = engine_->context();
     string input = ctx->input();
     input += static_cast<char>(ch);
     auto match = patterns_.GetMatch(input, ctx->composition());
