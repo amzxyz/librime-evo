@@ -27,6 +27,7 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   Spans Syllabify(const Phrase* phrase) override;
   string SyllableReading(SyllableId id) override;
   size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
+  void EnableNeighborRecovery() { syllabifier_.EnableNeighborRecovery(); }
   string GetPreeditString(const Phrase& cand) const;
   string GetOriginalSpelling(const Phrase& cand) const;
   bool IsCorrection(const Code& code, size_t code_length) const;

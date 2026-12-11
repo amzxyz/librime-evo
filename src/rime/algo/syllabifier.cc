@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <queue>
 #include <string_view>
+#include <tuple>
 #include <utf8.h>
 #include <boost/range/adaptor/reversed.hpp>
 #include <rime/algo/syllabifier.h>
@@ -46,6 +47,45 @@ void Syllabifier::MatchSpellingPrefixes(std::string_view input,
     if (prism.GetValue(syllable, &value))
       matches->emplace_back(Prism::Match{value, len});
   }
+}
+
+void Syllabifier::MatchNeighborSpellings(std::string_view input,
+                                         Prism& prism,
+                                         vector<Prism::Match>* matches) const {
+  const auto window = input.substr(0, prism.max_key_length());
+  string trial(window.substr(0, window.find_first_of(delimiters_)));
+  vector<Prism::Match> prefixes;
+  const auto literal_count = matches->size();
+  for (size_t i = 0; i < trial.size(); ++i) {
+    const char key = input[i];
+    if (key < 'a' || key > 'z')
+      continue;
+    for (char neighbor : KeyboardNeighbors(key)) {
+      if (neighbor < 'a' || neighbor > 'z' ||
+          delimiters_.find(neighbor) != string::npos)
+        continue;
+      trial[i] = neighbor;
+      prefixes.clear();
+      MatchSpellingPrefixes(trial, prism, &prefixes);
+      for (const auto& match : prefixes) {
+        if (match.length > i)
+          matches->push_back(match);
+      }
+    }
+    trial[i] = key;
+  }
+  auto identity = [](const Prism::Match& match) {
+    return std::tie(match.length, match.value);
+  };
+  const auto first_neighbor = matches->begin() + literal_count;
+  std::sort(first_neighbor, matches->end(), [&](const auto& a, const auto& b) {
+    return identity(a) < identity(b);
+  });
+  matches->erase(std::unique(first_neighbor, matches->end(),
+                             [&](const auto& a, const auto& b) {
+                               return identity(a) == identity(b);
+                             }),
+                 matches->end());
 }
 
 int Syllabifier::BuildSyllableGraph(const string& input,
@@ -110,6 +150,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     std::string_view current_input(input.data() + begin_pos,
                                    input.length() - begin_pos);
     MatchSpellingPrefixes(current_input, prism, &matches);
+    const size_t literal_count = matches.size();
     vector<AuxGraphMatch> aux_matches;
     if (auxiliary_lookup_) {
       // AUX suffixes follow literal prefixes. Canonicalized and corrected
@@ -139,12 +180,16 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           }
         }
       }
+    } else if (recover_neighbors_) {
+      MatchNeighborSpellings(current_input, prism, &matches);
     }
 
     size_t leading_gap = begin_pos - current_pos;
     if (!matches.empty()) {
       auto& end_vertices(graph->edges[current_pos]);
-      for (const auto& m : matches) {
+      for (size_t i = 0; i < matches.size(); ++i) {
+        const auto& m = matches[i];
+        const bool neighbor = recover_neighbors_ && i >= literal_count;
         if (m.length == 0)
           continue;
         size_t end_pos = current_pos + leading_gap + m.length;
@@ -158,7 +203,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         // readings only if the final path quality admits abbreviations.
         // Delimiter-coalesced and AUX edges can merge with another spelling.
         if (view && !keep_sequence_paths && !corrector_ &&
-            aux_matches.empty() && end_pos == begin_pos + m.length &&
+            !recover_neighbors_ && aux_matches.empty() &&
+            end_pos == begin_pos + m.length &&
             delimiters_.find(input[end_pos - 1]) == string::npos &&
             prism.HasOnlyAbbreviations(m.value, fuzzy_mask_, view)) {
           if (!(strict_spelling_ && matches_input)) {
@@ -178,15 +224,20 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         while (!accessor.exhausted()) {
           SyllableId syllable_id = accessor.syllable_id();
           EdgeProperties props(accessor.properties());
-          if (strict_spelling_ && matches_input &&
-              props.type != kNormalSpelling) {
+          if ((strict_spelling_ && matches_input &&
+               props.type != kNormalSpelling) ||
+              (recover_neighbors_ &&
+               (props.type >= kAbbreviation || props.is_correction ||
+                (neighbor &&
+                 (props.type != kNormalSpelling || props.fuzzy_mask))))) {
             // disqualify weak spelling or abbreviation as single word
           } else {
             props.end_pos = end_pos;
             // add a syllable with properties to the edge's
             // spelling-to-syllable map
-            if (corrector_ && exact_match_syllables.find(m.value) ==
-                                  exact_match_syllables.end()) {
+            if (neighbor ||
+                (corrector_ && exact_match_syllables.find(m.value) ==
+                                   exact_match_syllables.end())) {
               props.is_correction = true;
               props.credibility = kCorrectionCredibility;
             }
@@ -198,7 +249,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
             }
             // let end_vertex_type be the best (smaller) type of spelling
             // that ends at the vertex
-            if (end_vertex_type > props.type && !props.is_correction) {
+            if (end_vertex_type > props.type &&
+                (!props.is_correction || neighbor)) {
               end_vertex_type = props.type;
             }
           }
@@ -326,7 +378,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     good.insert(i);
   }
 
-  if (!keep_sequence_paths && enable_completion_ && farthest < input.length() &&
+  if (!keep_sequence_paths && !recover_neighbors_ && enable_completion_ &&
+      farthest < input.length() &&
       AddCompletions(input, farthest, prism, view, graph))
     farthest = input.length();
 

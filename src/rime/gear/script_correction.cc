@@ -279,7 +279,9 @@ an<Phrase> ScriptTranslation::EvaluateCorrectionWord(Dictionary* dict,
                                                      AuxMatchProvider auxiliary,
                                                      bool full_word_only) {
   syllabifier_->SetAuxiliaryLookup(std::move(auxiliary));
-  const bool found = Evaluate(dict, user_dict, nullptr, full_word_only);
+  const bool found = Evaluate(
+      dict, user_dict, nullptr,
+      full_word_only ? LookupPurpose::kFullWord : LookupPurpose::kOrdinary);
   syllabifier_->SetAuxiliaryLookup({});
   if (!found || !PrepareCandidate())
     return nullptr;
@@ -289,7 +291,64 @@ an<Phrase> ScriptTranslation::EvaluateCorrectionWord(Dictionary* dict,
              : nullptr;
 }
 
+an<Phrase> ScriptTranslation::RecoverFullInput(Dictionary* dict,
+                                               UserDictionary* user_dict) {
+  if (!Evaluate(dict, user_dict, nullptr, LookupPurpose::kNeighborRecovery))
+    return nullptr;
+  auto phrase = ExactPhrase(Peek());
+  if (!phrase || phrase->end() != end_of_input_)
+    return nullptr;
+
+  const auto& code = phrase->code();
+  const auto vertices = SpellingVertices(*phrase);
+  if (vertices.size() != code.size() + 1)
+    return nullptr;
+  const auto& edges = syllable_graph().edges;
+  size_t literal = 0;
+  for (size_t i = 0; i < code.size(); ++i) {
+    const auto& props =
+        edges.at(vertices[i] - start_).at(vertices[i + 1] - start_).at(code[i]);
+    literal += !props.is_correction;
+  }
+  // A complete fallback still needs more typed syllables than repairs.
+  return literal > code.size() - literal ? phrase : nullptr;
+}
+
 an<Translation> ScriptTranslator::ApplyKeyCorrection(
+    const string& input,
+    size_t start,
+    ScriptTranslation& original,
+    an<Translation> ordinary,
+    UserDictionary* user_dict,
+    const DictTextFilter& charset) {
+  const auto parsed = original.syllable_graph().interpreted_length;
+  if (parsed < input.size() &&
+      IsOpenSyllable(input, parsed, delimiters(), *dict_))
+    return ordinary;
+  auto local = ApplyLocalKeyCorrection(input, start, original,
+                                       std::move(ordinary), user_dict, charset);
+  if (!max_sentences_ || parsed == input.size())
+    return local;
+  const auto end = start + input.size();
+  auto first = local ? ExactPhrase(local->Peek()) : nullptr;
+  if (first && first->end() == end)
+    return local;
+  if (std::none_of(input.begin(), input.end(),
+                   [](char key) { return key >= 'a' && key <= 'z'; }))
+    return local;
+
+  // When a one-key repair cannot reach the end, decode the complete input
+  // against one graph of literal and neighboring spellings.
+  auto recovery = New<ScriptTranslation>(
+      this, nullptr, poet_.get(), input, start, end, max_sentences_,
+      sentence_cutoff_threshold_, direct_aux_mode_ == DirectAuxMode::kChar,
+      string{}, charset);
+  if (auto candidate = recovery->RecoverFullInput(dict_.get(), user_dict))
+    return New<DistinctTranslation>(New<UniqueTranslation>(candidate) + local);
+  return local;
+}
+
+an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     const string& input,
     size_t start,
     ScriptTranslation& original,
@@ -311,11 +370,9 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     return ordinary;
   if (full && raw->code().size() < 2)
     return ordinary;
-  if (!full && (!has_gap || IsOpenSyllable(input, graph.interpreted_length,
-                                           delimiters(), *dict_))) {
+  if (!full && !has_gap) {
     return ordinary;
   }
-
   const auto words = OriginalWords(raw);
   vector<size_t> vertices{start};
   if (raw)

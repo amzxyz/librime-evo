@@ -34,10 +34,7 @@ class ScriptTranslation : public Translation {
   bool Evaluate(Dictionary* dict,
                 UserDictionary* user_dict,
                 SentenceWindow* window = nullptr);
-  bool Evaluate(Dictionary* dict,
-                UserDictionary* user_dict,
-                SentenceWindow* window,
-                bool full_words_only);
+  an<Phrase> RecoverFullInput(Dictionary* dict, UserDictionary* user_dict);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }
@@ -69,6 +66,11 @@ class ScriptTranslation : public Translation {
   an<Candidate> Peek() override;
 
  protected:
+  enum class LookupPurpose { kOrdinary, kFullWord, kNeighborRecovery };
+  bool Evaluate(Dictionary* dict,
+                UserDictionary* user_dict,
+                SentenceWindow* window,
+                LookupPurpose purpose);
   bool CheckEmpty();
   size_t word_auxiliary_length() const {
     return word_auxiliary_ ? word_auxiliary_->code.size() : 0;

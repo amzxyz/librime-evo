@@ -106,6 +106,7 @@ class Syllabifier {
                              Prism& prism,
                              vector<Prism::Match>* matches) const;
   RIME_DLL void EnableCorrection(Corrector* corrector);
+  void EnableNeighborRecovery() { recover_neighbors_ = true; }
   void SetFuzzyMask(uint32_t mask) { fuzzy_mask_ = mask; }
   void SetAuxiliaryLookup(AuxMatchProvider lookup) {
     auxiliary_lookup_ = std::move(lookup);
@@ -119,6 +120,9 @@ class Syllabifier {
                       SyllableGraph* graph) const;
   void CheckOverlappedSpellings(SyllableGraph* graph, size_t start, size_t end);
   void Transpose(SyllableGraph* graph);
+  void MatchNeighborSpellings(std::string_view input,
+                              Prism& prism,
+                              vector<Prism::Match>* matches) const;
 
   string delimiters_;
   bool enable_completion_ = false;
@@ -126,6 +130,7 @@ class Syllabifier {
   uint32_t fuzzy_mask_ = 0;
   Projection* canonicalizer_ = nullptr;
   Corrector* corrector_ = nullptr;
+  bool recover_neighbors_ = false;
   AuxMatchProvider auxiliary_lookup_;
 };
 

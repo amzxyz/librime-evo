@@ -486,6 +486,56 @@ TEST_F(ScriptCorrectionModelTest, GapRepairKeepsTheUnchangedSuffix) {
   EXPECT_EQ("mz tj iu le", first->preedit());
 }
 
+class ScriptCorrectionSentenceRecoveryTest : public ScriptCorrectionTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(清晨	ab cd	1000
+山谷	ef gh	1000
+起雾	ij kl	1000
+午后	mn op	1000
+散了	qr st	1000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionSentenceRecoveryTest, RepairsSeveralSpellingGaps) {
+  const string input = "abcsefgjijllmnooqrst";
+  Open(false);
+  engine_->context()->set_input(input);
+  EXPECT_FALSE(CandidateAt(0));
+
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("abcdefghijklmnopqrst");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("清晨山谷起雾午后散了", CandidateAt(0)->text());
+
+  context->set_input(input);
+  const auto first = CandidateAt(0);
+  ASSERT_TRUE(first);
+  EXPECT_EQ("清晨山谷起雾午后散了", first->text());
+  EXPECT_EQ(input.size(), first->end());
+  EXPECT_EQ("ab cs ef gj ij ll mn oo qr st", first->preedit());
+  EXPECT_EQ(input, context->input());
+}
+
+TEST_F(ScriptCorrectionSentenceRecoveryTest, RequiresACompleteSpellingPath) {
+  Open(true);
+  for (const string input : {"abcsefgjijllmnooqrs", "abcsefgjijllmnooqrsst"}) {
+    engine_->context()->set_input(input);
+    for (size_t i = 0; auto candidate = CandidateAt(i); ++i)
+      EXPECT_NE("清晨山谷起雾午后散了", candidate->text());
+  }
+}
+
+TEST_F(ScriptCorrectionSentenceRecoveryTest, KeepsAMajorityOfTypedSyllables) {
+  Open(true);
+  const string input = "ancsedgjikllmnooqrst";
+  engine_->context()->set_input(input);
+  const auto first = CandidateAt(0);
+  EXPECT_FALSE(first && first->end() == input.size());
+}
+
 class ScriptCorrectionWordBoundaryTest : public ScriptCorrectionModelTest {
  protected:
   const char* Entries() const override {

@@ -143,13 +143,17 @@ void ScriptTranslation::RankUserPhrases(Dictionary& dictionary,
 bool ScriptTranslation::Evaluate(Dictionary* dict,
                                  UserDictionary* user_dict,
                                  SentenceWindow* window) {
-  return Evaluate(dict, user_dict, window, false);
+  return Evaluate(dict, user_dict, window, LookupPurpose::kOrdinary);
 }
 
 bool ScriptTranslation::Evaluate(Dictionary* dict,
                                  UserDictionary* user_dict,
                                  SentenceWindow* window,
-                                 bool full_words_only) {
+                                 LookupPurpose purpose) {
+  const bool full_words_only = purpose == LookupPurpose::kFullWord;
+  const bool recover_neighbors = purpose == LookupPurpose::kNeighborRecovery;
+  if (recover_neighbors)
+    syllabifier_->EnableNeighborRecovery();
   size_t consumed =
       syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
   const auto& syllable_graph = syllabifier_->syllable_graph();
@@ -163,7 +167,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
           : FindAmbiguousInitialRuns(syllable_graph);
   const bool allow_prediction = ambiguous_runs.empty();
   const auto lookup_end = WordLookupEnd(syllable_graph, 0, ambiguous_runs);
-  if (full_words_only && (start_ + consumed != end_of_input_ || lookup_end))
+  if (purpose != LookupPurpose::kOrdinary &&
+      (start_ + consumed != end_of_input_ || lookup_end))
     return false;
   if (!lookup_end)
     ambiguous_runs.clear();
@@ -171,7 +176,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
                           ? PrefixForLookup(syllable_graph, 0, lookup_end)
                           : SyllableGraph{};
   const auto& lookup_graph = lookup_end ? prefix : syllable_graph;
-  bool predict_word = !word_auxiliary_ && allow_prediction &&
+  bool predict_word = !recover_neighbors && !word_auxiliary_ &&
+                      allow_prediction &&
                       translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 

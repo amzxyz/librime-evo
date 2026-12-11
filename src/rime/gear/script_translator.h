@@ -115,6 +115,12 @@ class ScriptTranslator : public Translator,
                                      an<Translation> ordinary,
                                      UserDictionary* user_dict,
                                      const DictTextFilter& charset);
+  an<Translation> ApplyLocalKeyCorrection(const string& input,
+                                          size_t start,
+                                          ScriptTranslation& original,
+                                          an<Translation> ordinary,
+                                          UserDictionary* user_dict,
+                                          const DictTextFilter& charset);
   an<Translation> QueryDirectWordAuxiliary(const string& input,
                                            size_t start,
                                            const DictTextFilter& charset);
