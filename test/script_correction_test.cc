@@ -296,6 +296,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       ++shared_context_queries;
     if (context == "安" && word == "排")
       return 30.0;
+    if (context == "看书" && word == "呀")
+      return LookupExactCollocation("书", "呀").value_or(-6.0);
     if (context == "逻辑" && word == "服用") {
       ++unsupported_supplement_queries;
       return 8.8;  // A strong partial or rear match is not a full-key hit.
@@ -335,6 +337,12 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
     const string text = context + word;
     if (text == "安神时间" || text == "纸飞机翼检验")
       return 12.0;
+    if (text == "借书" || text == "借书呀" || text == "挺起来")
+      return 9.0;
+    if (text == "打算借书")
+      return 10.0;
+    if (text == "书呀")
+      return -3.0;
     if (text == "没演出了" || text == "没删除了")
       return 10.0;
     if (text == "例行检查" || text == "行检察")
@@ -490,6 +498,16 @@ class ScriptCorrectionWordBoundaryTest : public ScriptCorrectionModelTest {
 紧	jk	1000
 纸飞机翼	vi fz ji jl	1000
 检验	jx yj	3000
+看	kz	100
+书	sy	100
+呀	ya	100
+借书	lz sy	1000
+打算	ds sj	1000
+听	tc	100
+起	qi	100
+来	li	100
+起来	qi li	5000
+挺起	yc qi	1000
 )YAML";
   }
 };
@@ -519,6 +537,52 @@ TEST_F(ScriptCorrectionWordBoundaryTest,
   ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("纸飞机翼检验", CandidateAt(0)->text());
   EXPECT_EQ("纸飞机紧检验", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionWordBoundaryTest,
+       LocalCorrectionThatCutsALooseRunStaysSecondary) {
+  Open(false);
+  engine_->context()->set_input("kzsyya");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("看书呀", CandidateAt(0)->text());
+
+  Open(true);
+  engine_->context()->set_input("kzsyya");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("看书呀", CandidateAt(0)->text());
+  EXPECT_EQ("借书呀", CandidateAt(1)->text());
+
+  engine_->context()->set_input("dssjkzsyya");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("打算看书呀", CandidateAt(0)->text());
+  EXPECT_EQ("打算借书呀", CandidateAt(1)->text());
+
+  engine_->context()->set_input("kzsy");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("借书", CandidateAt(0)->text());
+
+  engine_->context()->set_input("dssjkzsy");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("打算借书", CandidateAt(0)->text());
+}
+
+TEST_F(ScriptCorrectionWordBoundaryTest,
+       LocalCorrectionLeavingAWordFragmentStaysSecondary) {
+  Open(false);
+  engine_->context()->set_input("tcqili");
+  auto raw = As<Sentence>(CandidateAt(0));
+  ASSERT_TRUE(raw);
+  ASSERT_EQ(2u, raw->components().size());
+  EXPECT_EQ("起来", raw->components().back().text);
+
+  Open(true);
+  engine_->context()->set_input("tcqili");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("听起来", CandidateAt(0)->text());
+  EXPECT_EQ("挺起来", CandidateAt(1)->text());
 }
 
 class ScriptCorrectionRankingTest : public ScriptCorrectionModelTest {

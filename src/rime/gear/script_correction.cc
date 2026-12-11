@@ -460,6 +460,13 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   const auto preceding = has_model ? GetPrecedingText(start) : string();
   for (const auto& window : windows) {
     const bool whole = full && window.first == 0 && window.end == syllables;
+    // A better collocation can suggest a local word without accounting for
+    // the rest of the same run of single-character words.
+    const bool cuts_loose_run =
+        full &&
+        ((window.first > 0 && loose[window.first - 1] && loose[window.first]) ||
+         (window.end < syllables && loose[window.end - 1] &&
+          loose[window.end]));
     std::optional<OriginalContext> context;
     string trial =
         input.substr(window.begin_pos, window.end_pos - window.begin_pos);
@@ -550,9 +557,15 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
           word->weight() - (preserves_words ? context->weight : 0.0);
       if (full && !whole && gain < 0.0)
         continue;
-      auto rank =
-          std::make_tuple(!full || (near_loose && gain > 0.0), preserves_words,
-                          gain, word->code().size(), dictionary_gain);
+      // Retaining part of a word is enough for a fallback. To take first
+      // place, the repair must also leave its neighbors as words.
+      const bool leaves_single_character =
+          (context->left_piece && IsSingleCharacter(*context->left_piece)) ||
+          (context->right_piece && IsSingleCharacter(*context->right_piece));
+      const bool promote =
+          !full || (!cuts_loose_run && !leaves_single_character && gain > 0.0);
+      auto rank = std::make_tuple(promote, preserves_words, gain,
+                                  word->code().size(), dictionary_gain);
       if (!best || rank > best->rank)
         best =
             Match{window, *context, std::move(word), std::move(spelling), rank};
