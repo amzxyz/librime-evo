@@ -50,6 +50,13 @@ class Poet {
   bool SupportsCorrection(const Sentence& sentence,
                           const string& preceding_text,
                           std::pair<size_t, size_t> correction) const;
+  bool HasWiderCorrectionContext(const Phrase& original,
+                                 const Sentence& corrected) const;
+  bool PrefersCorrectionInContext(const Phrase& corrected,
+                                  const Phrase& original,
+                                  const DictEntry& original_word,
+                                  const string& preceding_text,
+                                  double minimum_gain) const;
   enum class CorrectionRank { kUnsupported, kSupported, kPreferred };
   CorrectionRank RankCorrection(const Phrase& corrected,
                                 const Phrase& original,

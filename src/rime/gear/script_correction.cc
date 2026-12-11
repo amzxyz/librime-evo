@@ -261,20 +261,17 @@ bool IsTwoCharacters(const an<Sentence>& sentence) {
                      });
 }
 
-double DictionaryCostAtEdit(const Sentence& original,
-                            const Phrase& corrected,
-                            size_t position) {
+const DictEntry* WordAt(const Phrase& phrase, size_t position) {
+  const auto* sentence = dynamic_cast<const Sentence*>(&phrase);
+  if (!sentence)
+    return &phrase.entry();
   size_t end = 0;
-  for (size_t i = 0; i < original.size(); ++i) {
-    end += original.word_lengths()[i];
-    if (position < end) {
-      const auto& word = original.components()[i];
-      return word.code.size() > 1
-                 ? std::max(0.0, word.weight - corrected.weight())
-                 : 0.0;
-    }
+  for (size_t i = 0; i < sentence->size(); ++i) {
+    end += sentence->word_lengths()[i];
+    if (position < end)
+      return &sentence->components()[i];
   }
-  return 0.0;
+  return nullptr;
 }
 
 double DictionaryWeight(const Sentence& sentence) {
@@ -380,6 +377,48 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   const auto original_sentence = As<Sentence>(original_phrase);
   const bool weak_original = IsTwoCharacters(original_sentence);
   const double minimum_gain = kNeighborCost + kPromotionMargin;
+  auto rank_correction = [&](const Phrase& candidate, const KeyEdit& edit) {
+    using Rank = Poet::CorrectionRank;
+    const bool is_dictionary_word = IsWord(candidate);
+    if (!original_phrase)
+      return is_dictionary_word ? Rank::kPreferred : Rank::kUnsupported;
+
+    const bool weak_pair =
+        weak_original && is_dictionary_word && candidate.code().size() == 2;
+    if (!has_model && !weak_pair)
+      return Rank::kUnsupported;
+
+    const auto* word = WordAt(*original_phrase, edit.begin);
+    const bool is_multi_syllable = word && word->code.size() > 1;
+    const bool complete = (weak_pair || is_multi_syllable) &&
+                          original.HasCompleteCorrection(
+                              *original_phrase, edit.begin, edit.end());
+    if (weak_pair && !complete)
+      return Rank::kPreferred;
+    if (!has_model)
+      return Rank::kUnsupported;
+    if (!is_multi_syllable || !complete)
+      return poet_->RankCorrection(candidate, *original_phrase, minimum_gain,
+                                   weak_pair);
+
+    // A complete dictionary word is evidence for the keys the user typed.
+    // A correction must beat it in the same context of complete words.
+    double required_gain = minimum_gain;
+    if (const auto* replacement = WordAt(candidate, edit.begin))
+      required_gain += std::max(0.0, word->weight - replacement->weight);
+    if (poet_->PrefersCorrectionInContext(candidate, *original_phrase, *word,
+                                          GetPrecedingText(start),
+                                          required_gain))
+      return Rank::kPreferred;
+    if (is_dictionary_word)
+      return Rank::kSupported;
+
+    // Shorter model matches can still support a secondary sentence.
+    return poet_->RankCorrection(candidate, *original_phrase, minimum_gain) ==
+                   Rank::kUnsupported
+               ? Rank::kUnsupported
+               : Rank::kSupported;
+  };
   auto is_correction = [&](const ScriptTranslation& translation,
                            const an<Phrase>& phrase, const KeyEdit& edit) {
     return phrase && (!first || phrase->text() != first->text()) &&
@@ -412,28 +451,8 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
       continue;
 
     const double score = candidate->weight() - kNeighborCost;
-    bool promote = !original_phrase;
-    const bool weak_pair = weak_original && candidate->code().size() == 2;
-    if (weak_pair) {
-      promote = !original.HasCompleteCorrection(*original_phrase, edit.begin,
-                                                edit.end());
-    }
-    if (!promote && has_model) {
-      double required_gain = minimum_gain;
-      if (original_sentence &&
-          DictionaryWeight(*original_sentence) > candidate->weight()) {
-        // Unchanged words outside the edit do not dilute the evidence for
-        // the dictionary word that the correction would replace.
-        const double cost =
-            DictionaryCostAtEdit(*original_sentence, *candidate, edit.begin);
-        if (cost > 0.0 && original.HasCompleteCorrection(
-                              *original_phrase, edit.begin, edit.end()))
-          required_gain += cost;
-      }
-      promote =
-          poet_->RankCorrection(*candidate, *original_phrase, required_gain,
-                                weak_pair) == Poet::CorrectionRank::kPreferred;
-    }
+    const bool promote =
+        rank_correction(*candidate, edit) == Poet::CorrectionRank::kPreferred;
     if (!best || std::tie(promote, score) > std::tie(best_first, best_score)) {
       best = std::move(candidate);
       best_translation = std::move(translation);
@@ -447,18 +466,20 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     auto sentence =
         sentence_translation->MakeCorrectionSentence(*dict_, user_dict);
     if (is_correction(*sentence_translation, sentence, *sentence_edit)) {
-      const auto rank =
-          original_phrase
-              ? poet_->RankCorrection(*sentence, *original_phrase, minimum_gain)
-              : Poet::CorrectionRank::kUnsupported;
+      const auto rank = rank_correction(*sentence, *sentence_edit);
       const bool promote = rank == Poet::CorrectionRank::kPreferred;
       const bool improves_dictionary_path =
           rank == Poet::CorrectionRank::kSupported && original_sentence &&
           DictionaryWeight(*sentence) > DictionaryWeight(*original_sentence);
-      if (promote || improves_dictionary_path ||
-          poet_->SupportsCorrection(
-              *sentence, GetPrecedingText(start),
-              {start + sentence_edit->begin, start + sentence_edit->end()})) {
+      const bool has_secondary_evidence =
+          !promote &&
+          (improves_dictionary_path ||
+           poet_->SupportsCorrection(
+               *sentence, GetPrecedingText(start),
+               {start + sentence_edit->begin, start + sentence_edit->end()}));
+      if (promote || (has_secondary_evidence &&
+                      (!original_phrase || !poet_->HasWiderCorrectionContext(
+                                               *original_phrase, *sentence)))) {
         best = std::move(sentence);
         best_translation = std::move(sentence_translation);
         best_first = promote;

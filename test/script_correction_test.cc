@@ -241,6 +241,13 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
     }
     if (context == "逻辑服" && word == "用")
       return 1.0;  // Ordinary scoring can back off to the key "服用".
+    if (context + word == "例行检察" || context + word == "例行检查时")
+      return 7.0;  // Back off to "行检察" or "例行检查".
+    if (context + word == "例行检察时")
+      return 1.0;  // Back off to "行检察时".
+    if ((context == "汇" && word.rfind("报安", 0) == 0) ||
+        (context == "汇报" && word.rfind("安排", 0) == 0))
+      return 8.0;  // Back off to "汇报安" or "报安排".
     if (context == "电子" && word.rfind("稿", 0) == 0)
       return 8.0;
     if (context == "常" && word.rfind("用", 0) == 0)
@@ -267,15 +274,22 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
     const string text = context + word;
     if (text == "没演出了" || text == "没删除了")
       return 10.0;
+    if (text == "例行检查" || text == "行检察")
+      return 7.0;
+    if (text == "行检察时")
+      return 1.0;
     if (context == "联" && (word == "系" || word == "谈"))
       return -5.5;
     if (!context.empty() && !word.empty() &&
         (text == "电子稿" || text == "过校对" || text == "应校对"))
       return 8.0;
-    if (text == "稿转换" || text == "抓紧")
+    if (text == "稿转换" || text == "抓紧" || text == "联席" ||
+        text == "联席会议")
       return 8.0;
     if (text == "过转换" || text == "抓点")
       return 1.0;
+    if (text == "汇报安" || text == "报安排")
+      return 8.0;
     if (text == "专用项")
       return -0.9;
     if (text == "专用组")
@@ -319,6 +333,10 @@ class ScriptCorrectionModelTest : public ScriptCorrectionTest {
     return R"YAML(没删除	mz uj iu	100
 没演出	mz yj iu	100
 了	le	100
+例行	li xy	1000
+检查	ji ca	100
+检察	ji cs	110
+时	si	1000
 )YAML";
   }
 
@@ -366,6 +384,26 @@ TEST_F(ScriptCorrectionModelTest, EqualModelScoresKeepTheOriginalSentence) {
   EXPECT_EQ("没演出了", second->text());
 }
 
+TEST_F(ScriptCorrectionModelTest, LongerOriginalContextRejectsACorrection) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("lixyjica");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("例行检查", CandidateAt(0)->text());
+  for (size_t i = 1; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("例行检察", candidate->text());
+}
+
+TEST_F(ScriptCorrectionModelTest, EqualContextKeepsTheCorrectedAlternative) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("lixyjicasi");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("例行检查时", CandidateAt(0)->text());
+  EXPECT_EQ("例行检察时", CandidateAt(1)->text());
+}
+
 TEST_F(ScriptCorrectionModelTest, ModelSentenceCanFillAnEmptyMenu) {
   Open(false);
   engine_->context()->set_input("mztjiule");
@@ -401,12 +439,18 @@ class ScriptCorrectionRankingTest : public ScriptCorrectionModelTest {
 器	qi	100
 后	hz	100
 抓点	ca do	1000
-抓紧	ca di	1000
+抓紧	ca di	10000
 常用	wh bo	300000
 项	xk	60000
 组	zu	60000
 专用项	eh bo xk	100
 专用组	eh bo zu	120
+练习	ly xi	1000
+联席	ly xo	25
+会议	hv yi	1000
+回访	hr fj	1000
+汇报	hr fk	3000
+安排	an pl	2000
 )YAML";
   }
 };
@@ -482,13 +526,14 @@ TEST_F(ScriptCorrectionRankingTest,
     EXPECT_NE("原作校对", candidate->text());
 }
 
-TEST_F(ScriptCorrectionRankingTest, StrongerModelEvidenceCanPromoteAWord) {
+TEST_F(ScriptCorrectionRankingTest,
+       IsolatedModelHitCannotReplaceACompleteWord) {
   Open(true);
   engine_->context()->set_input("cado");
   ASSERT_TRUE(CandidateAt(0));
   ASSERT_TRUE(CandidateAt(1));
-  EXPECT_EQ("抓紧", CandidateAt(0)->text());
-  EXPECT_EQ("抓点", CandidateAt(1)->text());
+  EXPECT_EQ("抓点", CandidateAt(0)->text());
+  EXPECT_EQ("抓紧", CandidateAt(1)->text());
 }
 
 TEST_F(ScriptCorrectionRankingTest,
@@ -510,6 +555,60 @@ TEST_F(ScriptCorrectionRankingTest,
   ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("专用组", CandidateAt(0)->text());
   EXPECT_EQ("常用组", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       MoreFrequentExactWordKeepsFirstPlaceWithAnIsolatedModelHit) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("lyxi");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("练习", CandidateAt(0)->text());
+  EXPECT_EQ("联席", CandidateAt(1)->text());
+
+  context->set_input("lyxo");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("联席", CandidateAt(0)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       PartialModelMatchCannotReplaceACompleteWordInASentence) {
+  CorrectionTestGrammar model;
+  EXPECT_FALSE(model.LookupExactCollocation("汇报", "安排"));
+  EXPECT_GT(model.Query("汇报", "安排", false),
+            model.Query("回访", "安排", false));
+  Open(false);
+  engine_->context()->set_input("hrfjanpl");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("回访安排", CandidateAt(0)->text());
+
+  Open(true);
+  engine_->context()->set_input("hrfjanpl");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("回访安排", CandidateAt(0)->text());
+  EXPECT_EQ("汇报安排", CandidateAt(1)->text());
+
+  engine_->context()->set_input("hrfkanpl");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("汇报安排", CandidateAt(0)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest,
+       SentenceContextCanPromoteTheSameCorrection) {
+  Open(true);
+  engine_->context()->set_input("lyxihvyi");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("联席会议", CandidateAt(0)->text());
+  EXPECT_EQ("练习会议", CandidateAt(1)->text());
+
+  engine_->context()->set_input("lyxihvyihz");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("联席会议后", CandidateAt(0)->text());
+  EXPECT_EQ("练习会议后", CandidateAt(1)->text());
 }
 
 TEST_F(ScriptCorrectionModelTest, ModelEvidenceMustOverlapTheCorrectedKey) {

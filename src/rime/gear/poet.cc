@@ -408,6 +408,124 @@ bool HasChangedWindow(const string& primary,
 
 }  // namespace
 
+bool Poet::HasWiderCorrectionContext(const Phrase& original,
+                                     const Sentence& corrected) const {
+  const auto* model =
+      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
+  if (!model || !model->HasExactCollocationModel())
+    return false;
+
+  const auto& raw = original.text();
+  const auto& text = corrected.text();
+  const auto raw_offsets = TextOffsets(raw);
+  const auto offsets = TextOffsets(text);
+  if (offsets.size() != raw_offsets.size())
+    return false;
+  const size_t length = offsets.size() - 1;
+  auto unchanged = [&](size_t i) {
+    return raw.compare(raw_offsets[i], raw_offsets[i + 1] - raw_offsets[i],
+                       text, offsets[i], offsets[i + 1] - offsets[i]) == 0;
+  };
+  size_t first_change = 0;
+  while (first_change < length && unchanged(first_change))
+    ++first_change;
+  size_t end_change = length;
+  while (end_change > first_change && unchanged(end_change - 1))
+    --end_change;
+  const size_t changed_length = end_change - first_change;
+  const size_t max_span =
+      std::min(length, static_cast<size_t>(std::max(0, collocation_span_)));
+  if (!changed_length || changed_length >= max_span)
+    return false;
+
+  const double fallback = grammar_->Query({}, {}, false);
+  for (size_t span = max_span; span > changed_length; --span) {
+    // Compare exact windows at the same positions. Each covers all changes
+    // and at least one unchanged character beside them.
+    const size_t first_start = end_change > span ? end_change - span : 0;
+    const size_t last_start = std::min(first_change, length - span);
+    auto has_match = [&](const string& value, const vector<size_t>& positions) {
+      for (size_t start = first_start; start <= last_start; ++start) {
+        const size_t left = positions[start];
+        const size_t middle = positions[start + span / 2];
+        const size_t right = positions[start + span];
+        const auto score =
+            model->LookupExactCollocation(value.substr(left, middle - left),
+                                          value.substr(middle, right - middle));
+        if (score && *score > fallback)
+          return true;
+      }
+      return false;
+    };
+    if (has_match(text, offsets))
+      return false;
+    if (has_match(raw, raw_offsets))
+      return true;
+  }
+  return false;
+}
+
+bool Poet::PrefersCorrectionInContext(const Phrase& corrected,
+                                      const Phrase& original,
+                                      const DictEntry& original_word,
+                                      const string& preceding_text,
+                                      double minimum_gain) const {
+  const auto* model =
+      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
+  if (!model || !model->HasExactCollocationModel())
+    return false;
+
+  size_t begin = 0;
+  string left = preceding_text;
+  string right;
+  if (const auto* sentence = dynamic_cast<const Sentence*>(&original)) {
+    const auto& words = sentence->components();
+    auto it = words.begin();
+    for (; it != words.end() && &*it != &original_word; ++it)
+      begin += it->text.size();
+    if (it == words.end())
+      return false;
+    if (it != words.begin())
+      left = std::prev(it)->text;
+    if (std::next(it) != words.end())
+      right = std::next(it)->text;
+  }
+  if (left.empty() && right.empty())
+    return false;
+
+  const auto& raw = original.text();
+  const auto& text = corrected.text();
+  const size_t end = begin + original_word.text.size();
+  const size_t suffix_size = raw.size() - end;
+  if (text.size() <= begin + suffix_size ||
+      text.compare(0, begin, raw, 0, begin) != 0 ||
+      text.compare(text.size() - suffix_size, suffix_size, raw, end,
+                   suffix_size) != 0)
+    return false;
+
+  const string replacement =
+      text.substr(begin, text.size() - suffix_size - begin);
+  const double fallback = grammar_->Query({}, {}, false);
+  auto score = [&](const string& word) {
+    double best = fallback;
+    auto consider = [&](const string& context, const string& next) {
+      const auto match = model->LookupExactCollocation(context, next);
+      if (match)
+        best = std::max(best, *match);
+    };
+    if (!left.empty())
+      consider(left, word);
+    if (!right.empty())
+      consider(word, right);
+    if (!left.empty() && !right.empty())
+      consider(left + word, right);
+    return best;
+  };
+  const double corrected_score = score(replacement);
+  return corrected_score > fallback + minimum_gain &&
+         corrected_score > score(original_word.text) + minimum_gain;
+}
+
 Poet::CorrectionRank Poet::RankCorrection(const Phrase& corrected,
                                           const Phrase& original,
                                           double minimum_gain,
