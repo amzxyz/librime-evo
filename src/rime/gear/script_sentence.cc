@@ -5,6 +5,7 @@
 #include <rime/gear/script_sentence.h>
 #include <algorithm>
 #include <iterator>
+#include <tuple>
 #include <rime/gear/script_translation.h>
 #include <rime/gear/script_translator.h>
 
@@ -125,29 +126,63 @@ SyllableGraph PrefixForLookup(const SyllableGraph& graph,
   return slice;
 }
 
-template <class QueryResult>
-void ScriptTranslation::EnrollEntries(
-    map<int, DictEntryList>& entries_by_end_pos,
-    const an<QueryResult>& query_result,
-    bool auxiliary_fallback) {
-  if (query_result) {
-    for (auto& y : *query_result) {
-      DictEntryList& homophones = entries_by_end_pos[y.first];
-      if (auxiliary_fallback && !homophones.empty() &&
-          !homophones.front()->abbreviated_auxiliary)
-        continue;
-      while (homophones.size() <
-                 static_cast<size_t>(translator_->max_homophones()) &&
-             !y.second.exhausted()) {
-        if (!auxiliary_fallback && y.second.Peek()->abbreviated_auxiliary)
-          break;
-        homophones.push_back(y.second.Peek());
-        if (!y.second.Next())
-          break;
-      }
-    }
+namespace {
+
+auto WordReading(const DictEntry& entry) {
+  return std::tie(entry.text, entry.code);
+}
+
+bool PreferSentenceWord(const an<DictEntry>& a, const an<DictEntry>& b) {
+  if (a->abbreviated_auxiliary != b->abbreviated_auxiliary)
+    return !a->abbreviated_auxiliary;
+  if (a->weight != b->weight)
+    return a->weight > b->weight;
+  return WordReading(*a) < WordReading(*b);
+}
+
+void CollectHomophones(DictEntryList& words,
+                       DictEntryIterator* fixed,
+                       UserDictEntryIterator* users,
+                       size_t limit) {
+  if (words.size() >= limit)
+    return;
+  // The menu positions pinned words before lookup returns. A pin applies to
+  // that menu; the sentence model needs the underlying lexical weights.
+  if (users) {
+    auto& entries = users->entries();
+    if (!std::is_sorted(entries.begin(), entries.end(), PreferSentenceWord))
+      std::stable_sort(entries.begin(), entries.end(), PreferSentenceWord);
+  }
+  auto entry = fixed ? fixed->Peek() : nullptr;
+  auto user = users ? users->Peek() : nullptr;
+  const bool merge = limit > 1 && entry && user;
+  auto by_reading = [](const DictEntry* a, const DictEntry* b) {
+    return WordReading(*a) < WordReading(*b);
+  };
+  set<const DictEntry*, decltype(by_reading)> seen(by_reading);
+  auto advance = [](auto* source) -> an<DictEntry> {
+    return source && source->Next() ? source->Peek() : nullptr;
+  };
+  while (entry || user) {
+    const bool use_user = user && (!entry || PreferSentenceWord(user, entry));
+    const auto& next = use_user ? user : entry;
+    // Weak AUX matches are eligible only if neither source has a normal word.
+    if (next->abbreviated_auxiliary && !words.empty() &&
+        !words.front()->abbreviated_auxiliary)
+      break;
+    // A learned copy and its fixed word occupy one search slot.
+    if (!merge || seen.insert(next.get()).second)
+      words.push_back(next);
+    if (words.size() == limit)
+      break;
+    if (use_user)
+      user = advance(users);
+    else
+      entry = advance(fixed);
   }
 }
+
+}  // namespace
 
 size_t ScriptTranslation::ReuseSentencePrefix(
     Dictionary& dict,
@@ -279,25 +314,23 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
       for (auto& [end, entries] : *system_results)
         entries.AddTextFilter(charset_);
     }
-    // 句子组合仍按读音隔离，避免手排跨读音影响 Poet 的路径评分。
-    if (user_dict)
-      RankUserPhrases(*dict, system_results, user_results,
-                      user_dict->automatic_learning_enabled(), true);
-    if (syllable_graph.has_auxiliary && user_results) {
-      for (auto& [end, entries] : *user_results) {
-        auto& words = entries.entries();
-        std::stable_partition(words.begin(), words.end(), [](const auto& word) {
-          return !word->abbreviated_auxiliary;
-        });
+    const size_t limit = translator_->max_homophones();
+    if (system_results) {
+      for (auto& [end, fixed] : *system_results) {
+        UserDictEntryIterator* users = nullptr;
+        if (user_results) {
+          auto it = user_results->find(end);
+          if (it != user_results->end())
+            users = &it->second;
+        }
+        CollectHomophones(same_start_pos[end], &fixed, users, limit);
       }
     }
-    EnrollEntries(same_start_pos, user_results);
-    EnrollEntries(same_start_pos, system_results);
-    // Apply the fallback across both sources so weak user entries cannot crowd
-    // ordinary fixed entries out of the shared homophone budget.
-    if (syllable_graph.has_auxiliary) {
-      EnrollEntries(same_start_pos, user_results, true);
-      EnrollEntries(same_start_pos, system_results, true);
+    if (user_results) {
+      for (auto& [end, users] : *user_results) {
+        if (!same_start_pos.count(end))
+          CollectHomophones(same_start_pos[end], nullptr, &users, limit);
+      }
     }
     // Match Poet's state creation, including empty buckets after filtering.
     for (const auto& [end, entries] : same_start_pos) {

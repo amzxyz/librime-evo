@@ -361,6 +361,30 @@ TEST_F(RimeSequentialUserPhraseTest, ManualCreatesOnceAndUsesOrdinaryRanking) {
   EXPECT_EQ("2,0,0,0,0", state.Pack());
 }
 
+TEST_F(RimeSequentialUserPhraseTest,
+       ManualWordDoesNotDisplaceOrdinarySentence) {
+  ASSERT_NO_FATAL_FAILURE(Start("manual"));
+  Input("nihaohao");
+  ASSERT_EQ(0u, CandidateIndex("你好好"));
+
+  Input("nihao");
+  ASSERT_NO_FATAL_FAILURE(Select("拟"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  ASSERT_EQ("拟好", committed_);
+  Input("nihaohao");
+  EXPECT_EQ(0u, CandidateIndex("你好好"));
+
+  Input("nihao");
+  ASSERT_EQ(1u, CandidateIndex("拟好"));
+  engine_->context()->Highlight(1);
+  ASSERT_NO_FATAL_FAILURE(Press(XK_Up, kControlMask));
+  EXPECT_EQ(0u, CandidateIndex("拟好"));
+  Input("nihaohao");
+  EXPECT_EQ(0u, CandidateIndex("你好好"));
+  Input("haonihao");
+  EXPECT_EQ(0u, CandidateIndex("好你好"));
+}
+
 TEST_F(RimeSequentialUserPhraseTest, CtrlDeleteCanMarkWordFromAnotherSession) {
   ASSERT_NO_FATAL_FAILURE(Start("manual"));
   Input("nihao");

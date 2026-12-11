@@ -46,6 +46,8 @@ struct ShortDictEntry {
 };
 
 struct DictEntry {
+  // Log weight of one occurrence on the fixed dictionary's 1e8 scale.
+  static constexpr double kUnitWeight = -18.420680743952367;
   string text;
   string comment;
   string preedit;

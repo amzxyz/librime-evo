@@ -870,8 +870,10 @@ an<DictEntry> UserDictionary::CreateDictEntry(const string& key,
   e->commit_count = use_automatic && v.commits > 0 ? v.commits : 0;
   e->manual_position = pinned ? v.position : 0;
   e->manual_version = v.manual_stamp;
-  // 自动分数按原版计算；手排只临时调整候选权重。
-  e->weight = (use_automatic ? v.Score(present_tick) : -1.0) + credibility;
+  // A manually created word has no measured frequency. Explicit pins are
+  // positioned by the ranker when the competing entries are known.
+  e->weight = (use_automatic ? v.Score(present_tick) : DictEntry::kUnitWeight) +
+              credibility;
   e->quality_len = quality_len;
   if (full_code) {
     *full_code = key.substr(0, separator_pos);

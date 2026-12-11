@@ -284,7 +284,6 @@ void DictEntryIterator::Sort() {
 std::map<Code, double> DictEntryIterator::TopWeightsByCode(
     bool separate_readings) const {
   std::map<Code, double> result;
-  constexpr double kLogScale = 18.420680743952367;
   if (ordered_mode_) {
     for (size_t index = ordered_index_; index < ordered_entries_.size();
          ++index) {
@@ -319,7 +318,8 @@ std::map<Code, double> DictEntryIterator::TopWeightsByCode(
       if (cursor == c.size)
         continue;
     }
-    const double value = c.entries[cursor].weight - kLogScale + c.credibility;
+    const double value =
+        c.entries[cursor].weight + DictEntry::kUnitWeight + c.credibility;
     auto it = result.find(key);
     if (it == result.end())
       result[key] = value;
@@ -454,8 +454,7 @@ an<DictEntry> DictEntryIterator::ReadEntry(const DictTextFilter* text_filter) {
   entry_ = New<DictEntry>();
   entry_->code = chunk.code;
   entry_->text = std::move(text);
-  const double kS = 18.420680743952367;  // log(1e8)
-  entry_->weight = e.weight - kS + chunk.credibility;
+  entry_->weight = e.weight + DictEntry::kUnitWeight + chunk.credibility;
   entry_->quality_len = chunk.quality_len;
   entry_->abbreviated_auxiliary = chunk.abbreviated_auxiliary;
   if (!chunk.remaining_code.empty()) {

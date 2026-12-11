@@ -79,10 +79,6 @@ class ScriptTranslation : public Translation {
                               const an<UserDictEntryCollector>& users,
                               bool use_automatic,
                               bool isolate_code = false);
-  template <class QueryResult>
-  void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
-                     const an<QueryResult>& query_result,
-                     bool auxiliary_fallback = false);
   WordGraph PrepareForMakingSentence(
       Dictionary* dict,
       UserDictionary* user_dict,
