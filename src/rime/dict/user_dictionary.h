@@ -88,6 +88,7 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                      bool predictive,
                      size_t limit = 0,
                      string* resume_key = nullptr);
+  bool Contains(const DictEntry& entry);
   bool UpdateEntry(const DictEntry& entry, int commits);
   bool UpdateEntry(const DictEntry& entry,
                    int commits,

@@ -102,6 +102,9 @@ class Syllabifier {
                          const prism::SpellingView* view,
                          bool keep_sequence_paths,
                          SpellingType minimum_path_type = kWeakSpelling);
+  void MatchSpellingPrefixes(std::string_view input,
+                             Prism& prism,
+                             vector<Prism::Match>* matches) const;
   RIME_DLL void EnableCorrection(Corrector* corrector);
   void SetFuzzyMask(uint32_t mask) { fuzzy_mask_ = mask; }
   void SetAuxiliaryLookup(AuxMatchProvider lookup) {

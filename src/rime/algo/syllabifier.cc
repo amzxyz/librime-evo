@@ -28,6 +28,26 @@ using VertexQueue = std::priority_queue<Vertex, vector<Vertex>, std::greater<>>;
 const double kCompletionPenalty = -2.995732273553991;      // log(0.05)
 const double kCorrectionCredibility = -4.605170185988091;  // log(0.01)
 
+void Syllabifier::MatchSpellingPrefixes(std::string_view input,
+                                        Prism& prism,
+                                        vector<Prism::Match>* matches) const {
+  if (!canonicalizer_) {
+    prism.CommonPrefixSearch(input, matches);
+    return;
+  }
+  const size_t limit = (std::min)(input.length(), prism.max_key_length());
+  string syllable;
+  syllable.reserve(limit);
+  // A projection can reorder keys. Each prefix must be checked separately.
+  for (size_t len = 1; len <= limit; ++len) {
+    syllable.assign(input.substr(0, len));
+    canonicalizer_->Apply(&syllable);
+    int value = -1;
+    if (prism.GetValue(syllable, &value))
+      matches->emplace_back(Prism::Match{value, len});
+  }
+}
+
 int Syllabifier::BuildSyllableGraph(const string& input,
                                     Prism& prism,
                                     SyllableGraph* graph) {
@@ -89,24 +109,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     set<SyllableId> exact_match_syllables;
     std::string_view current_input(input.data() + begin_pos,
                                    input.length() - begin_pos);
-    if (canonicalizer_) {
-      const size_t limit =
-          (std::min)(current_input.length(), prism.max_key_length());
-      string syllable;
-      syllable.reserve(limit);
-      for (size_t len = 1; len <= limit; ++len) {
-        // TODO: 須重構 Calculus 爲寫入時複製以避免複製子串.
-        syllable.assign(current_input.substr(0, len));
-        canonicalizer_->Apply(&syllable);
-        // 重排打破了前綴單調性, 故不能用前綴下行搜索, 改爲每次步進精確查詢.
-        int value = -1;
-        if (prism.GetValue(syllable, &value)) {
-          matches.emplace_back(Prism::Match{value, len});
-        }
-      }
-    } else {
-      prism.CommonPrefixSearch(current_input, &matches);
-    }
+    MatchSpellingPrefixes(current_input, prism, &matches);
     vector<AuxGraphMatch> aux_matches;
     if (auxiliary_lookup_) {
       // AUX suffixes follow literal prefixes. Canonicalized and corrected

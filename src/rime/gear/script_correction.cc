@@ -107,7 +107,9 @@ vector<KeyEdit> FindNeighborEdits(const string& input,
                                   const vector<bool>& editable,
                                   const SyllableGraph& original,
                                   const string& delimiters,
-                                  Prism& prism) {
+                                  Dictionary& dictionary,
+                                  const Syllabifier& syllabifier) {
+  auto& prism = *dictionary.prism();
   const size_t max_length = prism.max_key_length();
   string trial = input;
   vector<Prism::Match> matches;
@@ -130,15 +132,18 @@ vector<KeyEdit> FindNeighborEdits(const string& input,
         if (begin > pos)
           continue;
         matches.clear();
-        prism.CommonPrefixSearch(std::string_view(trial).substr(begin),
-                                 &matches);
+        syllabifier.MatchSpellingPrefixes(std::string_view(trial).substr(begin),
+                                          prism, &matches);
         for (const auto& match : matches) {
-          if (match.length < 2 || begin + match.length <= pos)
+          if (begin + match.length <= pos)
             continue;
-          for (auto spelling = prism.QuerySpelling(match.value);
+          for (auto spelling =
+                   prism.QuerySpelling(match.value, dictionary.fuzzy_mask(),
+                                       dictionary.spelling_view());
                !spelling.exhausted(); spelling.Next()) {
             const auto props = spelling.properties();
-            if (props.type < kAbbreviation && !props.is_correction) {
+            if (props.type < kAbbreviation && !props.is_correction &&
+                !props.fuzzy_mask) {
               complete = true;
               break;
             }
@@ -169,9 +174,17 @@ string SliceText(const OriginalWord& word, size_t first, size_t end) {
   return string(begin, finish);
 }
 
+bool LexiconContains(Dictionary& dictionary,
+                     UserDictionary* user_dictionary,
+                     const DictEntry& entry) {
+  return dictionary.Contains(entry.code, entry.text) ||
+         (user_dictionary && user_dictionary->Contains(entry));
+}
+
 // When a replacement ends inside a word, retain its original text and reading
 // only if that remaining part is also a dictionary word.
 std::optional<DictEntry> RetainWord(Dictionary& dictionary,
+                                    UserDictionary* user_dictionary,
                                     const OriginalWord& word,
                                     size_t first,
                                     size_t end) {
@@ -181,7 +194,7 @@ std::optional<DictEntry> RetainWord(Dictionary& dictionary,
     return std::nullopt;
   entry.code = Code(word.entry->code.begin() + first - word.first,
                     word.entry->code.begin() + end - word.first);
-  if (!dictionary.Contains(entry.code, entry.text))
+  if (!LexiconContains(dictionary, user_dictionary, entry))
     return std::nullopt;
   return entry;
 }
@@ -190,7 +203,8 @@ std::optional<OriginalContext> ContextForWindow(
     const vector<OriginalWord>& words,
     const vector<size_t>& word_indices,
     const Window& window,
-    Dictionary& dictionary) {
+    Dictionary& dictionary,
+    UserDictionary* user_dictionary) {
   const size_t first = window.first < word_indices.size()
                            ? word_indices[window.first]
                            : words.size();
@@ -207,12 +221,14 @@ std::optional<OriginalContext> ContextForWindow(
     context.text += text;
     context.weight += word.entry->weight;
     if (word.first < begin) {
-      context.left_piece = RetainWord(dictionary, word, word.first, begin);
+      context.left_piece =
+          RetainWord(dictionary, user_dictionary, word, word.first, begin);
       if (!context.left_piece)
         return std::nullopt;
     }
     if (finish < word.end) {
-      context.right_piece = RetainWord(dictionary, word, finish, word.end);
+      context.right_piece =
+          RetainWord(dictionary, user_dictionary, word, finish, word.end);
       if (!context.right_piece)
         return std::nullopt;
     }
@@ -289,13 +305,11 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   const bool full = raw && raw->end() == end;
   const auto source_sentence = As<Sentence>(raw);
   const bool raw_sentence = source_sentence != nullptr;
-  const auto word_limit = Code::kIndexCodeMaxLength;
   if (full && raw_sentence &&
       std::none_of(source_sentence->components().begin(),
                    source_sentence->components().end(), IsSingleCharacter))
     return ordinary;
-  if (full && (!has_model || !raw_sentence) &&
-      (raw->code().size() < 2 || raw->code().size() > word_limit))
+  if (full && raw->code().size() < 2)
     return ordinary;
   if (!full && (!has_gap || IsOpenSyllable(input, graph.interpreted_length,
                                            delimiters(), *dict_))) {
@@ -323,44 +337,90 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   }
 
   vector<Window> windows;
-  if (full) {
-    for (size_t begin = 0; begin + 2 <= syllables; ++begin) {
-      for (size_t finish = begin + 2;
-           finish <= std::min(syllables, begin + word_limit); ++finish) {
-        const bool whole_word_only = !raw_sentence || !has_model;
-        const bool eligible =
-            whole_word_only
-                ? begin == 0 && finish == syllables
-                : std::any_of(loose.begin() + begin, loose.begin() + finish,
-                              [](bool value) { return value; });
-        if (eligible) {
-          windows.push_back({begin, finish, vertices[begin], vertices[finish]});
-        }
-      }
-    }
-  } else {
-    const size_t byte_limit =
-        word_limit * (dict_->prism()->max_key_length() + 1);
-    auto add_window = [&](size_t from) {
-      const size_t limit = std::min(input.size(), vertices[from] + byte_limit);
-      if (limit > graph.interpreted_length)
-        windows.push_back({from, syllables, vertices[from], limit});
+  const auto key_span = dict_->prism()->max_key_length();
+  if (!key_span)
+    return ordinary;
+  if (full && !raw_sentence) {
+    windows.push_back({0, syllables, 0, input.size()});
+  } else if (full) {
+    auto add_window = [&](size_t begin, size_t finish) {
+      if (has_model || (begin == 0 && finish == syllables))
+        windows.push_back({begin, finish, vertices[begin], vertices[finish]});
     };
-    for (const auto& word : words) {
-      if (syllables - word.first < word_limit)
-        add_window(word.first);
+    // A weak syllable can join an adjacent word of any length. A replacement
+    // within both adjacent words is limited to the syllables touching it.
+    for (size_t i = 0; i < syllables; ++i) {
+      if (!loose[i])
+        continue;
+      if (i > 0) {
+        const auto begin = words[word_indices[i - 1]].first;
+        for (size_t first = begin; first < i; ++first)
+          add_window(first, i + 1);
+      }
+      if (i + 1 < syllables) {
+        const auto finish = words[word_indices[i + 1]].end;
+        for (size_t last = i + 2; last <= finish; ++last)
+          add_window(i, last);
+      }
+      if (i > 0 && i + 1 < syllables)
+        add_window(i - 1, i + 2);
+    }
+    auto boundaries = [](const Window& window) {
+      return std::tie(window.first, window.end);
+    };
+    std::sort(windows.begin(), windows.end(),
+              [&](const auto& a, const auto& b) {
+                return boundaries(a) < boundaries(b);
+              });
+    windows.erase(std::unique(windows.begin(), windows.end(),
+                              [&](const auto& a, const auto& b) {
+                                return boundaries(a) == boundaries(b);
+                              }),
+                  windows.end());
+  } else {
+    // Search around the broken spelling and allow one following syllable.
+    // A known prefix word supplies a start boundary, independent of its size.
+    const size_t limit =
+        std::min(input.size(), graph.interpreted_length + 2 * (key_span + 1));
+    auto add_window = [&](size_t from) {
+      windows.push_back({from, syllables, vertices[from], limit});
+    };
+    if (!words.empty()) {
+      if (words.size() > 1 && loose.back())
+        add_window(words[words.size() - 2].first);
+      add_window(words.back().first);
     }
     add_window(syllables);
   }
   if (windows.empty())
     return ordinary;
 
+  auto touches_loose = [&](size_t i, const Window& window) {
+    return loose[i] || (i > window.first && loose[i - 1]) ||
+           (i + 1 < window.end && loose[i + 1]);
+  };
   vector<bool> editable(input.size(), false);
-  for (const auto& window : windows)
-    std::fill(editable.begin() + window.begin_pos,
-              editable.begin() + window.end_pos, true);
-  const auto edits =
-      FindNeighborEdits(input, editable, graph, delimiters(), *dict_->prism());
+  if (full) {
+    for (const auto& window : windows) {
+      const bool whole = window.first == 0 && window.end == syllables;
+      for (size_t i = window.first; i < window.end; ++i) {
+        if (whole || touches_loose(i, window))
+          std::fill(editable.begin() + vertices[i],
+                    editable.begin() + vertices[i + 1], true);
+      }
+    }
+  } else {
+    const size_t parsed = graph.interpreted_length;
+    const size_t first = parsed >= key_span ? parsed - key_span + 1 : 0;
+    const size_t finish = std::min(input.size(), parsed + key_span);
+    std::fill(editable.begin() + first, editable.begin() + finish, true);
+  }
+  const Syllabifier syllabifier(delimiters(), false, strict_spelling(),
+                                canonicalizer());
+  const auto edits = FindNeighborEdits(input, editable, graph, delimiters(),
+                                       *dict_, syllabifier);
+  if (edits.empty())
+    return ordinary;
 
   // Reuse raw AUX matches in the local lookup, excluding the replaced key.
   auto auxiliary_matches = original.TakeAuxiliaryMatches();
@@ -409,17 +469,13 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
     for (auto it = edit_start;
          it != edits.end() && it->position < window.end_pos; ++it) {
       const auto& edit = *it;
-      if (!full && edit.position + dict_->prism()->max_key_length() <=
-                       graph.interpreted_length)
-        continue;
       bool near_loose = false;
       if (full && raw_sentence) {
         const auto syllable =
             std::upper_bound(vertices.begin(), vertices.end(), edit.position) -
             vertices.begin() - 1;
         const size_t i = syllable;
-        near_loose = loose[i] || (i > window.first && loose[i - 1]) ||
-                     (i + 1 < window.end && loose[i + 1]);
+        near_loose = touches_loose(i, window);
         if (!near_loose && !whole)
           continue;
       }
@@ -432,7 +488,7 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
       auto word = lookup->EvaluateCorrectionWord(
           dict_.get(), user_dict, auxiliary(edit, window.end_pos), full);
       if (!word || word->entry().abbreviated_auxiliary ||
-          word->code().empty() || word->code().size() > word_limit ||
+          word->code().empty() ||
           (full && word->code().size() != window.end - window.first) ||
           (!full && word->end() <= start + graph.interpreted_length))
         continue;
@@ -448,10 +504,22 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
                               }))
         continue;
 
-      if (!context)
-        context = ContextForWindow(words, word_indices, window, *dict_);
-      if (!context)
-        break;
+      if (!context) {
+        context =
+            ContextForWindow(words, word_indices, window, *dict_, user_dict);
+        if (!context)
+          break;
+        if (full && raw_sentence) {
+          DictEntry entry;
+          entry.text = context->text;
+          entry.code = Code(raw->code().begin() + window.first,
+                            raw->code().begin() + window.end);
+          // A sentence can split a word already available under the input.
+          // Verify this only when a replacement for that span exists.
+          if (LexiconContains(*dict_, user_dict, entry))
+            break;
+        }
+      }
       if (full && word->text() == context->text)
         continue;
       const bool keeps_words =

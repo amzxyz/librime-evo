@@ -549,6 +549,20 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
   return count;
 }
 
+bool UserDictionary::Contains(const DictEntry& entry) {
+  string code;
+  if (!loaded() || !GetEntryCode(entry, &code))
+    return false;
+  const string expected = code + '\t' + entry.text;
+  auto accessor = db_->Query(expected);
+  string key;
+  string value;
+  // Use the same committed view and visibility rules as candidate lookup.
+  return accessor && accessor->GetNextRecord(&key, &value) && key == expected &&
+         CreateDictEntry(key, value, tick(), 0.0, 0.0, nullptr,
+                         automatic_learning_enabled());
+}
+
 bool UserDictionary::UpdateEntry(const DictEntry& entry, int commits) {
   return UpdateEntry(entry, commits, "");
 }

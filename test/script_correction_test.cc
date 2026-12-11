@@ -135,6 +135,65 @@ TEST_F(ScriptCorrectionTest, ExactOriginalWordKeepsFirstPlace) {
   EXPECT_FALSE(CandidateAt(1));
 }
 
+TEST_F(ScriptCorrectionTest, NeighborCorrectionUsesTheCanonicalSpelling) {
+  auto config = std::make_unique<Config>();
+  ASSERT_TRUE(config->LoadFromFile(path{"script_correction.schema.yaml"}));
+  ASSERT_TRUE(config->SetBool("translator/enable_correction", true));
+  auto rules = New<ConfigList>();
+  rules->Append(New<ConfigValue>("xform/^ka$/cc/"));
+  rules->Append(New<ConfigValue>("xform/^fd$/dd/"));
+  rules->Append(New<ConfigValue>("xform/^fs$/ds/"));
+  ASSERT_TRUE(config->SetItem("translator/canonicalize", rules));
+  engine_.reset(Engine::Create());
+  engine_->ApplySchema(new Schema("script_correction", config.release()));
+
+  engine_->context()->set_input("kafd");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("原词", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("替词", CandidateAt(1)->text());
+  EXPECT_EQ("ka fd", CandidateAt(1)->preedit());
+}
+
+class ScriptCorrectionSpellingTest : public ScriptCorrectionTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(甲	j	1000
+乙	k	1000
+丙	l	1000
+甲丙	j l	1000
+春风化雨	wi fg hx yd	1000
+春风化育	wi fg hx yf	1000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionSpellingTest, SingleKeyFullSpellingsCanBeCorrected) {
+  Open(true);
+  engine_->context()->set_input("jk");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("甲乙", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("甲丙", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionSpellingTest, WholeWordsCanExceedTheTableIndexDepth) {
+  Open(true);
+  engine_->context()->set_input("wifghxyd");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("春风化雨", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("春风化育", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionSpellingTest, GapRepairCanCompleteALongWord) {
+  Open(true);
+  engine_->context()->set_input("wifghxyg");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("春风化育", CandidateAt(0)->text());
+  EXPECT_EQ(8u, CandidateAt(0)->end());
+}
+
 TEST_F(ScriptCorrectionTest, RuntimeSettingTogglesCorrectionDuringComposition) {
   const string setting_path =
       "var/type_groups/script_correction/enable_correction";
@@ -235,6 +294,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
   double Query(const string& context, const string& word, bool) override {
     if (context == "在这里" && word == "等你")
       ++shared_context_queries;
+    if (context == "安" && word == "排")
+      return 30.0;
     if (context == "逻辑" && word == "服用") {
       ++unsupported_supplement_queries;
       return 8.8;  // A strong partial or rear match is not a full-key hit.
@@ -272,6 +333,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       const string& context,
       const string& word) const override {
     const string text = context + word;
+    if (text == "安神时间" || text == "纸飞机翼检验")
+      return 12.0;
     if (text == "没演出了" || text == "没删除了")
       return 10.0;
     if (text == "例行检查" || text == "行检察")
@@ -413,6 +476,49 @@ TEST_F(ScriptCorrectionModelTest, GapRepairKeepsTheUnchangedSuffix) {
   EXPECT_EQ("没演出了", first->text());
   EXPECT_EQ(8u, first->end());
   EXPECT_EQ("mz tj iu le", first->preedit());
+}
+
+class ScriptCorrectionWordBoundaryTest : public ScriptCorrectionModelTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(安	an	100000
+排	pl	100000
+安排	an pl	1
+安神	an pk	100
+时间	sk jm	1000
+纸飞机	vi fz ji	2000
+紧	jk	1000
+纸飞机翼	vi fz ji jl	1000
+检验	jx yj	3000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionWordBoundaryTest, AModelSplitDoesNotEraseAKnownWord) {
+  Open(false);
+  engine_->context()->set_input("anplskjm");
+  auto raw = As<Sentence>(CandidateAt(0));
+  ASSERT_TRUE(raw);
+  ASSERT_EQ(3u, raw->components().size());
+  EXPECT_EQ("安", raw->components()[0].text);
+  EXPECT_EQ("排", raw->components()[1].text);
+
+  Open(true);
+  engine_->context()->set_input("anplskjm");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安排时间", CandidateAt(0)->text());
+  for (size_t i = 1; auto candidate = CandidateAt(i); ++i)
+    EXPECT_NE("安神时间", candidate->text());
+}
+
+TEST_F(ScriptCorrectionWordBoundaryTest,
+       LongerDictionaryWordCanRepairALooseSyllable) {
+  Open(true);
+  engine_->context()->set_input("vifzjijkjxyj");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("纸飞机翼检验", CandidateAt(0)->text());
+  EXPECT_EQ("纸飞机紧检验", CandidateAt(1)->text());
 }
 
 class ScriptCorrectionRankingTest : public ScriptCorrectionModelTest {

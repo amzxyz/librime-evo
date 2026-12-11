@@ -191,8 +191,11 @@ TEST_P(RimeLevelDbCacheTest, RejectedLearningEntryKeepsTheClock) {
   EXPECT_EQ(0u, reader.tick());
   UserDictEntryIterator pending;
   EXPECT_EQ(0u, reader.LookupWords(&pending, "ni", false));
+  EXPECT_FALSE(reader.Contains(accepted));
 
   ASSERT_TRUE(writer.CommitPendingTransaction());
+  EXPECT_TRUE(reader.Contains(accepted));
+  EXPECT_FALSE(reader.Contains(rejected));
   ASSERT_TRUE(db_->MetaFetch("/tick", &value));
   EXPECT_EQ("1", value);
   EXPECT_EQ(1u, reader.tick());
