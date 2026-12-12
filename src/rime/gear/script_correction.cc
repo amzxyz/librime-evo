@@ -236,22 +236,21 @@ std::optional<OriginalContext> ContextForWindow(
   return context;
 }
 
-bool KeepsUneditedWords(const vector<OriginalWord>& words,
-                        const OriginalContext& context,
-                        const Window& window,
-                        const DictEntry& entry,
-                        const vector<size_t>& raw_vertices,
-                        const vector<size_t>& spelling,
-                        size_t edited_pos) {
+enum class ChangeScope { kEditedSyllable, kEditedWord, kOtherWords };
+
+ChangeScope GetChangeScope(const vector<OriginalWord>& words,
+                           const OriginalContext& context,
+                           const Window& window,
+                           const DictEntry& entry,
+                           const vector<size_t>& raw_vertices,
+                           const vector<size_t>& spelling,
+                           size_t edited_syllable,
+                           bool check_edited_word) {
   const OriginalWord replacement{&entry, 0, entry.code.size()};
   const size_t start = spelling.front() - window.begin_pos;
-  for (size_t i = context.first_word; i < context.end_word; ++i) {
-    const auto& word = words[i];
-    if (raw_vertices[word.first] <= edited_pos &&
-        edited_pos < raw_vertices[word.end])
-      continue;
-    const size_t first = std::max(word.first, window.first);
-    const size_t end = std::min(word.end, window.end);
+  auto matches = [&](const OriginalWord& word, size_t first, size_t end) {
+    if (first == end)
+      return true;
     const size_t begin_pos = start + raw_vertices[first];
     const size_t end_pos = start + raw_vertices[end];
     const auto begin =
@@ -262,13 +261,27 @@ bool KeepsUneditedWords(const vector<OriginalWord>& words,
       return false;
     const size_t a = begin - spelling.begin();
     const size_t b = finish - spelling.begin();
-    if (SliceText(word, first, end) != SliceText(replacement, a, b) ||
-        !std::equal(word.entry->code.begin() + first - word.first,
+    if (!std::equal(word.entry->code.begin() + first - word.first,
                     word.entry->code.begin() + end - word.first,
                     entry.code.begin() + a, entry.code.begin() + b))
       return false;
+    const auto text = SliceText(word, first, end);
+    return !text.empty() && text == SliceText(replacement, a, b);
+  };
+  auto scope = ChangeScope::kEditedSyllable;
+  for (size_t i = context.first_word; i < context.end_word; ++i) {
+    const auto& word = words[i];
+    const size_t first = std::max(word.first, window.first);
+    const size_t end = std::min(word.end, window.end);
+    if (first <= edited_syllable && edited_syllable < end) {
+      if (!check_edited_word || !matches(word, first, edited_syllable) ||
+          !matches(word, edited_syllable + 1, end))
+        scope = ChangeScope::kEditedWord;
+    } else if (!matches(word, first, end)) {
+      return ChangeScope::kOtherWords;
+    }
   }
-  return true;
+  return scope;
 }
 
 }  // namespace
@@ -546,13 +559,12 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     for (auto it = edit_start;
          it != edits.end() && it->position < window.end_pos; ++it) {
       const auto& edit = *it;
+      const size_t edited_syllable =
+          std::upper_bound(vertices.begin(), vertices.end(), edit.position) -
+          vertices.begin() - 1;
       bool near_loose = false;
       if (full && raw_sentence) {
-        const auto syllable =
-            std::upper_bound(vertices.begin(), vertices.end(), edit.position) -
-            vertices.begin() - 1;
-        const size_t i = syllable;
-        near_loose = touches_loose(i, window);
+        near_loose = touches_loose(edited_syllable, window);
         if (!near_loose && !whole)
           continue;
       }
@@ -599,9 +611,10 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
       }
       if (full && word->text() == context->text)
         continue;
-      const bool keeps_words =
-          KeepsUneditedWords(words, *context, window, word->entry(), vertices,
-                             spelling, edit.position);
+      const auto scope = GetChangeScope(
+          words, *context, window, word->entry(), vertices, spelling,
+          edited_syllable, complete_span && near_loose && score_corrections);
+      const bool keeps_words = scope != ChangeScope::kOtherWords;
       if (!whole && !keeps_words)
         continue;
 
@@ -621,8 +634,11 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
       // A partial source span needs model support even as an alternative.
       if (full && !whole && (gain < 0.0 || (!complete_span && gain == 0.0)))
         continue;
-      const bool promote =
-          !full || (complete_span && keeps_words && gain > 0.0);
+      // Model evidence can rank an alternative even when another syllable
+      // changes text. Overtaking a complete input requires a one-syllable
+      // change.
+      const bool promote = !full || (complete_span && gain > 0.0 &&
+                                     scope == ChangeScope::kEditedSyllable);
       const bool splits_word = context->left_piece || context->right_piece;
       const double dictionary_gain =
           word->weight() - (splits_word ? 0.0 : context->weight);
@@ -709,13 +725,10 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
   }
   candidate->set_syllabifier(
       New<CorrectionSyllabifier>(this, std::move(final_vertices)));
-  auto insertion = New<FifoTranslation>();
-  if (!std::get<0>(rank) && first) {
-    insertion->Append(first);
-    ordinary->Next();
-  }
-  insertion->Append(candidate);
-  return New<DistinctTranslation>(insertion + ordinary);
+  auto correction = New<UniqueTranslation>(candidate);
+  if (!std::get<0>(rank))
+    return MergeFallback(std::move(ordinary), correction);
+  return New<DistinctTranslation>(correction + ordinary);
 }
 
 }  // namespace rime

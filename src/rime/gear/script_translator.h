@@ -124,6 +124,8 @@ class ScriptTranslator : public Translator,
   an<Translation> QueryDirectWordAuxiliary(const string& input,
                                            size_t start,
                                            const DictTextFilter& charset);
+  static an<Translation> MergeFallback(an<Translation> ordinary,
+                                       an<Translation> fallback);
 };
 
 }  // namespace rime

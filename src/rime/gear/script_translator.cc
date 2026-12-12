@@ -22,8 +22,8 @@
 namespace rime {
 namespace {
 
-// Give ordinary matches priority over charset recovery at equal coverage.
-class CharsetPrimaryTranslation : public CacheTranslation {
+// Give ordinary matches priority over fallback candidates at equal coverage.
+class PrimaryMatchTranslation : public CacheTranslation {
  public:
   using CacheTranslation::CacheTranslation;
 
@@ -116,6 +116,15 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
 
 ScriptTranslator::~ScriptTranslator() = default;
 
+an<Translation> ScriptTranslator::MergeFallback(an<Translation> ordinary,
+                                                an<Translation> fallback) {
+  static const CandidateList no_previous_candidates;
+  auto merged = New<MergedTranslation>(no_previous_candidates);
+  *merged += New<PrimaryMatchTranslation>(std::move(ordinary));
+  *merged += std::move(fallback);
+  return New<DistinctTranslation>(merged);
+}
+
 an<Translation> ScriptTranslator::Query(const string& input,
                                         const Segment& segment) {
   const auto& suffix = segment.auxiliary_suffix;
@@ -193,12 +202,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
                                         true, string{}, charset, nullptr, true);
     if (words->Evaluate(dict_.get(),
                         user_dict_available ? user_dict_.get() : nullptr)) {
-      static const CandidateList no_previous_candidates;
-      auto merged = New<MergedTranslation>(no_previous_candidates);
-      if (ordinary)
-        *merged += New<CharsetPrimaryTranslation>(ordinary);
-      *merged += words;
-      ordinary = New<DistinctTranslation>(merged);
+      ordinary = MergeFallback(std::move(ordinary), words);
     }
   }
   auto with_key_correction = [&]() -> an<Translation> {

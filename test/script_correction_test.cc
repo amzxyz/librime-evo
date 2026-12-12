@@ -367,6 +367,11 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return -5.5;
     if (text == "能耐出来" || text == "测试一下")
       return 9.0;
+    if (text == "那交河" || text == "那交河以后")
+      return 9.0;
+    if (text == "那结合" || text == "内结合" || text == "那结合以后" ||
+        text == "内结合以后")
+      return 8.0;
     if (!context.empty() && !word.empty() &&
         (text == "电子稿" || text == "过校对" || text == "应校对"))
       return 8.0;
@@ -724,6 +729,11 @@ class ScriptCorrectionPromotionTest : public ScriptCorrectionModelTest {
 闹出来	nk iu ll	1000
 出来	iu ll	1000
 能耐	ng nl	1000
+那	na	1000
+内	na	100
+结合	jx he	1000
+那交河	na jc he	50
+以后	yi hz	1000
 )YAML";
   }
 };
@@ -770,6 +780,34 @@ TEST_F(ScriptCorrectionPromotionTest, PromotionKeepsOriginalWordBoundaries) {
   ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("测试一下", CandidateAt(0)->text());
   EXPECT_EQ("测说一下", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionPromotionTest, EditInsideAWordKeepsItsOtherSyllables) {
+  for (bool correction : {false, true}) {
+    SCOPED_TRACE(correction);
+    Open(correction, false, 2);
+    engine_->context()->set_input("najxhe");
+    ASSERT_TRUE(CandidateAt(0));
+    ASSERT_TRUE(CandidateAt(1));
+    EXPECT_EQ("那结合", CandidateAt(0)->text());
+    EXPECT_EQ("内结合", CandidateAt(1)->text());
+    if (correction) {
+      ASSERT_TRUE(CandidateAt(2));
+      EXPECT_EQ("那交河", CandidateAt(2)->text());
+    }
+    engine_->context()->set_input("najxheyihz");
+    ASSERT_TRUE(CandidateAt(0));
+    EXPECT_EQ("那结合以后", CandidateAt(0)->text());
+    if (correction) {
+      bool found = false;
+      for (size_t i = 1; auto candidate = CandidateAt(i); ++i)
+        found |= candidate->text() == "那交河以后";
+      EXPECT_TRUE(found);
+    }
+    engine_->context()->set_input("najche");
+    ASSERT_TRUE(CandidateAt(0));
+    EXPECT_EQ("那交河", CandidateAt(0)->text());
+  }
 }
 
 TEST_F(ScriptCorrectionRankingTest, CrossWordModelMatchStaysSecondary) {
