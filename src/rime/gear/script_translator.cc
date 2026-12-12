@@ -337,7 +337,8 @@ bool ScriptTranslator::LearnFromCommit(Context* ctx, Memory* writer) {
       return !learn || WritePhrase(writer, selected, true);
     // Candidate lookups use the committed UserDB view. Publish a new word
     // before the next composition, independently of pending frequency edits.
-    return writer->FinishSession() && WritePhrase(writer, selected, learn) &&
+    return Memory::FinishSharedSession(writer->user_dict()) &&
+           WritePhrase(writer, selected, learn) &&
            (!learn || writer->FinishSession());
   }
   if (!learn)

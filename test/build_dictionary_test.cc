@@ -406,6 +406,87 @@ TEST_F(RimeSequentialUserPhraseTest, CtrlDeleteCanMarkWordFromAnotherSession) {
   EXPECT_EQ(0u, reader_->tick());
 }
 
+TEST_F(RimeSequentialUserPhraseTest, AnotherWindowCanCreateAndRankPhrases) {
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  Input("ni");
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  auto first = std::move(engine_);
+
+  ASSERT_NO_FATAL_FAILURE(Start("manual"));
+  Input("nihao");
+  ASSERT_NO_FATAL_FAILURE(Select("拟"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  UserDbState state;
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(0u, state.last_tick);
+  EXPECT_EQ(1u, reader_->tick());
+  Input("nihao");
+  auto index = CandidateIndex("拟好");
+  ASSERT_NE(string::npos, index);
+  engine_->context()->Highlight(index);
+  ASSERT_NO_FATAL_FAILURE(Press(index ? XK_Up : XK_Down, kControlMask));
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  EXPECT_TRUE(state.has_manual_position());
+
+  first.reset();
+  Input("haoni");
+  ASSERT_NO_FATAL_FAILURE(Select("好"));
+  ASSERT_NO_FATAL_FAILURE(Select("你"));
+  ASSERT_EQ("好你", committed_);
+  ASSERT_TRUE(Read("hao ni", "好你", &state));
+  ASSERT_NO_FATAL_FAILURE(Start("manual"));
+  Input("haoni");
+  EXPECT_NE(string::npos, CandidateIndex("好你"));
+}
+
+TEST_F(RimeSequentialUserPhraseTest, UndoAndCloseOnlyAffectOwnLearningBatch) {
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  Input("ni");
+  ASSERT_NO_FATAL_FAILURE(Select("你"));
+  ASSERT_EQ("你", committed_);
+  auto first = std::move(engine_);
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  Input("hao");
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  UserDbState state;
+  ASSERT_TRUE(Read("hao", "好", &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_FALSE(first->ProcessKey(KeyEvent(XK_BackSpace, 0)));
+  first.reset();
+  EXPECT_FALSE(engine_->ProcessKey(KeyEvent(XK_BackSpace, 0)));
+  EXPECT_FALSE(Read("hao", "好", &state));
+  ASSERT_TRUE(Read("ni", "你", &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(1u, reader_->tick());
+
+  Input("hao");
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  engine_.reset();
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  ASSERT_TRUE(Read("hao", "好", &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_EQ(2u, reader_->tick());
+}
+
+TEST_F(RimeSequentialUserPhraseTest, AlternatingWindowsShareLearningCounts) {
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  auto other = std::move(engine_);
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  for (int i = 0; i < 6; ++i) {
+    Input("hao");
+    ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+    engine_.swap(other);
+  }
+  other.reset();
+  ASSERT_NO_FATAL_FAILURE(Start("auto"));
+  UserDbState state;
+  ASSERT_TRUE(Read("hao", "好", &state));
+  EXPECT_EQ(6, state.commits);
+  EXPECT_EQ(6u, state.last_tick);
+  EXPECT_EQ(6u, reader_->tick());
+}
+
 TEST_F(RimeSequentialUserPhraseTest,
        AutoLearnsWordsWithoutSavingGuessedSentence) {
   ASSERT_NO_FATAL_FAILURE(Start("auto"));
@@ -486,8 +567,7 @@ TEST_F(RimeSequentialUserPhraseTest, PrivateModeCommitsWithoutLearning) {
   EXPECT_EQ(1, state.commits);
 }
 
-TEST_F(RimeSequentialUserPhraseTest,
-       DisconnectTransfersWriterAndAbortsOwnedBatch) {
+TEST_F(RimeSequentialUserPhraseTest, DisconnectTransfersWriterWithinEngine) {
   ASSERT_NO_FATAL_FAILURE(Start("auto"));
   Input("ni");
   auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(
@@ -1802,7 +1882,7 @@ translator:
   }
 }
 
-TEST_F(RimeBuildDictionaryTest, ReloadKeepsTheSameUserDictionaryWriter) {
+TEST_F(RimeBuildDictionaryTest, ReloadKeepsAWriterInEachEngine) {
   WriteSchema(string(kDefinitions) + R"YAML(runtime_settings:
   correction:
     mode: boolean
@@ -1845,13 +1925,13 @@ translator:
   auto* second_memory = memory(second.get());
   ASSERT_TRUE(first_memory && second_memory);
   EXPECT_EQ(first_memory, first_memory->UserDbWriter());
-  EXPECT_EQ(nullptr, second_memory->UserDbWriter());
+  EXPECT_EQ(second_memory, second_memory->UserDbWriter());
 
   ASSERT_TRUE(first->SelectSetting("correction", {"true"}));
   auto* replacement = memory(first.get());
   ASSERT_TRUE(replacement);
   EXPECT_EQ(replacement, replacement->UserDbWriter());
-  EXPECT_EQ(nullptr, second_memory->UserDbWriter());
+  EXPECT_EQ(second_memory, second_memory->UserDbWriter());
 }
 
 TEST_F(RimeBuildDictionaryTest, DeploysDictionaryAndCharsetSettingChoices) {

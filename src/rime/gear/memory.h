@@ -78,7 +78,7 @@ class Memory {
 
  private:
   vector<weak<Language>> previous_languages_;
-  static Memory* FinishSharedSessionLocked(UserDictionary* user_dict);
+  static bool FinishSharedSessionLocked(UserDictionary* user_dict);
   connection commit_connection_;
   connection unhandled_key_connection_;
   connection delete_connection_;

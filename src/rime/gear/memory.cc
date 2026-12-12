@@ -56,14 +56,23 @@ namespace {
 struct MemoryRegistry {
   std::mutex mutex;
   std::map<Engine*, std::vector<Memory*>> by_engine;
-  // Registration order defines the sole writer for each shared UserDB.
-  std::map<const Db*, std::vector<Memory*>> by_storage;
-  std::map<const Db*, Memory*> writer_owner;
+  // Windows share the database, but only the current undo batch has an owner.
   std::map<const Db*, Memory*> session_owner;
 };
 MemoryRegistry& MemoryRegistryInstance() {
   static MemoryRegistry sources;
   return sources;
+}
+
+Memory* FirstWritableSource(const std::vector<Memory*>& memories,
+                            const UserDictionary& db) {
+  const auto it =
+      std::find_if(memories.begin(), memories.end(), [&](Memory* m) {
+        auto* candidate = m->user_dict();
+        return candidate->SharesDatabaseWith(db) && candidate->loaded() &&
+               !candidate->readonly();
+      });
+  return it == memories.end() ? nullptr : *it;
 }
 }  // namespace
 
@@ -95,17 +104,9 @@ Memory::Memory(const Ticket& ticket) : manual_engine_(ticket.engine) {
   if (user_dict_ && user_dict_->loaded()) {
     auto& sources = MemoryRegistryInstance();
     std::lock_guard<std::mutex> lock(sources.mutex);
-    sources.by_engine[ticket.engine].push_back(this);
-    const Db* storage = user_dict_->storage_identity();
-    sources.by_storage[storage].push_back(this);
-    auto owner = sources.writer_owner.find(storage);
-    if (owner == sources.writer_owner.end() && !user_dict_->readonly()) {
-      sources.writer_owner.emplace(storage, this);
-      user_db_writer_ = true;
-    } else {
-      user_db_writer_ =
-          owner != sources.writer_owner.end() && owner->second == this;
-    }
+    auto& memories = sources.by_engine[ticket.engine];
+    memories.push_back(this);
+    user_db_writer_ = FirstWritableSource(memories, *user_dict_) == this;
     user_dict_->SetWriteOwner(user_db_writer_);
   }
 
@@ -135,98 +136,56 @@ void Memory::InheritSelectedPhrases(const Memory& previous) {
 }
 
 void Memory::Retire(Memory* replacement) {
-  if (replacement && replacement != this &&
-      replacement->manual_engine_ == manual_engine_ && user_dict_ &&
-      replacement->user_dict_ && replacement->user_dict_->loaded() &&
-      !replacement->user_dict_->readonly() &&
-      user_dict_->SharesDatabaseWith(*replacement->user_dict_)) {
-    auto& sources = MemoryRegistryInstance();
-    std::lock_guard<std::mutex> lock(sources.mutex);
-    const Db* storage = user_dict_->storage_identity();
-    auto list = sources.by_storage.find(storage);
-    if (list != sources.by_storage.end()) {
-      auto& memories = list->second;
-      // Keep the replacement in the same position relative to other
-      // sessions, even when this translator is currently a reader.
-      if (std::find(memories.begin(), memories.end(), this) != memories.end()) {
-        memories.erase(
-            std::remove(memories.begin(), memories.end(), replacement),
-            memories.end());
-        std::replace(memories.begin(), memories.end(), this, replacement);
-      }
-    }
-    auto writer = sources.writer_owner.find(storage);
-    if (writer != sources.writer_owner.end() && writer->second == this) {
-      writer->second = replacement;
-      user_db_writer_ = false;
-      user_dict_->SetWriteOwner(false);
-      replacement->user_db_writer_ = true;
-      replacement->user_dict_->SetWriteOwner(true);
-    }
-  }
-  Disconnect();
-}
-
-void Memory::Disconnect() {
   commit_connection_.disconnect();
   delete_connection_.disconnect();
   unhandled_key_connection_.disconnect();
-  if (!user_dict_)
+  if (!user_dict_ || !manual_engine_)
     return;
 
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
   const Db* storage = user_dict_->storage_identity();
 
-  // Abort only this handle's own batch. This is deliberately unconditional:
-  // the registry entry may already have gone stale, but the handle still
-  // knows whether it opened the transaction.
-  if (user_dict_->HasPendingTransaction())
-    user_dict_->AbortPendingTransaction();
+  // Closing a window finishes its last selection just like starting another
+  // composition. An obsolete handle cannot finish another window's undo.
+  if (user_dict_->HasPendingTransaction() &&
+      !user_dict_->CommitPendingTransaction())
+    LOG(ERROR) << "failed to finish UserDB learning on disconnect: "
+               << user_dict_->name();
   session_active_ = false;
   auto session = sources.session_owner.find(storage);
   if (session != sources.session_owner.end() && session->second == this)
     sources.session_owner.erase(session);
 
-  if (manual_engine_) {
-    auto engine = sources.by_engine.find(manual_engine_);
-    if (engine != sources.by_engine.end()) {
-      auto& memories = engine->second;
-      memories.erase(std::remove(memories.begin(), memories.end(), this),
-                     memories.end());
-      if (memories.empty())
-        sources.by_engine.erase(engine);
+  auto engine = sources.by_engine.find(manual_engine_);
+  if (engine != sources.by_engine.end()) {
+    auto& memories = engine->second;
+    // A hot-reloaded translator keeps its place among this engine's sources.
+    if (replacement && replacement->user_dict_ &&
+        user_dict_->SharesDatabaseWith(*replacement->user_dict_)) {
+      auto old = std::find(memories.begin(), memories.end(), this);
+      auto next = std::find(memories.begin(), memories.end(), replacement);
+      if (old != memories.end() && next != memories.end())
+        std::iter_swap(old, next);
     }
-  }
-
-  auto storage_list = sources.by_storage.find(storage);
-  if (storage_list != sources.by_storage.end()) {
-    auto& memories = storage_list->second;
     memories.erase(std::remove(memories.begin(), memories.end(), this),
                    memories.end());
-    if (memories.empty())
-      sources.by_storage.erase(storage_list);
-  }
-
-  auto writer = sources.writer_owner.find(storage);
-  if (writer != sources.writer_owner.end() && writer->second == this) {
-    sources.writer_owner.erase(writer);
-    auto remaining = sources.by_storage.find(storage);
-    if (remaining != sources.by_storage.end()) {
-      for (Memory* candidate : remaining->second) {
-        if (candidate && candidate->user_dict_ &&
-            candidate->user_dict_->loaded() &&
-            !candidate->user_dict_->readonly()) {
-          sources.writer_owner[storage] = candidate;
-          candidate->user_db_writer_ = true;
-          candidate->user_dict_->SetWriteOwner(true);
-          break;
-        }
+    if (user_db_writer_) {
+      if (auto* next = FirstWritableSource(memories, *user_dict_)) {
+        next->user_db_writer_ = true;
+        next->user_dict_->SetWriteOwner(true);
       }
     }
+    if (memories.empty())
+      sources.by_engine.erase(engine);
   }
+  manual_engine_ = nullptr;
   user_db_writer_ = false;
   user_dict_->SetWriteOwner(false);
+}
+
+void Memory::Disconnect() {
+  Retire(nullptr);
 }
 
 Memory* Memory::FindManualSource(Engine* engine, const Language* source) {
@@ -265,12 +224,10 @@ Memory* Memory::UserDbWriter() {
     return this;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
-  auto writer = sources.writer_owner.find(user_dict_->storage_identity());
-  // A transaction can only be undone by the engine that owns the composition.
-  return writer != sources.writer_owner.end() &&
-                 writer->second->manual_engine_ == manual_engine_
-             ? writer->second
-             : nullptr;
+  auto engine = sources.by_engine.find(manual_engine_);
+  return engine == sources.by_engine.end()
+             ? nullptr
+             : FirstWritableSource(engine->second, *user_dict_);
 }
 
 bool Memory::StartSession() {
@@ -280,23 +237,10 @@ bool Memory::StartSession() {
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
   const Db* storage = user_dict_->storage_identity();
-  auto writer = sources.writer_owner.find(storage);
-  if (writer == sources.writer_owner.end() || writer->second != this)
-    return false;
-
-  auto owner = sources.session_owner.find(storage);
-  const auto* tx = dynamic_cast<const Transactional*>(storage);
-  if (!tx)
-    return false;
-  if (tx->in_transaction()) {
-    session_active_ = owner != sources.session_owner.end() &&
-                      owner->second == this &&
-                      user_dict_->HasPendingTransaction();
-    return session_active_;
-  }
-  if (owner != sources.session_owner.end())
-    sources.session_owner.erase(owner);  // stale owner after an external close
-  if (!user_dict_->NewTransaction())
+  if (session_active_ && user_dict_->HasPendingTransaction())
+    return true;
+  if (!FinishSharedSessionLocked(user_dict_.get()) ||
+      !user_dict_->NewTransaction())
     return false;
   sources.session_owner[storage] = this;
   session_active_ = true;
@@ -394,43 +338,30 @@ bool Memory::FinishSharedSession(UserDictionary* user_dict) {
     return false;
   auto& sources = MemoryRegistryInstance();
   std::lock_guard<std::mutex> lock(sources.mutex);
-  return FinishSharedSessionLocked(user_dict) != nullptr;
+  return FinishSharedSessionLocked(user_dict);
 }
 
-Memory* Memory::FinishSharedSessionLocked(UserDictionary* user_dict) {
+bool Memory::FinishSharedSessionLocked(UserDictionary* user_dict) {
   if (!user_dict->loaded())
-    return nullptr;
+    return false;
   auto& sources = MemoryRegistryInstance();
   const Db* storage = user_dict->storage_identity();
   const auto* tx = dynamic_cast<const Transactional*>(storage);
-  if (!tx)
-    return nullptr;
-
-  auto writer = sources.writer_owner.find(storage);
-  if (writer == sources.writer_owner.end() || !writer->second ||
-      !writer->second->user_dict_)
-    return nullptr;
-  Memory* owner = writer->second;
   auto session = sources.session_owner.find(storage);
-  if (!tx->in_transaction()) {
-    if (session != sources.session_owner.end() && session->second == owner) {
-      owner->user_dict_->AbortPendingTransaction();
-      sources.session_owner.erase(session);
-      owner->session_active_ = false;
-    }
-    return owner;
+  if (tx && tx->in_transaction()) {
+    // Only hand off a registered learning batch, never a pending external
+    // write.
+    if (session == sources.session_owner.end() ||
+        !session->second->user_dict_->HasPendingTransaction())
+      return false;
+    if (!session->second->user_dict_->CommitPendingTransaction())
+      return false;
   }
-  if (session == sources.session_owner.end() || session->second != owner ||
-      !owner->user_dict_->HasPendingTransaction()) {
-    LOG(WARNING) << "UserDB manual action blocked by an unowned transaction: "
-                 << user_dict->name();
-    return nullptr;
+  if (session != sources.session_owner.end()) {
+    session->second->session_active_ = false;
+    sources.session_owner.erase(session);
   }
-  if (!owner->user_dict_->CommitPendingTransaction())
-    return nullptr;
-  sources.session_owner.erase(session);
-  owner->session_active_ = false;
-  return owner;
+  return true;
 }
 
 bool Memory::ProcessSegmentOnCommit(CommitEntry& commit_entry,
@@ -486,13 +417,15 @@ void Memory::OnDeleteEntry(Context* ctx) {
   if (!OwnsPhrase(phrase) || !user_dict_ || !user_dict_->loaded() ||
       user_dict_->readonly())
     return;
+  auto* writer = UserDbWriter();
+  if (!writer)
+    return;
   bool removed;
   {
     auto& sources = MemoryRegistryInstance();
     std::lock_guard<std::mutex> lock(sources.mutex);
     // An explicit deletion is durable, including from another input session.
-    auto* writer = FinishSharedSessionLocked(user_dict_.get());
-    if (!writer)
+    if (!FinishSharedSessionLocked(user_dict_.get()))
       return;
     DictEntry entry = phrase->entry();
     if (writer != this && !user_dict_->GetEntryCode(entry, &entry.custom_code))
