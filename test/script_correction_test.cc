@@ -302,6 +302,11 @@ size_t unsupported_supplement_queries = 0;
 class CorrectionTestGrammar : public ExactCollocationGrammar {
  public:
   double Query(const string& context, const string& word, bool) override {
+    if (context + word == "起源于原生")
+      return LookupExactCollocation("源", "于原生").value();
+    if ((context == "昨天" && word == "于原生") ||
+        (context == "于原生" && word == "的"))
+      return LookupExactCollocation("于", "原生").value();
     if (context == "在这里" && word == "等你")
       ++shared_context_queries;
     if (context == "安" && word == "排")
@@ -345,6 +350,10 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       const string& context,
       const string& word) const override {
     const string text = context + word;
+    if (text == "有原生")
+      return 1.0;
+    if (text == "于原生" || text == "源于原生")
+      return 9.0;
     if (text == "安神时间" || text == "纸飞机翼检验")
       return 12.0;
     if (text == "借书" || text == "借书呀" || text == "挺起来")
@@ -734,9 +743,32 @@ class ScriptCorrectionPromotionTest : public ScriptCorrectionModelTest {
 结合	jx he	1000
 那交河	na jc he	50
 以后	yi hz	1000
+有	yb	100
+原生	yr ug	1000
+于原生	yv yr ug	3
+昨天	zo tm	1000
+的	de	100
+起源	qi yr	1000
 )YAML";
   }
 };
+
+TEST_F(ScriptCorrectionPromotionTest, LongestAttestedContextDecidesPromotion) {
+  Open(true);
+  auto* context = engine_->context();
+  auto expect = [&](const char* input, const char* first, const char* second) {
+    SCOPED_TRACE(input);
+    context->set_input(input);
+    ASSERT_TRUE(CandidateAt(0));
+    ASSERT_TRUE(CandidateAt(1));
+    EXPECT_EQ(first, CandidateAt(0)->text());
+    EXPECT_EQ(second, CandidateAt(1)->text());
+  };
+  expect("ybyrug", "有原生", "于原生");
+  expect("zotmybyrug", "昨天有原生", "昨天于原生");
+  expect("ybyrugde", "有原生的", "于原生的");
+  expect("qiyrybyrug", "起源于原生", "起源有原生");
+}
 
 TEST_F(ScriptCorrectionPromotionTest, PromotionKeepsTheUneditedCharacter) {
   Open(true);

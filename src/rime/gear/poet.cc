@@ -335,6 +335,20 @@ vector<size_t> TextOffsets(const string& text) {
   return offsets;
 }
 
+bool HasExactWindow(const ExactCollocationGrammar& model,
+                    const string& text,
+                    const vector<size_t>& offsets,
+                    size_t first,
+                    size_t length) {
+  const size_t begin = offsets[first];
+  const size_t split = offsets[first + length / 2];
+  return model
+      .LookupExactCollocation(
+          text.substr(begin, split - begin),
+          text.substr(split, offsets[first + length] - split))
+      .has_value();
+}
+
 // A long sentence need not exist verbatim in the model. A complete model
 // window must cover the entire changed span and its neighboring context.
 // Short sentences are handled exclusively by the full-key matches.
@@ -373,11 +387,7 @@ bool HasChangedWindow(const string& primary,
   const size_t first = required_end > span ? required_end - span : 0;
   const size_t last = std::min(length - span, begin ? begin - 1 : 0);
   for (size_t start = first; start <= last; ++start) {
-    const size_t left = offsets[start];
-    const size_t middle = offsets[start + span / 2];
-    const size_t right = offsets[start + span];
-    if (model.LookupExactCollocation(text.substr(left, middle - left),
-                                     text.substr(middle, right - middle)))
+    if (HasExactWindow(model, text, offsets, start, span))
       return true;
   }
   return false;
@@ -412,6 +422,62 @@ double Poet::CorrectionGain(const string& left,
     return best;
   };
   return score(corrected_word) - score(raw_word);
+}
+
+bool Poet::PreferAttestedInput(const string& left,
+                               const string& raw_word,
+                               const string& corrected_word,
+                               const string& right) const {
+  const auto* model =
+      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
+  if (!model || !model->HasExactCollocationModel() || collocation_span_ < 2)
+    return false;
+  const auto raw_length = utf8::distance(raw_word.begin(), raw_word.end());
+  if (raw_length < 1 || raw_length > collocation_span_ ||
+      raw_length !=
+          utf8::distance(corrected_word.begin(), corrected_word.end()))
+    return false;
+  const size_t width = raw_length;
+  const size_t span = collocation_span_;
+
+  // Only context that fits in a model key can distinguish the readings.
+  auto begin = left.end();
+  size_t before = 0;
+  while (before < span - width && begin != left.begin()) {
+    utf8::prior(begin, left.begin());
+    ++before;
+  }
+  auto end = right.begin();
+  size_t after = 0;
+  while (after < span - width && end != right.end()) {
+    utf8::next(end, right.end());
+    ++after;
+  }
+  const string prefix(begin, left.end()), suffix(right.begin(), end);
+  const string raw = prefix + raw_word + suffix;
+  const string corrected = prefix + corrected_word + suffix;
+  const auto raw_offsets = TextOffsets(raw);
+  const auto corrected_offsets = TextOffsets(corrected);
+  // Compare equal-length windows covering the repair. A tie at the longest
+  // attested length preserves the literal keys, independently of frequency.
+  const size_t shortest = std::max<size_t>(2, width);
+  const size_t total = before + width + after;
+  for (size_t length = std::min(span, total); length >= shortest; --length) {
+    bool correction_hit = false;
+    const size_t first_start =
+        before + width > length ? before + width - length : 0;
+    const size_t last_start = std::min(before, total - length);
+    for (size_t first = first_start; first <= last_start; ++first) {
+      if (HasExactWindow(*model, raw, raw_offsets, first, length))
+        return true;
+      if (length > shortest && !correction_hit)
+        correction_hit =
+            HasExactWindow(*model, corrected, corrected_offsets, first, length);
+    }
+    if (correction_hit)
+      return false;
+  }
+  return false;
 }
 
 deque<an<Sentence>> Poet::MakeModelSupplements(const WordGraph& graph,

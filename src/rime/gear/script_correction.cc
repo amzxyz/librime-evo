@@ -619,6 +619,7 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
         continue;
 
       double gain = 0.0;
+      bool promote = !full;
       if (near_loose && score_corrections && keeps_words) {
         const auto& left = context->left_piece ? context->left_piece->text
                            : context->first_word
@@ -629,16 +630,15 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
                                 ? words[context->end_word].entry->text
                                 : string{};
         gain = poet_->CorrectionGain(left, context->text, word->text(), right);
+        if (complete_span && scope == ChangeScope::kEditedSyllable &&
+            gain > 0.0)
+          promote = !poet_->PreferAttestedInput(left, context->text,
+                                                word->text(), right);
       }
 
       // A partial source span needs model support even as an alternative.
       if (full && !whole && (gain < 0.0 || (!complete_span && gain == 0.0)))
         continue;
-      // Model evidence can rank an alternative even when another syllable
-      // changes text. Overtaking a complete input requires a one-syllable
-      // change.
-      const bool promote = !full || (complete_span && gain > 0.0 &&
-                                     scope == ChangeScope::kEditedSyllable);
       const bool splits_word = context->left_piece || context->right_piece;
       const double dictionary_gain =
           word->weight() - (splits_word ? 0.0 : context->weight);

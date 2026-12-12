@@ -51,6 +51,10 @@ class Poet {
                         const string& raw_word,
                         const string& corrected_word,
                         const string& right) const;
+  bool PreferAttestedInput(const string& left,
+                           const string& raw_word,
+                           const string& corrected_word,
+                           const string& right) const;
   deque<an<Sentence>> MakeModelSupplements(const WordGraph& graph,
                                            size_t total_length,
                                            const string& preceding_text);
