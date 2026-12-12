@@ -236,18 +236,15 @@ std::optional<OriginalContext> ContextForWindow(
   return context;
 }
 
-enum class UneditedWords { kPreserved, kChangedCharacter, kChangedWord };
-
-UneditedWords CheckUneditedWords(const vector<OriginalWord>& words,
-                                 const OriginalContext& context,
-                                 const Window& window,
-                                 const DictEntry& entry,
-                                 const vector<size_t>& raw_vertices,
-                                 const vector<size_t>& spelling,
-                                 size_t edited_pos) {
+bool KeepsUneditedWords(const vector<OriginalWord>& words,
+                        const OriginalContext& context,
+                        const Window& window,
+                        const DictEntry& entry,
+                        const vector<size_t>& raw_vertices,
+                        const vector<size_t>& spelling,
+                        size_t edited_pos) {
   const OriginalWord replacement{&entry, 0, entry.code.size()};
   const size_t start = spelling.front() - window.begin_pos;
-  auto result = UneditedWords::kPreserved;
   for (size_t i = context.first_word; i < context.end_word; ++i) {
     const auto& word = words[i];
     if (raw_vertices[word.first] <= edited_pos &&
@@ -260,21 +257,18 @@ UneditedWords CheckUneditedWords(const vector<OriginalWord>& words,
     const auto begin =
         std::lower_bound(spelling.begin(), spelling.end(), begin_pos);
     const auto finish = std::lower_bound(begin, spelling.end(), end_pos);
-    if (begin != spelling.end() && *begin == begin_pos &&
-        finish != spelling.end() && *finish == end_pos) {
-      const size_t a = begin - spelling.begin();
-      const size_t b = finish - spelling.begin();
-      if (SliceText(word, first, end) == SliceText(replacement, a, b) &&
-          std::equal(word.entry->code.begin() + first - word.first,
-                     word.entry->code.begin() + end - word.first,
-                     entry.code.begin() + a, entry.code.begin() + b))
-        continue;
-    }
-    if (!IsSingleCharacter(*word.entry))
-      return UneditedWords::kChangedWord;
-    result = UneditedWords::kChangedCharacter;
+    if (begin == spelling.end() || *begin != begin_pos ||
+        finish == spelling.end() || *finish != end_pos)
+      return false;
+    const size_t a = begin - spelling.begin();
+    const size_t b = finish - spelling.begin();
+    if (SliceText(word, first, end) != SliceText(replacement, a, b) ||
+        !std::equal(word.entry->code.begin() + first - word.first,
+                    word.entry->code.begin() + end - word.first,
+                    entry.code.begin() + a, entry.code.begin() + b))
+      return false;
   }
-  return result;
+  return true;
 }
 
 }  // namespace
@@ -365,7 +359,6 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
   const size_t end = start + input.size();
   const auto& graph = original.syllable_graph();
   const bool has_gap = graph.interpreted_length < input.size();
-  const bool has_model = max_sentences_ && poet_->HasExactCollocationModel();
   const bool full = raw && raw->end() == end;
   const auto source_sentence = As<Sentence>(raw);
   const bool raw_sentence = source_sentence != nullptr;
@@ -406,8 +399,7 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     windows.push_back({0, syllables, 0, input.size()});
   } else if (full) {
     auto add_window = [&](size_t begin, size_t finish) {
-      if (has_model || (begin == 0 && finish == syllables))
-        windows.push_back({begin, finish, vertices[begin], vertices[finish]});
+      windows.push_back({begin, finish, vertices[begin], vertices[finish]});
     };
     // A weak syllable can join an adjacent word of any length. A replacement
     // within both adjacent words is limited to the syllables touching it.
@@ -456,6 +448,28 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
   }
   if (windows.empty())
     return ordinary;
+
+  // Complete words and runs of uncombined syllables form the source units.
+  auto is_source_boundary = [&](size_t i) {
+    return i == 0 || i == syllables ||
+           (word_indices[i - 1] != word_indices[i] &&
+            !(loose[i - 1] && loose[i]));
+  };
+  auto covers_source_units = [&](const Window& window) {
+    return is_source_boundary(window.first) && is_source_boundary(window.end);
+  };
+  const bool score_corrections =
+      max_sentences_ && poet_->HasExactCollocationModel();
+  if (full && !score_corrections) {
+    // A partial source span can only be offered with contextual evidence.
+    windows.erase(std::remove_if(windows.begin(), windows.end(),
+                                 [&](const Window& window) {
+                                   return !covers_source_units(window);
+                                 }),
+                  windows.end());
+    if (windows.empty())
+      return ordinary;
+  }
 
   auto touches_loose = [&](size_t i, const Window& window) {
     return loose[i] || (i > window.first && loose[i - 1]) ||
@@ -519,16 +533,10 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     std::tuple<bool, bool, double, size_t, double> rank;
   };
   std::optional<Match> best;
-  const auto preceding = has_model ? GetPrecedingText(start) : string();
+  const auto preceding = score_corrections ? GetPrecedingText(start) : string();
   for (const auto& window : windows) {
     const bool whole = full && window.first == 0 && window.end == syllables;
-    // A better collocation can suggest a local word without accounting for
-    // the rest of the same run of single-character words.
-    const bool cuts_loose_run =
-        full &&
-        ((window.first > 0 && loose[window.first - 1] && loose[window.first]) ||
-         (window.end < syllables && loose[window.end - 1] &&
-          loose[window.end]));
+    const bool complete_span = full && covers_source_units(window);
     std::optional<OriginalContext> context;
     string trial =
         input.substr(window.begin_pos, window.end_pos - window.begin_pos);
@@ -591,12 +599,14 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
       }
       if (full && word->text() == context->text)
         continue;
-      const auto unedited =
-          CheckUneditedWords(words, *context, window, word->entry(), vertices,
+      const bool keeps_words =
+          KeepsUneditedWords(words, *context, window, word->entry(), vertices,
                              spelling, edit.position);
-      const bool keeps_complete_words = unedited != UneditedWords::kChangedWord;
+      if (!whole && !keeps_words)
+        continue;
+
       double gain = 0.0;
-      if (near_loose && has_model && keeps_complete_words) {
+      if (near_loose && score_corrections && keeps_words) {
         const auto& left = context->left_piece ? context->left_piece->text
                            : context->first_word
                                ? words[context->first_word - 1].entry->text
@@ -608,17 +618,11 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
         gain = poet_->CorrectionGain(left, context->text, word->text(), right);
       }
 
-      // A local sentence repair must keep unedited dictionary words.
-      if (!whole && (!keeps_complete_words || (full && gain < 0.0)))
+      // A partial source span needs model support even as an alternative.
+      if (full && !whole && (gain < 0.0 || (!complete_span && gain == 0.0)))
         continue;
-      // When the input has a full reading, first place requires model support
-      // and preservation of all unedited words, including single characters.
-      const bool leaves_single_character =
-          (context->left_piece && IsSingleCharacter(*context->left_piece)) ||
-          (context->right_piece && IsSingleCharacter(*context->right_piece));
       const bool promote =
-          !full || (unedited == UneditedWords::kPreserved && !cuts_loose_run &&
-                    !leaves_single_character && gain > 0.0);
+          !full || (complete_span && keeps_words && gain > 0.0);
       const bool splits_word = context->left_piece || context->right_piece;
       const double dictionary_gain =
           word->weight() - (splits_word ? 0.0 : context->weight);

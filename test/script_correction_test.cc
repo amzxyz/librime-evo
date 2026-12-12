@@ -25,6 +25,7 @@ class ScriptCorrectionTest : public ::testing::Test {
 乙	ab	100
 丙	bc	100
 丁	ac	100
+辛	av	100
 乙丁	ab ac	1000
 原词	cc dd	100
 替词	cc ds	10000
@@ -253,6 +254,15 @@ TEST_F(ScriptCorrectionTest, NeighborCanFillMissingFullInputWord) {
   EXPECT_EQ("邻词", CandidateAt(0)->text());
 }
 
+TEST_F(ScriptCorrectionTest, CanSuggestAWordInASentenceWithoutAModel) {
+  Open(true);
+  engine_->context()->set_input("abavccdd");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("乙辛原词", CandidateAt(0)->text());
+  EXPECT_EQ("乙丁原词", CandidateAt(1)->text());
+}
+
 TEST_F(ScriptCorrectionTest, DoesNotSwapKeysWithinOneSyllable) {
   Open(true);
   engine_->context()->set_input("deef");
@@ -355,6 +365,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return -5.5;
     if ((context == "漫" && word == "步") || (context == "测" && word == "试"))
       return -5.5;
+    if (text == "能耐出来" || text == "测试一下")
+      return 9.0;
     if (!context.empty() && !word.empty() &&
         (text == "电子稿" || text == "过校对" || text == "应校对"))
       return 8.0;
@@ -697,7 +709,7 @@ TEST_F(ScriptCorrectionRankingTest, ExactWordCanReplaceAnUnsupportedPair) {
   EXPECT_EQ("联系", CandidateAt(1)->text());
 }
 
-class ScriptCorrectionCharacterTest : public ScriptCorrectionModelTest {
+class ScriptCorrectionPromotionTest : public ScriptCorrectionModelTest {
  protected:
   const char* Entries() const override {
     return R"YAML(忙	mh	100
@@ -706,11 +718,17 @@ class ScriptCorrectionCharacterTest : public ScriptCorrectionModelTest {
 测	ce	100
 说	uo	100
 测试	ce ui	1000
+说一下	uo yi xw	1000
+测试一下	ce ui yi xw	1000
+能	ng	100
+闹出来	nk iu ll	1000
+出来	iu ll	1000
+能耐	ng nl	1000
 )YAML";
   }
 };
 
-TEST_F(ScriptCorrectionCharacterTest, PromotionKeepsTheUneditedCharacter) {
+TEST_F(ScriptCorrectionPromotionTest, PromotionKeepsTheUneditedCharacter) {
   Open(true);
   auto* context = engine_->context();
   context->set_input("mhbu");
@@ -730,25 +748,53 @@ TEST_F(ScriptCorrectionCharacterTest, PromotionKeepsTheUneditedCharacter) {
   EXPECT_EQ("漫步", CandidateAt(0)->text());
 }
 
-TEST_F(ScriptCorrectionRankingTest,
-       RepairsAWeakBoundaryWithoutChangingItsTail) {
+TEST_F(ScriptCorrectionPromotionTest, PromotionKeepsOriginalWordBoundaries) {
+  Open(false);
+  engine_->context()->set_input("ngnkiull");
+  auto raw = As<Sentence>(CandidateAt(0));
+  ASSERT_TRUE(raw);
+  ASSERT_EQ(2u, raw->components().size());
+  EXPECT_EQ("能", raw->components()[0].text);
+  EXPECT_EQ("闹出来", raw->components()[1].text);
+
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("ngnkiull");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("能闹出来", CandidateAt(0)->text());
+  EXPECT_EQ("能耐出来", CandidateAt(1)->text());
+
+  context->set_input("ceuoyixw");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("测试一下", CandidateAt(0)->text());
+  EXPECT_EQ("测说一下", CandidateAt(1)->text());
+}
+
+TEST_F(ScriptCorrectionRankingTest, CrossWordModelMatchStaysSecondary) {
   Open(false);
   engine_->context()->set_input("laboyiju");
-  ASSERT_TRUE(CandidateAt(0));
-  EXPECT_EQ("联说一句", CandidateAt(0)->text());
+  auto raw = As<Sentence>(CandidateAt(0));
+  ASSERT_TRUE(raw);
+  ASSERT_EQ(2u, raw->components().size());
+  EXPECT_EQ("联说一句", raw->text());
+  EXPECT_EQ("说一句", raw->components()[1].text);
 
   Open(true);
   engine_->context()->set_input("laboyiju");
   ASSERT_TRUE(CandidateAt(0));
   ASSERT_TRUE(CandidateAt(1));
-  EXPECT_EQ("联系一句", CandidateAt(0)->text());
-  EXPECT_EQ("联说一句", CandidateAt(1)->text());
-  EXPECT_EQ("la bo yi ju", CandidateAt(0)->preedit());
+  EXPECT_EQ("联说一句", CandidateAt(0)->text());
+  EXPECT_EQ("联系一句", CandidateAt(1)->text());
+  EXPECT_EQ("la bo yi ju", CandidateAt(1)->preedit());
   EXPECT_EQ("laboyiju", engine_->context()->input());
 
   engine_->context()->set_input("dkgilaboyijuhz");
   ASSERT_TRUE(CandidateAt(0));
-  EXPECT_EQ("原稿联系一句后", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("原稿联说一句后", CandidateAt(0)->text());
+  EXPECT_EQ("原稿联系一句后", CandidateAt(1)->text());
 }
 
 TEST_F(ScriptCorrectionRankingTest,
