@@ -353,6 +353,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return 1.0;
     if (context == "联" && (word == "系" || word == "谈"))
       return -5.5;
+    if ((context == "漫" && word == "步") || (context == "测" && word == "试"))
+      return -5.5;
     if (!context.empty() && !word.empty() &&
         (text == "电子稿" || text == "过校对" || text == "应校对"))
       return 8.0;
@@ -693,6 +695,39 @@ TEST_F(ScriptCorrectionRankingTest, ExactWordCanReplaceAnUnsupportedPair) {
   ASSERT_TRUE(CandidateAt(1));
   EXPECT_EQ("联谈", CandidateAt(0)->text());
   EXPECT_EQ("联系", CandidateAt(1)->text());
+}
+
+class ScriptCorrectionCharacterTest : public ScriptCorrectionModelTest {
+ protected:
+  const char* Entries() const override {
+    return R"YAML(忙	mh	100
+不	bu	100
+漫步	mj bu	1000
+测	ce	100
+说	uo	100
+测试	ce ui	1000
+)YAML";
+  }
+};
+
+TEST_F(ScriptCorrectionCharacterTest, PromotionKeepsTheUneditedCharacter) {
+  Open(true);
+  auto* context = engine_->context();
+  context->set_input("mhbu");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("忙不", CandidateAt(0)->text());
+  EXPECT_EQ("漫步", CandidateAt(1)->text());
+
+  context->set_input("ceuo");
+  ASSERT_TRUE(CandidateAt(0));
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("测试", CandidateAt(0)->text());
+  EXPECT_EQ("测说", CandidateAt(1)->text());
+
+  context->set_input("mjbu");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("漫步", CandidateAt(0)->text());
 }
 
 TEST_F(ScriptCorrectionRankingTest,

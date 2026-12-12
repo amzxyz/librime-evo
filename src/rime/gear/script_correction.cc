@@ -236,20 +236,22 @@ std::optional<OriginalContext> ContextForWindow(
   return context;
 }
 
-bool KeepsUneditedWords(const vector<OriginalWord>& words,
-                        const OriginalContext& context,
-                        const Window& window,
-                        const DictEntry& entry,
-                        const vector<size_t>& raw_vertices,
-                        const vector<size_t>& spelling,
-                        size_t edited_pos) {
+enum class UneditedWords { kPreserved, kChangedCharacter, kChangedWord };
+
+UneditedWords CheckUneditedWords(const vector<OriginalWord>& words,
+                                 const OriginalContext& context,
+                                 const Window& window,
+                                 const DictEntry& entry,
+                                 const vector<size_t>& raw_vertices,
+                                 const vector<size_t>& spelling,
+                                 size_t edited_pos) {
   const OriginalWord replacement{&entry, 0, entry.code.size()};
   const size_t start = spelling.front() - window.begin_pos;
+  auto result = UneditedWords::kPreserved;
   for (size_t i = context.first_word; i < context.end_word; ++i) {
     const auto& word = words[i];
-    if (IsSingleCharacter(*word.entry) ||
-        (raw_vertices[word.first] <= edited_pos &&
-         edited_pos < raw_vertices[word.end]))
+    if (raw_vertices[word.first] <= edited_pos &&
+        edited_pos < raw_vertices[word.end])
       continue;
     const size_t first = std::max(word.first, window.first);
     const size_t end = std::min(word.end, window.end);
@@ -258,18 +260,21 @@ bool KeepsUneditedWords(const vector<OriginalWord>& words,
     const auto begin =
         std::lower_bound(spelling.begin(), spelling.end(), begin_pos);
     const auto finish = std::lower_bound(begin, spelling.end(), end_pos);
-    if (begin == spelling.end() || *begin != begin_pos ||
-        finish == spelling.end() || *finish != end_pos)
-      return false;
-    const size_t a = begin - spelling.begin();
-    const size_t b = finish - spelling.begin();
-    if (SliceText(word, first, end) != SliceText(replacement, a, b) ||
-        !std::equal(word.entry->code.begin() + first - word.first,
-                    word.entry->code.begin() + end - word.first,
-                    entry.code.begin() + a, entry.code.begin() + b))
-      return false;
+    if (begin != spelling.end() && *begin == begin_pos &&
+        finish != spelling.end() && *finish == end_pos) {
+      const size_t a = begin - spelling.begin();
+      const size_t b = finish - spelling.begin();
+      if (SliceText(word, first, end) == SliceText(replacement, a, b) &&
+          std::equal(word.entry->code.begin() + first - word.first,
+                     word.entry->code.begin() + end - word.first,
+                     entry.code.begin() + a, entry.code.begin() + b))
+        continue;
+    }
+    if (!IsSingleCharacter(*word.entry))
+      return UneditedWords::kChangedWord;
+    result = UneditedWords::kChangedCharacter;
   }
-  return true;
+  return result;
 }
 
 }  // namespace
@@ -586,42 +591,38 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
       }
       if (full && word->text() == context->text)
         continue;
-      const bool keeps_words =
-          KeepsUneditedWords(words, *context, window, word->entry(), vertices,
+      const auto unedited =
+          CheckUneditedWords(words, *context, window, word->entry(), vertices,
                              spelling, edit.position);
-      // An exact whole-input dictionary alternative can still be shown as a
-      // secondary word. A sentence repair cannot rewrite an untouched word.
-      if (!keeps_words && !whole)
-        continue;
+      const bool keeps_complete_words = unedited != UneditedWords::kChangedWord;
+      double gain = 0.0;
+      if (near_loose && has_model && keeps_complete_words) {
+        const auto& left = context->left_piece ? context->left_piece->text
+                           : context->first_word
+                               ? words[context->first_word - 1].entry->text
+                               : preceding;
+        const auto& right = context->right_piece ? context->right_piece->text
+                            : context->end_word < words.size()
+                                ? words[context->end_word].entry->text
+                                : string{};
+        gain = poet_->CorrectionGain(left, context->text, word->text(), right);
+      }
 
-      const auto& left = context->left_piece ? context->left_piece->text
-                         : context->first_word
-                             ? words[context->first_word - 1].entry->text
-                             : preceding;
-      const auto& right = context->right_piece ? context->right_piece->text
-                          : context->end_word < words.size()
-                              ? words[context->end_word].entry->text
-                              : string{};
-      const double gain =
-          near_loose && has_model && keeps_words
-              ? poet_->CorrectionGain(left, context->text, word->text(), right)
-              : 0.0;
-      const bool preserves_words =
-          !context->left_piece && !context->right_piece;
-      // Prefer keeping neighboring words whole. If the model scores tie,
-      // prefer the longer dictionary match.
-      const double dictionary_gain =
-          word->weight() - (preserves_words ? context->weight : 0.0);
-      if (full && !whole && gain < 0.0)
+      // A local sentence repair must keep unedited dictionary words.
+      if (!whole && (!keeps_complete_words || (full && gain < 0.0)))
         continue;
-      // Retaining part of a word is enough for a fallback. To take first
-      // place, the repair must also leave its neighbors as words.
+      // When the input has a full reading, first place requires model support
+      // and preservation of all unedited words, including single characters.
       const bool leaves_single_character =
           (context->left_piece && IsSingleCharacter(*context->left_piece)) ||
           (context->right_piece && IsSingleCharacter(*context->right_piece));
       const bool promote =
-          !full || (!cuts_loose_run && !leaves_single_character && gain > 0.0);
-      auto rank = std::make_tuple(promote, preserves_words, gain,
+          !full || (unedited == UneditedWords::kPreserved && !cuts_loose_run &&
+                    !leaves_single_character && gain > 0.0);
+      const bool splits_word = context->left_piece || context->right_piece;
+      const double dictionary_gain =
+          word->weight() - (splits_word ? 0.0 : context->weight);
+      auto rank = std::make_tuple(promote, !splits_word, gain,
                                   word->code().size(), dictionary_gain);
       if (!best || rank > best->rank)
         best =
