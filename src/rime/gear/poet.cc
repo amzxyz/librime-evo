@@ -290,9 +290,10 @@ bool CanRetain(const SentenceBeam& lines, double weight, size_t limit) {
   return lines.size() < limit || weight > lines.back().weight;
 }
 
-void RetainLine(SentenceBeam& lines, const Line& candidate, size_t limit) {
+Line RetainLine(SentenceBeam& lines, const Line& candidate, size_t limit) {
   if (!CanRetain(lines, candidate.weight, limit))
-    return;
+    return candidate;
+  Line discarded = Line::kEmpty;
   auto duplicate =
       std::find_if(lines.begin(), lines.end(), [&](const Line& line) {
         return line.text_hash == candidate.text_hash &&
@@ -300,15 +301,29 @@ void RetainLine(SentenceBeam& lines, const Line& candidate, size_t limit) {
       });
   if (duplicate != lines.end()) {
     if (duplicate->weight >= candidate.weight)
-      return;
+      return candidate;
+    discarded = *duplicate;
     lines.erase(duplicate);
   }
   auto position = std::find_if(
       lines.begin(), lines.end(),
       [&](const Line& line) { return line.weight < candidate.weight; });
   lines.insert(position, candidate);
-  if (lines.size() > limit)
+  if (lines.size() > limit) {
+    discarded = lines.back();
     lines.pop_back();
+  }
+  return discarded;
+}
+
+Line ExtendLine(const Line& source,
+                const DictEntry& word,
+                size_t end,
+                double weight) {
+  size_t hash = source.text_hash;
+  for (char c : word.text)
+    hash = hash * 31 + c;
+  return Line{&source, &word, end, weight, hash};
 }
 
 vector<size_t> TextOffsets(const string& text) {
@@ -445,6 +460,15 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
   map<int, SentenceBeam> states;
   states[0].push_back(Line::kEmpty);
   SentenceBeam supported;
+  // Give a bounded number of cut prefixes one more dictionary edge. Their
+  // model-scored continuations can supply alternatives to the ordinary result.
+  struct Alternatives {
+    SentenceBeam pending;
+    SentenceBeam scored;
+  };
+  enum class Path { kOrdinary, kPending, kScored };
+  map<int, Alternatives> alternatives;
+  const Alternatives empty;
 
   for (const auto& sv : graph) {
     const size_t start_pos = sv.first;
@@ -452,6 +476,9 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
     if (found == states.end())
       continue;
     const auto& source_state = found->second;
+    auto alternate = alternatives.find(start_pos);
+    const auto& extra =
+        alternate == alternatives.end() ? empty : alternate->second;
     for (const auto& ev : sv.second) {
       const size_t end_pos = ev.first;
       if (end_pos <= start_pos || (start_pos == 0 && end_pos == total_length))
@@ -460,11 +487,15 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
       const bool is_rear = end_pos == total_length;
       const bool require_exact = supplement_only && is_rear;
       const bool check_model = model && is_rear;
-      const bool reuse_scores = model && source_state.size() > 1;
+      const bool reuse_scores =
+          model &&
+          source_state.size() + extra.pending.size() + extra.scored.size() > 1;
       auto& target_state = states[end_pos];
       // Reuse link scores, not search paths, when histories share a context.
       map<string, vector<std::optional<double>>> scores;
-      for (const auto& source_line : source_state) {
+      const auto extend = [&](const Line& source_line, Path path) {
+        const bool ordinary = path == Path::kOrdinary;
+        const bool defer = ordinary && model && !is_rear;
         const bool starts_sentence = source_line.empty();
         const string context =
             starts_sentence ? initial_context : source_line.context();
@@ -476,11 +507,24 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
           const auto& entry = entries[i];
           // An unsupported final word cannot be a supplement. Skip ordinary
           // scoring for it even when another history shares this context.
-          const auto exact =
-              require_exact ? model->LookupExactCollocation(prefix, entry->text)
-                            : std::nullopt;
+          auto exact = require_exact
+                           ? model->LookupExactCollocation(prefix, entry->text)
+                           : std::nullopt;
           if (require_exact && !exact)
             continue;
+          if (path == Path::kPending && !exact) {
+            const auto contextual =
+                model->LookupExactCollocation(context, entry->text);
+            if (contextual) {
+              if (check_model && prefix == context)
+                exact = contextual;
+            } else {
+              const auto& last_word = source_line.entry->text;
+              if (context == last_word ||
+                  !model->LookupExactCollocation(last_word, entry->text))
+                continue;
+            }
+          }
           if (reuse_scores && !steps)
             steps = &scores.try_emplace(context, entries.size()).first->second;
           std::optional<double> uncached_step;
@@ -490,27 +534,41 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
                                      is_rear, scorer);
           const double weight =
               source_line.weight +
-              (exact ? std::max(*step, entry->weight + *exact) : *step);
-          const bool retain =
-              !require_exact && CanRetain(target_state, weight, beam_width);
+              (require_exact ? std::max(*step, entry->weight + *exact) : *step);
+          const bool retain = ordinary && !require_exact &&
+                              CanRetain(target_state, weight, beam_width);
           const bool check_exact =
               check_model && CanRetain(supported, weight, max_sentences);
-          if (!retain && !check_exact)
+          const bool retain_alternative =
+              !ordinary && !require_exact &&
+              CanRetain(alternatives[end_pos].scored, weight, max_sentences);
+          if (!retain && !check_exact && !defer && !retain_alternative)
             continue;
-          size_t hash = source_line.text_hash;
-          for (char c : entry->text)
-            hash = hash * 31 + c;
-          Line line{&source_line, entry.get(), end_pos, weight, hash};
-          if (retain)
-            RetainLine(target_state, line, beam_width);
+          const Line line = ExtendLine(source_line, *entry, end_pos, weight);
+          if (ordinary) {
+            const Line discarded =
+                retain ? RetainLine(target_state, line, beam_width) : line;
+            if (defer && !discarded.empty())
+              RetainLine(alternatives[end_pos].pending, discarded,
+                         max_sentences);
+          } else if (retain_alternative) {
+            RetainLine(alternatives[end_pos].scored, line, max_sentences);
+          }
           if (check_exact &&
               (exact || model->LookupExactCollocation(prefix, entry->text)))
             RetainLine(supported, line, max_sentences);
         }
-      }
+      };
+      for (const auto& line : source_state)
+        extend(line, Path::kOrdinary);
+      for (const auto& line : extra.pending)
+        extend(line, Path::kPending);
+      for (const auto& line : extra.scored)
+        extend(line, Path::kScored);
     }
   }
 
+  deque<an<Sentence>> results;
   SentenceBeam accepted;
   if (supplement_only) {
     accepted.swap(supported);
@@ -520,19 +578,26 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
       return {};
     const auto& ordinary = found->second;
     if (model) {
-      // Preserve the highest-scoring ordinary sentence, but a close score
-      // alone must not authorize another sentence when a model is available.
-      accepted.push_back(ordinary.front());
-      for (const auto& line : supported)
-        RetainLine(accepted, line, max_sentences);
-      const string primary = ordinary.front().text();
-      const size_t span = std::max(2, collocation_span_);
-      for (auto it = std::next(ordinary.begin()); it != ordinary.end(); ++it) {
-        if (!CanRetain(accepted, it->weight, max_sentences))
-          break;
-        if (HasChangedWindow(primary, it->text(), *model, span))
-          RetainLine(accepted, *it, max_sentences);
+      results.push_back(ordinary.front().ToSentence(language_));
+      const string& primary = results.front()->text();
+      const size_t limit = max_sentences - 1;
+      for (const auto& line : supported) {
+        if (line.text() != primary)
+          RetainLine(accepted, line, limit);
       }
+      const size_t span = std::max(2, collocation_span_);
+      const auto retain_local_matches = [&](const SentenceBeam& lines) {
+        for (const auto& line : lines) {
+          if (!CanRetain(accepted, line.weight, limit))
+            break;
+          if (HasChangedWindow(primary, line.text(), *model, span))
+            RetainLine(accepted, line, limit);
+        }
+      };
+      retain_local_matches(ordinary);
+      if (auto alternate = alternatives.find(total_length);
+          alternate != alternatives.end())
+        retain_local_matches(alternate->second.scored);
     } else {
       // Without exact model support, retain the original relative cutoff.
       double last_weight = ordinary.front().weight;
@@ -551,7 +616,6 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
       }
     }
   }
-  deque<an<Sentence>> results;
   for (const auto& line : accepted)
     results.push_back(line.ToSentence(language_));
   return results;

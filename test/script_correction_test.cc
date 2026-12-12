@@ -345,6 +345,8 @@ class CorrectionTestGrammar : public ExactCollocationGrammar {
       return -3.0;
     if (text == "没演出了" || text == "没删除了")
       return 10.0;
+    if (text == "亏欠了我" || text == "亏钱了我")
+      return text == "亏欠了我" ? 8.0 : 10.0;
     if (text == "例行检查" || text == "行检察")
       return 7.0;
     if (text == "行检察时")
@@ -874,6 +876,34 @@ void AddModelWord(WordGraph& graph,
   entry->text = text;
   entry->weight = weight;
   graph[start][end].push_back(entry);
+}
+
+TEST_F(ScriptCorrectionModelTest, ScoreNextWordBeforePruningHomophones) {
+  Poet poet(nullptr, nullptr);
+  for (int split : {2, 3}) {
+    SCOPED_TRACE(split);
+    const string suffix = split == 2 ? "" : "了";
+    WordGraph graph;
+    for (const string word : {"亏欠", "窥倩", "盔钳", "亏前", "窥潜", "盔签"})
+      AddModelWord(graph, 0, split, word + suffix);
+    AddModelWord(graph, 0, split, "亏钱" + suffix, -1.0);
+    AddModelWord(graph, split, 4, split == 2 ? "了我" : "我");
+
+    const auto sentences = poet.MakeSentences(graph, 4, "", 2, 0.0);
+    ASSERT_EQ(2u, sentences.size());
+    EXPECT_EQ("亏欠了我", sentences[0]->text());
+    EXPECT_EQ("亏钱了我", sentences[1]->text());
+    EXPECT_GT(sentences[1]->weight(), sentences[0]->weight());
+    const auto& words = sentences[1]->components();
+    ASSERT_EQ(2u, words.size());
+    EXPECT_EQ("亏钱" + suffix, words[0].text);
+    EXPECT_EQ(split == 2 ? "了我" : "我", words[1].text);
+
+    graph[0][split].pop_back();
+    const auto without_word = poet.MakeSentences(graph, 4, "", 2, 0.0);
+    ASSERT_EQ(1u, without_word.size());
+    EXPECT_EQ("亏欠了我", without_word[0]->text());
+  }
 }
 
 TEST_F(ScriptCorrectionModelTest, EqualModelPathsSurviveSharedTail) {
