@@ -507,8 +507,9 @@ iter_incremented:
     candidate_source_ = kUserPhrase;
     candidate_ = New<Phrase>(
         translator_->language(),
-        entry->IsPredictiveMatch() ? "completion"
-                                   : GetUserPhraseCandidateType(*entry),
+        entry->IsPredictiveMatch()
+            ? "completion"
+            : GetUserPhraseCandidateType(*entry),
         start_,
         start_ + user_phrase_code_length + word_auxiliary_length(), entry);
     candidate_->set_quality(std::exp(entry->weight) +
