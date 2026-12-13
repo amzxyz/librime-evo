@@ -30,13 +30,13 @@ jobs:
     needs: lint
     uses: ./.github/workflows/macos-build.yml
     with:
-      rime_plugins: amzxyz/librime-evo-lua amzxyz/librime-evo-octagram rime/librime-predict
+      rime_plugins: amzxyz/librime-evo-lua amzxyz/librime-evo-octagram rime/librime-predict amzxyz/librime-plugins/user-predict
 
   windows:
     needs: lint
     uses: ./.github/workflows/windows-build.yml
     with:
-      rime_plugins: amzxyz/librime-evo-lua amzxyz/librime-evo-octagram rime/librime-predict
+      rime_plugins: amzxyz/librime-evo-lua amzxyz/librime-evo-octagram rime/librime-predict amzxyz/librime-plugins/user-predict
 
   docker:
     needs: lint
