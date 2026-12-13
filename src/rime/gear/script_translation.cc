@@ -505,12 +505,11 @@ iter_incremented:
     DLOG(INFO) << "user phrase '" << entry->text
                << "', code length: " << user_phrase_code_length;
     candidate_source_ = kUserPhrase;
+    const char* candidate_type = GetUserPhraseCandidateType(*entry);
+    if (entry->IsPredictiveMatch())
+      candidate_type = "completion";
     candidate_ = New<Phrase>(
-        translator_->language(),
-        entry->IsPredictiveMatch()
-            ? "completion"
-            : GetUserPhraseCandidateType(*entry),
-        start_,
+        translator_->language(), candidate_type, start_,
         start_ + user_phrase_code_length + word_auxiliary_length(), entry);
     candidate_->set_quality(std::exp(entry->weight) +
                             translator_->initial_quality() +
