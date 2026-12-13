@@ -54,6 +54,16 @@ class PhraseSyllabifier {
 
 class Language;
 
+// A manually pinned user phrase keeps its explicit identity even when it has
+// automatic learning data. Without a valid pin, it remains an automatic phrase.
+inline const char* GetUserPhraseCandidateType(const DictEntry& entry) {
+  return entry.manual_position > 0 ? "user_phrase_manual" : "user_phrase_auto";
+}
+
+inline bool IsUserPhraseCandidateType(const string& type) {
+  return type == "user_phrase_auto" || type == "user_phrase_manual";
+}
+
 class Phrase : public Candidate {
  public:
   Phrase(const Language* language,

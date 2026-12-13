@@ -192,6 +192,28 @@ sort: by_weight
   the<AuxiliaryDb> database_;
 };
 
+TEST(UserPhraseCandidateTypeTest, ManualPositionTakesPrecedence) {
+  DictEntry entry;
+  EXPECT_STREQ("user_phrase_auto", GetUserPhraseCandidateType(entry));
+
+  entry.commit_count = 10;
+  EXPECT_STREQ("user_phrase_auto", GetUserPhraseCandidateType(entry));
+
+  entry.manual_position = 1;
+  EXPECT_STREQ("user_phrase_manual", GetUserPhraseCandidateType(entry));
+
+  entry.commit_count = 0;
+  EXPECT_STREQ("user_phrase_manual", GetUserPhraseCandidateType(entry));
+
+  entry.manual_position = 0;
+  entry.manual_version = 10;
+  EXPECT_STREQ("user_phrase_auto", GetUserPhraseCandidateType(entry));
+
+  EXPECT_TRUE(IsUserPhraseCandidateType("user_phrase_auto"));
+  EXPECT_TRUE(IsUserPhraseCandidateType("user_phrase_manual"));
+  EXPECT_FALSE(IsUserPhraseCandidateType("completion"));
+}
+
 TEST_F(RimeAuxiliaryLookupTest,
        CompilesEveryDeclaredGroupWithoutTranslatorSelection) {
   vector<AuxiliaryCharacter> characters;
@@ -876,7 +898,8 @@ translator:
     auto candidate = engine->context()->GetSelectedCandidate();
     ASSERT_TRUE(candidate);
     EXPECT_EQ(complete_phrase ? "丙的" : "甲的", candidate->text());
-    EXPECT_EQ(complete_phrase ? "user_phrase" : "sentence", candidate->type());
+    EXPECT_EQ(complete_phrase ? "user_phrase_manual" : "sentence",
+              candidate->type());
     EXPECT_EQ(4u, candidate->end());
   }
 }
@@ -1010,6 +1033,8 @@ TEST_F(RimeAuxiliaryLookupTest, WordAuxiliaryFollowsExactSuffix) {
     UserDbWrapper<LevelDb> db(path{"aux_path_word.userdb"}, "aux_path_word");
     ASSERT_TRUE(db.Open());
     ASSERT_TRUE(db.Update("ab cd \t甲戊", "1,1,1,0,0"));
+    ASSERT_TRUE(db.Update("ab cd \t甲己", "0,0,0,1,1"));
+    ASSERT_TRUE(db.Update("ab cd \t甲庚", "1,1,1,2,2"));
     ASSERT_TRUE(db.Close());
   }
   auto config = std::make_unique<Config>();
@@ -1056,7 +1081,13 @@ translator:
   EXPECT_TRUE(find_full("甲乙"));
   auto user_phrase = find_full("甲戊");
   ASSERT_TRUE(user_phrase);
-  EXPECT_EQ("user_phrase", user_phrase->type());
+  EXPECT_EQ("user_phrase_auto", user_phrase->type());
+  auto manual_phrase = find_full("甲己");
+  ASSERT_TRUE(manual_phrase);
+  EXPECT_EQ("user_phrase_manual", manual_phrase->type());
+  auto mixed_phrase = find_full("甲庚");
+  ASSERT_TRUE(mixed_phrase);
+  EXPECT_EQ("user_phrase_manual", mixed_phrase->type());
   EXPECT_FALSE(find_full("戊乙"));
   context->set_input("abqcd");
   EXPECT_FALSE(find_full("甲乙"));

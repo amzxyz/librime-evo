@@ -92,7 +92,8 @@ class DirectWordAuxiliaryTranslation : public Translation {
               As<Phrase>(Candidate::GetGenuineCandidate(candidate));
           if (phrase && phrase->is_exact_match() &&
               phrase->entry().remaining_code_length == 0 &&
-              (phrase->type() == "phrase" || phrase->type() == "user_phrase") &&
+              (phrase->type() == "phrase" ||
+               IsUserPhraseCandidateType(phrase->type())) &&
               has_complete_tail_(*phrase)) {
             return source_ = kOrdinary;
           }

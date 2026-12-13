@@ -223,7 +223,8 @@ an<Translation> ScriptTranslator::Query(const string& input,
     if (phrase && phrase->start() == segment.start && phrase->end() == end &&
         phrase->is_exact_match() &&
         phrase->entry().remaining_code_length == 0 &&
-        (phrase->type() == "phrase" || phrase->type() == "user_phrase") &&
+        (phrase->type() == "phrase" ||
+         IsUserPhraseCandidateType(phrase->type())) &&
         result->HasTwoSingleLetterSyllables(*phrase)) {
       return ordinary;
     }

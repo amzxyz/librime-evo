@@ -17,9 +17,9 @@ bool ContextualTranslation::Replenish() {
     auto cand = translation_->Peek();
     DLOG(INFO) << cand->text() << " cache/queue: " << cache_.size() << "/"
                << queue.size();
-    if (cand->type() == "phrase" || cand->type() == "user_phrase" ||
-        cand->type() == "table" || cand->type() == "user_table" ||
-        cand->type() == "completion") {
+    if (cand->type() == "phrase" ||
+        IsUserPhraseCandidateType(cand->type()) || cand->type() == "table" ||
+        cand->type() == "user_table" || cand->type() == "completion") {
       if (end_pos != cand->end() || last_type != cand->type()) {
         end_pos = cand->end();
         last_type = cand->type();
