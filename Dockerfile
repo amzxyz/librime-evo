@@ -22,8 +22,7 @@ COPY . .
 RUN bash install-plugins.sh \
   amzxyz/librime-evo-lua \
   amzxyz/librime-evo-octagram \
-  rime/librime-predict \
-  amzxyz/librime-plugins/user-predict
+  rime/librime-predict
 
 RUN cmake -B build -G Ninja \
   -DCMAKE_BUILD_TYPE:STRING=Release \

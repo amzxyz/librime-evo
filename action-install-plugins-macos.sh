@@ -8,13 +8,7 @@ echo "librime $(git describe --always)" >> version-info.txt
 function action_install_plugin() {
     local plugin="$1"
     local plugin_dir="$2"
-    local revision
-    if [[ -f "${plugin_dir}/.rime-plugin-source" ]]; then
-        revision="$(sed -n 's/^revision=//p' "${plugin_dir}/.rime-plugin-source" | head -n 1)"
-    else
-        revision="$(git -C "${plugin_dir}" describe --always 2>/dev/null || echo local)"
-    fi
-    echo "${plugin} ${revision}" >> version-info.txt
+    echo "${plugin} $(git -C "${plugin_dir}" describe --always)" >> version-info.txt
     if [[ -e "${plugin_dir}/action-install.sh" ]]; then
 	    (cd "${plugin_dir}"; bash ./action-install.sh)
     fi

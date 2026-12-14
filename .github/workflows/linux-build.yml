@@ -26,7 +26,7 @@ jobs:
       CC: ${{ matrix.compiler }}
       CXX: ${{ matrix.cxx_compiler }}
       BOOST_ROOT: ${{ github.workspace }}/deps/boost
-      RIME_PLUGINS: amzxyz/librime-evo-lua amzxyz/librime-plugins/user-predict
+      RIME_PLUGINS: amzxyz/librime-evo-lua
     
     steps:
       - name: Checkout last commit
@@ -39,9 +39,7 @@ jobs:
         run: ./action-install-linux.sh
 
       - name: Install Rime plugins
-        run: |
-          read -ra plugins <<< "$RIME_PLUGINS"
-          ./install-plugins.sh "${plugins[@]}"
+        run: ./install-plugins.sh "$RIME_PLUGINS"
 
       - name: Build and test
         run: make test
