@@ -11,6 +11,7 @@
 #include <rime/context.h>
 #include <rime/candidate.h>
 #include <rime/engine.h>
+#include <rime/key_event.h>
 #include <rime/schema.h>
 #include <rime/menu.h>
 #include <rime/algo/syllabifier.h>
@@ -1014,6 +1015,89 @@ plain:
       EXPECT_TRUE(context->Commit());
       EXPECT_EQ(string::npos, context->commit_history().repr().find("::z"));
     }
+  }
+}
+
+TEST_F(RimeAuxiliaryLookupTest, ConsumesSuffixCodeBetweenSelections) {
+  for (const string trigger : {"`", "::"}) {
+    SCOPED_TRACE(trigger);
+    auto config = std::make_unique<Config>();
+    std::istringstream settings(R"YAML(engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [auxiliary_suffix_segmentor, abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz`:"
+  initials: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: aux_path_test
+  prism: zrm
+  aux: aux_path_test
+  user_dict_mode: off
+  max_sentences: 0
+  enable_completion: false
+)YAML");
+    ASSERT_TRUE(config->LoadFromStream(settings));
+    ASSERT_TRUE(
+        config->SetString("auxiliary_suffix_segmentor/trigger", trigger));
+    the<Engine> engine(Engine::Create());
+    engine->ApplySchema(new Schema("aux_selection_test", config.release()));
+    auto* context = engine->context();
+    string committed;
+    engine->sink().connect([&](const string& text) { committed += text; });
+
+    const string pending = "zvli" + trigger;
+    const string filtered = pending + "ky";
+    for (char key : filtered)
+      ASSERT_TRUE(engine->ProcessKey(KeyEvent(key, 0)));
+    ASSERT_TRUE(context->GetSelectedCandidate());
+    ASSERT_EQ("嘴", context->GetSelectedCandidate()->text());
+    ASSERT_TRUE(engine->ProcessKey(KeyEvent(' ', 0)));
+    ASSERT_EQ(pending, context->input());
+    EXPECT_EQ(2u, context->composition().GetConfirmedPosition());
+    EXPECT_EQ(pending.size(), context->caret_pos());
+    EXPECT_TRUE(committed.empty());
+    for (char key : string("zt"))
+      ASSERT_TRUE(engine->ProcessKey(KeyEvent(key, 0)));
+    ASSERT_TRUE(context->GetSelectedCandidate());
+    EXPECT_EQ("里", context->GetSelectedCandidate()->text());
+    ASSERT_TRUE(engine->ProcessKey(KeyEvent('1', 0)));
+    EXPECT_EQ("嘴里", committed);
+    EXPECT_FALSE(context->IsComposing());
+
+    // Only the code that participated in the selection, up to the caret.
+    context->set_input(filtered + "abc");
+    context->set_caret_pos(filtered.size());
+    ASSERT_TRUE(context->Select(0));
+    EXPECT_EQ(pending + "abc", context->input());
+    EXPECT_EQ(pending.size(), context->caret_pos());
+
+    // Rime can also display the next segment when the caret is at its start.
+    context->Clear();
+    context->set_input(filtered);
+    context->set_caret_pos(0);
+    ASSERT_TRUE(context->Select(0));
+    EXPECT_EQ(pending, context->input());
+    EXPECT_EQ(pending.size(), context->caret_pos());
+
+    // A shorter candidate can be picked even when a whole word ranks first.
+    context->Clear();
+    context->set_input("nihk" + trigger + "rx");
+    ASSERT_TRUE(context->GetSelectedCandidate());
+    ASSERT_EQ("你好", context->GetSelectedCandidate()->text());
+    ASSERT_TRUE(engine->ProcessKey(KeyEvent('2', 0)));
+    EXPECT_EQ("nihk" + trigger, context->input());
+    EXPECT_EQ(2u, context->composition().GetConfirmedPosition());
+    EXPECT_EQ("你好", context->GetCommitText());
+
+    // A suffix beyond the caret has not participated in this selection.
+    context->Clear();
+    context->set_input(filtered);
+    context->set_caret_pos(3);
+    ASSERT_FALSE(context->composition().empty());
+    ASSERT_FALSE(context->composition().back().auxiliary_suffix);
+    ASSERT_TRUE(context->Select(0));
+    EXPECT_EQ(filtered, context->input());
   }
 }
 
