@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <tuple>
 #include <gtest/gtest.h>
 #include <rime/candidate.h>
 #include <rime/config.h>
@@ -45,6 +46,12 @@ sort: by_weight
 蛙泳	wa yong	622
 瓦窑	wa yao	12
 贺	hel	10
+和	he	80
+合	he	50
+何	he	40
+从	co	80
+哈利	ha li	100
+哈喽	ha lou	80
 咯	lo	10
 可	ke	1000
 或	ho	1000
@@ -70,6 +77,11 @@ WAN	wan	10
 EVO	evo	140000
 hello	hello	50
 hell	hell	40
+help	help	70
+half	half	70
+he	he	50
+her	her	150000
+Co	co	50
 gw	gw	20
 way	way	73272
 ways	ways	11360
@@ -109,6 +121,7 @@ build:
         - derive/^yong$/ys/
         - abbrev/^y.+$/y/
         - abbrev/^xun$/x/
+        - abbrev/^l.+$/l/
       $double:
         - xform/^yong$/ys/
         - xform/^kai$/kl/
@@ -119,6 +132,8 @@ build:
     prism:
       $letters:
         - derive/^.+$/\U$0/
+      $mixed_letters:
+        - derive|^(.{1,3})$|$1/|
       $shared:
         - xlit/gh/gg/shared_key/
   $composition_aux:
@@ -126,6 +141,7 @@ build:
     aux:
       $composition_aux:
         - "aux|^(.*)$|$1|"
+        - "aux|^([a-z])[a-z]+$|$1|abbrev"
 )YAML";
     ASSERT_TRUE(DictCompiler::CompileDictionaries(
         path{"composition_mixed_test.schema.yaml"}));
@@ -140,6 +156,7 @@ build:
           "composition_han.double.prism.bin", "composition_latin.table.bin",
           "composition_latin.reverse.bin",
           "composition_latin.letters.prism.bin",
+          "composition_latin.mixed_letters.prism.bin",
           "composition_latin.shared.prism.bin"})
       std::remove(file);
     std::filesystem::remove_all("composition_english_learn.userdb");
@@ -270,7 +287,9 @@ TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
   auto config = ReadConfig();
   ConfigureEnglish(*config);
   ASSERT_TRUE(config->SetBool("translator/enable_completion", true));
-  ASSERT_TRUE(config->SetString("translator/confirm_suffix", "/"));
+  auto comments = New<ConfigList>();
+  comments->Append(New<ConfigValue>("xform/^.*$//"));
+  ASSERT_TRUE(config->SetItem("translator/comment_format", comments));
   ASSERT_TRUE(
       config->SetString("translator/user_dict", "composition_english_learn"));
   ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
@@ -307,6 +326,7 @@ TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
   ASSERT_FALSE(candidates.empty());
   EXPECT_EQ("hello", candidates.front()->text());
   EXPECT_EQ("hello", candidates.front()->preedit());
+  EXPECT_TRUE(candidates.front()->comment().empty());
   auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
   ASSERT_TRUE(phrase);
   vector<string> code;
@@ -323,7 +343,7 @@ TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
   EXPECT_EQ("I like", candidates.front()->text());
   EXPECT_EQ("i like", candidates.front()->preedit());
 
-  for (const string prefix : {"h", "he", "hel", "hel'"}) {
+  for (const string prefix : {"h", "he", "hel'"}) {
     SCOPED_TRACE(prefix);
     candidates = Query(*engine, prefix);
     EXPECT_FALSE(Contains(candidates, "hello"));
@@ -332,13 +352,23 @@ TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
                                return candidate->type() == "english_completion";
                              }));
   }
+  candidates = Query(*engine, "hel");
+  const auto help = std::find_if(
+      candidates.begin(), candidates.end(),
+      [](const auto& candidate) { return candidate->text() == "help"; });
+  ASSERT_NE(candidates.end(), help);
+  EXPECT_EQ("english_completion", (*help)->type());
+  EXPECT_TRUE((*help)->comment().empty());
+  EXPECT_FALSE(Contains(Query(*engine, "hel/"), "help"));
+  EXPECT_TRUE(Contains(Query(*engine, "he"), "he"));
+  EXPECT_TRUE(Contains(Query(*engine, "co"), "Co"));
   EXPECT_TRUE(Contains(Query(*engine, "am"), "am"));
   EXPECT_FALSE(Contains(Query(*engine, "accountf"), "account for"));
   EXPECT_FALSE(Contains(Query(*engine, "accountfo"), "account for"));
   EXPECT_TRUE(Contains(Query(*engine, "accountfor"), "account for"));
   EXPECT_FALSE(Contains(Query(*engine, "linuxker"), "Linux kernel"));
   EXPECT_TRUE(Contains(Query(*engine, "linuxkern"), "Linux kernel"));
-  EXPECT_TRUE(Contains(Query(*engine, "hello/"), "hello"));
+  EXPECT_FALSE(Contains(Query(*engine, "hello/"), "hello"));
   EXPECT_FALSE(Contains(Query(*engine, "he/llo"), "hello"));
   EXPECT_FALSE(Contains(Query(*engine, "hell/"), "hello"));
 
@@ -358,6 +388,80 @@ TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
   ASSERT_TRUE(learned);
   EXPECT_EQ("user_table", learned->type());
   EXPECT_EQ("hello ", learned->entry().custom_code);
+}
+
+TEST_F(RimeEnglishCompositionTest, UsesSlashDerivationInMixedInput) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/prism", "$mixed_letters"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  for (const auto& [code, han, english] :
+       {std::tuple{"he", "和", "he"}, std::tuple{"co", "从", "Co"}}) {
+    SCOPED_TRACE(code);
+    auto candidates = Query(*engine, code);
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(han, candidates.front()->text());
+    EXPECT_FALSE(Contains(candidates, english));
+    EXPECT_FALSE(Contains(Query(*engine, string(code) + "'"), english));
+
+    const string derived = string(code) + "/";
+    candidates = Query(*engine, derived);
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(english, candidates.front()->text());
+    EXPECT_EQ("english", candidates.front()->type());
+    EXPECT_EQ(derived.size(), candidates.front()->end());
+    EXPECT_EQ(code, candidates.front()->comment());
+  }
+  auto candidates = Query(*engine, "hel");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("贺", candidates.front()->text());
+  EXPECT_TRUE(Contains(candidates, "help"));
+
+  candidates = Query(*engine, "hal");
+  ASSERT_GE(candidates.size(), 3);
+  EXPECT_EQ("哈利", candidates[0]->text());
+  EXPECT_EQ("half", candidates[1]->text());
+  EXPECT_EQ("english_completion", candidates[1]->type());
+  EXPECT_EQ("哈喽", candidates[2]->text());
+  EXPECT_TRUE(Contains(Query(*engine, "ilike"), "I like"));
+  engine->context()->set_option("english", false);
+  EXPECT_FALSE(Contains(Query(*engine, "he/"), "he"));
+}
+
+TEST_F(RimeEnglishCompositionTest, DirectAuxiliaryPrecedesShortEnglishWord) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  std::ofstream("composition_aux.yaml") << "合\tr\n何\trk\n";
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto config = ReadConfig();
+  ASSERT_TRUE(config->SetString("translator/aux", "composition_aux"));
+  ASSERT_TRUE(config->SetString("translator/direct_aux_mode", "char"));
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/prism", "$mixed_letters"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", false);
+  const auto chinese = Query(*engine, "her");
+  ASSERT_GE(chinese.size(), 2);
+  const CandidateList direct_auxiliary{chinese[0], chinese[1]};
+  EXPECT_TRUE(Contains(direct_auxiliary, "合"));
+  EXPECT_TRUE(Contains(direct_auxiliary, "何"));
+
+  engine->context()->set_option("english", true);
+  auto candidates = Query(*engine, "her");
+  ASSERT_GE(candidates.size(), 3);
+  EXPECT_EQ(chinese[0]->text(), candidates[0]->text());
+  EXPECT_EQ(chinese[1]->text(), candidates[1]->text());
+  EXPECT_EQ("her", candidates[2]->text());
+
+  candidates = Query(*engine, "her/");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("her", candidates.front()->text());
+  EXPECT_EQ("english", candidates.front()->type());
 }
 
 TEST_F(RimeEnglishCompositionTest, SharesLearnedCodesAcrossKeyLayouts) {
@@ -656,12 +760,12 @@ TEST_F(RimeEnglishCompositionTest,
   EXPECT_EQ("wo yong i like qzryntha", candidates.front()->preedit());
 
   context->set_option("private_mode", true);
-  candidates = Query(*engine, "niiam");
+  candidates = Query(*engine, "woyonghowareyou");
   ASSERT_FALSE(candidates.empty());
-  ASSERT_EQ("你I am", candidates.front()->text());
+  ASSERT_EQ("我用how are you", candidates.front()->text());
   context->Commit();
   context->set_option("private_mode", false);
-  candidates = Query(*engine, "am");
+  candidates = Query(*engine, "how");
   ASSERT_FALSE(candidates.empty());
   const auto before =
       As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
@@ -669,12 +773,12 @@ TEST_F(RimeEnglishCompositionTest,
   EXPECT_EQ("table", before->type());
 
   context->Commit();
-  candidates = Query(*engine, "am");
+  candidates = Query(*engine, "how");
   ASSERT_FALSE(candidates.empty());
   EXPECT_EQ("user_table",
             Candidate::GetGenuineCandidate(candidates.front())->type());
   ASSERT_TRUE(context->DeleteCandidate(0));
-  candidates = Query(*engine, "am");
+  candidates = Query(*engine, "how");
   ASSERT_FALSE(candidates.empty());
   EXPECT_EQ("table",
             Candidate::GetGenuineCandidate(candidates.front())->type());

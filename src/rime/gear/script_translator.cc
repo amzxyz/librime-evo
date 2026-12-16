@@ -204,14 +204,24 @@ class PrimaryMatchTranslation : public CacheTranslation {
   }
 };
 
+bool IsDirectCharacterAuxiliary(const Phrase& phrase,
+                                const ScriptTranslation& spelling) {
+  return phrase.is_exact_match() && phrase.code().size() == 1 &&
+         (phrase.entry().abbreviated_auxiliary ||
+          (spelling.HasUncorrectedFullSpelling(phrase, true) &&
+           !spelling.HasUncorrectedFullSpelling(phrase)));
+}
+
 class ChineseMatches : public CacheTranslation {
  public:
   ChineseMatches(an<Translation> translation,
                  double initial_quality,
-                 double first_word_margin)
+                 double first_word_margin,
+                 an<ScriptTranslation> short_auxiliary)
       : CacheTranslation(std::move(translation)),
         initial_quality_(initial_quality),
-        first_word_margin_(first_word_margin) {}
+        first_word_margin_(first_word_margin),
+        short_auxiliary_(std::move(short_auxiliary)) {}
 
   bool Next() override {
     first_word_margin_ = 0.;
@@ -226,6 +236,11 @@ class ChineseMatches : public CacheTranslation {
       return Translation::Compare(other, candidates);
     if (english->type() == "english_completion" && han->type() != "completion")
       return -1;
+    if (short_auxiliary_ && english->type() == "english") {
+      const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(han));
+      if (phrase && IsDirectCharacterAuxiliary(*phrase, *short_auxiliary_))
+        return -1;
+    }
     if (han->type() == "completion" && english->type() == "english" &&
         As<Phrase>(Candidate::GetGenuineCandidate(english)))
       return 1;
@@ -244,6 +259,7 @@ class ChineseMatches : public CacheTranslation {
  private:
   double initial_quality_;
   double first_word_margin_;
+  an<ScriptTranslation> short_auxiliary_;
 };
 
 }  // namespace
@@ -424,13 +440,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
     }
   }
   auto with_english = [&](an<Translation> candidates) -> an<Translation> {
-    if (!english_translator_ || !english_translator_->AppliesTo(segment))
-      return candidates;
     auto* english = english_translator_.get();
+    if (!english || !english->AppliesTo(segment) || english->IsShortCode(input))
+      return candidates;
     auto words = english->Query(input, segment);
     const auto english_head = words ? words->Peek() : nullptr;
-    if (english_head && (english_head->type() == "english_literal" ||
-                         english->ConfirmsEnglish(input))) {
+    if (english_head && english_head->type() == "english_literal") {
       return words;
     }
     const auto whole_english =
@@ -492,7 +507,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
             sentence->set_quality(
                 head ? std::max(initial_quality_, head->quality())
                      : initial_quality_);
-            candidates = InsertComposedSentence(
+            candidates = InsertEnglishCandidate(
                 std::move(filtered), sentence,
                 replaces_guess || sentence->uppercase() ||
                     !(full_spelling || full_auxiliary));
@@ -504,6 +519,20 @@ an<Translation> ScriptTranslator::Query(const string& input,
       return candidates;
     if (!candidates || candidates->exhausted())
       return words;
+    const bool short_input = input.size() == kShortEnglishPrefixLength;
+    const auto short_auxiliary = short_input && use_direct_char_aux &&
+                                         result->syllable_graph().has_auxiliary
+                                     ? result
+                                     : nullptr;
+    const bool show_short_completion =
+        short_input && english_head &&
+        english_head->type() == "english_completion" && chinese_word &&
+        candidates->Peek() == head &&
+        !(short_auxiliary &&
+          IsDirectCharacterAuxiliary(*phrase, *short_auxiliary)) &&
+        !result->HasUncorrectedFullSpelling(*phrase, true);
+    if (show_short_completion)
+      words->Next();
     double first_word_margin = 0.;
     if (first_chinese_word_margin_ > 0. && whole_english) {
       // Reserve the margin for the leading multi-syllable dictionary match
@@ -520,8 +549,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
     static const CandidateList empty;
     auto merged = New<MergedTranslation>(empty);
     *merged += New<ChineseMatches>(std::move(candidates), initial_quality_,
-                                   first_word_margin);
+                                   first_word_margin, short_auxiliary);
     *merged += std::move(words);
+    // Keep the leading Chinese reading. Place one English completion beside
+    // it when the Chinese spelling still relies on an abbreviation.
+    if (show_short_completion)
+      return InsertEnglishCandidate(std::move(merged), english_head, false);
     return New<DistinctTranslation>(merged);
   };
   auto with_key_correction = [&]() -> an<Translation> {

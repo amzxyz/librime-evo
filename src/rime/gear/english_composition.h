@@ -18,6 +18,8 @@ class Language;
 class Translation;
 class UserDictionary;
 
+inline constexpr size_t kShortEnglishPrefixLength = 3;
+
 bool IsEnglishLetter(char key);
 bool CanCompleteEnglishWord(std::string_view code);
 bool CanCompleteEnglishEntry(Dictionary& dictionary, const DictEntry& entry);
@@ -122,8 +124,8 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
                                             const Poet* poet,
                                             size_t beam_width);
 
-an<Translation> InsertComposedSentence(an<Translation> ordinary,
-                                       const an<ComposedSentence>& sentence,
+an<Translation> InsertEnglishCandidate(an<Translation> ordinary,
+                                       const an<Candidate>& candidate,
                                        bool promote);
 
 }  // namespace rime

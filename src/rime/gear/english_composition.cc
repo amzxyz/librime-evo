@@ -458,23 +458,23 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
                                best.uppercase, mixed);
 }
 
-an<Translation> InsertComposedSentence(an<Translation> ordinary,
-                                       const an<ComposedSentence>& sentence,
+an<Translation> InsertEnglishCandidate(an<Translation> ordinary,
+                                       const an<Candidate>& candidate,
                                        bool promote) {
-  if (!sentence)
+  if (!candidate)
     return ordinary;
-  auto composed = New<UniqueTranslation>(sentence);
+  auto addition = New<UniqueTranslation>(candidate);
   const auto first = ordinary ? ordinary->Peek() : nullptr;
   if (!first)
-    return composed;
-  if (first->text() == sentence->text() && first->end() == sentence->end())
+    return addition;
+  if (first->text() == candidate->text() && first->end() == candidate->end())
     return ordinary;
   if (promote)
-    return New<DistinctTranslation>(composed + ordinary);
+    return New<DistinctTranslation>(addition + ordinary);
   ordinary->Next();
   auto head = New<FifoTranslation>();
   head->Append(first);
-  head->Append(sentence);
+  head->Append(candidate);
   return New<DistinctTranslation>(head + ordinary);
 }
 

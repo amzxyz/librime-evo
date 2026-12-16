@@ -172,7 +172,6 @@ EnglishTranslator::EnglishTranslator(const Ticket& ticket)
     return;
   config->GetString(name_space_ + "/option", &option_);
   config->GetString(name_space_ + "/trigger", &trigger_);
-  config->GetString(name_space_ + "/confirm_suffix", &confirm_suffix_);
   config->GetBool(name_space_ + "/enable_sentence", &compose_);
   config->GetBool(name_space_ + "/raw_fallback", &raw_fallback_);
   int limit = 0;
@@ -213,9 +212,10 @@ bool EnglishTranslator::AppliesTo(const Segment& segment) const {
          (option_.empty() || context->get_option(option_));
 }
 
-bool EnglishTranslator::ConfirmsEnglish(std::string_view input) const {
-  return !confirm_suffix_.empty() && input.size() > confirm_suffix_.size() &&
-         input.substr(input.size() - confirm_suffix_.size()) == confirm_suffix_;
+bool EnglishTranslator::IsShortCode(std::string_view input) const {
+  const auto code = Trim(input, delimiters_);
+  return code.size() < kShortEnglishPrefixLength &&
+         std::all_of(code.begin(), code.end(), IsEnglishLetter);
 }
 
 UserDictionary* EnglishTranslator::UserWords(const string& input) const {
@@ -262,7 +262,7 @@ an<Translation> EnglishTranslator::Query(const string& input,
   if (input.empty() || !AppliesTo(segment))
     return nullptr;
   size_t marker_count = 0;
-  auto code = StripTrigger(input, &marker_count);
+  const auto code = StripTrigger(input, &marker_count);
   const size_t end = segment.start + input.size();
   if (marker_count >= 2 && IsEnglishText(code) && UserWords(input)) {
     auto entry = New<DictEntry>();
@@ -274,16 +274,14 @@ an<Translation> EnglishTranslator::Query(const string& input,
     return New<UniqueTranslation>(literal);
   }
 
-  const bool confirmed = !marker_count && ConfirmsEnglish(code);
-  if (confirmed)
-    code.remove_suffix(confirm_suffix_.size());
   const string lower = LowercaseEnglish(code);
-  const bool allow_completion = !confirmed && CanCompleteEnglishWord(code);
-  auto words = QueryTable(lower, segment, allow_completion);
-  if (words && allow_completion && dict_)
-    words = New<EnglishPrefixFilter>(std::move(words), *dict_);
-  if (words && words->exhausted())
-    words.reset();
+  auto lookup = [&](bool allow_completion) -> an<Translation> {
+    auto matches = QueryTable(lower, segment, allow_completion);
+    if (matches && allow_completion && dict_)
+      matches = New<EnglishPrefixFilter>(std::move(matches), *dict_);
+    return matches && !matches->exhausted() ? matches : nullptr;
+  };
+  auto words = lookup(CanCompleteEnglishWord(code));
   DictEntryIterator literal_entries;
   if (literal_dictionary_ &&
       (literal_dictionary_->loaded() || literal_dictionary_->Load()) &&
@@ -305,7 +303,14 @@ an<Translation> EnglishTranslator::Query(const string& input,
         std::move(literal_entries), std::move(legacy_case));
     words = merged;
   }
-  if (compose_ && !marker_count && !confirmed && input.size() > 1 && dict_ &&
+  // Three plain letters may complete a word when nothing matches exactly.
+  const bool short_completion =
+      !words && !marker_count && enable_completion_ &&
+      code.size() == kShortEnglishPrefixLength &&
+      std::all_of(code.begin(), code.end(), IsEnglishLetter);
+  if (short_completion)
+    words = lookup(true);
+  if (compose_ && !marker_count && input.size() > 1 && dict_ &&
       dict_->loaded()) {
     const size_t limit = std::max(1, max_homographs_);
     EnglishWordLookup lookup(*dict_, input, delimiters_, limit, false,
@@ -315,17 +320,18 @@ an<Translation> EnglishTranslator::Query(const string& input,
       const auto head = words ? words->Peek() : nullptr;
       const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(head));
       const bool exact = phrase && !phrase->entry().remaining_code_length;
-      const bool promote = !exact || (head->text() != code &&
-                                      sentence->weight() > phrase->weight());
+      const bool promote =
+          exact ? head->text() != code && sentence->weight() > phrase->weight()
+                : !short_completion;
       sentence->set_languages(language());
       sentence->set_quality(head ? head->quality() : initial_quality_);
-      words = InsertComposedSentence(std::move(words), sentence, promote);
+      words = InsertEnglishCandidate(std::move(words), sentence, promote);
     }
   }
 
   if (!marker_count && input.size() == 1 && IsEnglishLetter(input.front()))
     words = Letters(input, segment.start, initial_quality_ - 1.) + words;
-  if (!words && !confirmed && raw_fallback_ && IsEnglishText(code)) {
+  if (!words && raw_fallback_ && IsEnglishText(code)) {
     auto raw = New<SimpleCandidate>("english_raw", segment.start, end,
                                     string(code), "", input);
     words = New<UniqueTranslation>(raw);

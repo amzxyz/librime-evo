@@ -14,7 +14,7 @@ class EnglishTranslator : public TableTranslator {
   explicit EnglishTranslator(const Ticket& ticket);
   an<Translation> Query(const string& input, const Segment& segment) override;
   bool AppliesTo(const Segment& segment) const;
-  bool ConfirmsEnglish(std::string_view input) const;
+  bool IsShortCode(std::string_view input) const;
   UserDictionary* UserWords(const string& input) const;
 
  protected:
@@ -28,7 +28,6 @@ class EnglishTranslator : public TableTranslator {
 
   string option_;
   string trigger_;
-  string confirm_suffix_;
   bool compose_ = false;
   bool raw_fallback_ = false;
   size_t max_candidates_ = 0;
