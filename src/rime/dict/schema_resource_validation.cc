@@ -8,6 +8,7 @@
 #include <rime/dict/prism_config.h>
 #include <rime/dict/schema_resource_validation.h>
 #include <rime/ticket.h>
+#include <optional>
 
 namespace rime {
 namespace {
@@ -26,7 +27,7 @@ const SettingGroupConfig* ReferencedSetting(const Settings& settings,
 template <typename Validate>
 bool ValidateStringBinding(const Settings& settings,
                            const string& reference,
-                           const string& resource_type,
+                           std::optional<std::string_view> setting_type,
                            Validate validate) {
   string group;
   if (!ParseSettingReference(reference, &group))
@@ -36,8 +37,8 @@ bool ValidateStringBinding(const Settings& settings,
     return false;
   const auto& setting = found->second;
   if (setting.mode != SettingGroupConfig::kSingle ||
-      (!setting.resource_type.empty() &&
-       setting.resource_type != resource_type))
+      (setting_type && !setting.resource_type.empty() &&
+       setting.resource_type != *setting_type))
     return false;
   for (const auto& choice : setting.options) {
     if (!validate(setting.resource_type.empty() ? choice.value
@@ -62,10 +63,15 @@ bool ValidateMode(const Settings& settings,
   return true;
 }
 
-bool ValidateRewrite(Config* config, const string& ns) {
+bool ValidateRewrite(Config* config,
+                     const Settings& settings,
+                     const string& ns) {
   string data;
+  // A setting can select an auxiliary table and a same-named rewrite table.
   return !config->GetString(ns + "/data", &data) ||
-         ResolveResourceReference(config, "rewrite", &data);
+         ValidateStringBinding(settings, data, std::nullopt, [&](string name) {
+           return ResolveResourceReference(config, "rewrite", &name);
+         });
 }
 
 bool ValidateTranslator(Config* config,
@@ -113,8 +119,9 @@ bool ValidateTranslator(Config* config,
   string charset;
   if (config->GetString(ns + "/charset", &charset)) {
     // charset identifies a policy namespace, not a compiled resource.
-    return ValidateStringBinding(settings, charset, {}, [&](const string& ns) {
-      return (ns.empty() || ns.front() != '$') && ValidateRewrite(config, ns);
+    return ValidateStringBinding(settings, charset, "", [&](const string& ns) {
+      return (ns.empty() || ns.front() != '$') &&
+             ValidateRewrite(config, settings, ns);
     });
   }
   return true;
@@ -188,8 +195,10 @@ bool ValidateSchemaResources(Config* config) {
       if (ticket.klass == "rewriter") {
         const string ns =
             ticket.name_space == "filter" ? "rewriter" : ticket.name_space;
-        if (!ValidateRewrite(config, ns))
+        if (!ValidateRewrite(config, settings, ns)) {
+          LOG(ERROR) << "invalid resource binding in " << ns << "/data";
           return false;
+        }
       }
     }
   }

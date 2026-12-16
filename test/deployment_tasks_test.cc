@@ -9,6 +9,7 @@
 #include <rime/deployer.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/prism.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/user_db.h>
 #include <rime/dict/rewrite_store.h>
 #include <rime/context.h>
@@ -610,6 +611,64 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
   context->set_input("cd");
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("你好", context->GetSelectedCandidate()->text());
+  api->destroy_session(session);
+}
+
+TEST_F(RimeWorkspacePrismTest, DeploysRewriterBoundToAuxiliarySetting) {
+  std::ofstream(root_ / "aux.yaml") << "你\trx;re\n";
+  std::ofstream(root_ / "parts_a.tsv") << "你\t亻小 rx\n";
+  std::ofstream(root_ / "parts_b.tsv") << "你\t亻尔 re\n";
+  std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
+  engine/segmentors: [abc_segmentor]
+  engine/translators: [script_translator]
+  engine/filters: [rewriter@parts]
+  runtime_settings/aux_types:
+    type: auxiliary
+    mode: single
+    values: [{value: $parts_a}, {value: $parts_b}]
+  translator:
+    dictionary: $workspace_prism
+    prism: $shared
+    aux: ${aux_types}
+    user_dict_mode: off
+  parts:
+    data: ${aux_types}
+    option: true
+    mode: comment
+  build/$aux:
+    type: auxiliary
+    aux:
+      $parts_a: ["aux|^([a-z]+);[a-z]+$|$1|"]
+      $parts_b: ["aux|^[a-z]+;([a-z]+)$|$1|"]
+  build/$parts_a:
+    type: rewrite
+    files: [parts_a.tsv]
+  build/$parts_b:
+    type: rewrite
+    files: [parts_b.tsv]
+)YAML";
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  EXPECT_TRUE(fs::exists(deployer_.staging_dir / "parts_a.rewrite.bin"));
+  EXPECT_TRUE(fs::exists(deployer_.staging_dir / "parts_b.rewrite.bin"));
+
+  Config compiled;
+  ASSERT_TRUE(compiled.LoadFromFile(deployer_.staging_dir /
+                                    "workspace_prism_main.schema.yaml"));
+  ASSERT_TRUE(compiled.SetString("build/$parts_b/type", "dictionary"));
+  EXPECT_FALSE(ValidateSchemaResources(&compiled));
+
+  auto* api = rime_get_api();
+  const auto session = api->create_session();
+  ASSERT_NE(0, session);
+  ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
+  auto* context = Service::instance().GetSession(session)->context();
+  context->set_input("ab");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("〔亻小 rx〕", context->GetSelectedCandidate()->comment());
+  ASSERT_TRUE(api->select_type_option(session, "workspace_prism_main",
+                                      "aux_types", "parts_b"));
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("〔亻尔 re〕", context->GetSelectedCandidate()->comment());
   api->destroy_session(session);
 }
 
