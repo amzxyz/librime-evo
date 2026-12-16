@@ -33,6 +33,8 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   bool IsCorrection(const Code& code, size_t code_length) const;
   bool CanHaveCompleteTail() const;
   bool HasCompleteTail(const Phrase& phrase) const;
+  bool WeakAuxiliaryShadowsOrdinaryPrefix(const DictEntry& entry,
+                                          size_t end) const;
   bool HasTwoSingleLetterSyllables(const DictEntry& entry,
                                    size_t spelling_end) const;
   vector<size_t> SpellingVertices(const Phrase& phrase,

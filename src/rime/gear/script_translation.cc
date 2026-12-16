@@ -112,6 +112,20 @@ static void RemoveExhaustedBuckets(const an<Collector>& collector) {
   }
 }
 
+template <class Collector>
+static void PreferOrdinaryPrefixToWeakAuxiliary(
+    const an<Collector>& collector,
+    const an<ScriptSyllabifier>& syllabifier) {
+  if (!collector || collector->size() < 2)
+    return;
+  for (auto it = std::next(collector->begin()); it != collector->end(); ++it) {
+    it->second.AddFilter([syllabifier, end = it->first](an<DictEntry> entry) {
+      return entry &&
+             !syllabifier->WeakAuxiliaryShadowsOrdinaryPrefix(*entry, end);
+    });
+  }
+}
+
 void ScriptTranslation::RankUserPhrases(Dictionary& dictionary,
                                         const an<DictEntryCollector>& system,
                                         const an<UserDictEntryCollector>& users,
@@ -240,6 +254,12 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
                                  auxiliary_suffix_);
     FilterAuxiliarySuffixEntries(user_phrase_, translator_->auxiliary_matcher(),
                                  auxiliary_suffix_);
+  } else if (purpose == LookupPurpose::kOrdinary &&
+             syllable_graph.has_auxiliary) {
+    // A weak AUX spelling must not hide the same word's ordinary prefix when
+    // the extra keys form a complete syllable of their own.
+    PreferOrdinaryPrefixToWeakAuxiliary(phrase_, syllabifier_);
+    PreferOrdinaryPrefixToWeakAuxiliary(user_phrase_, syllabifier_);
   }
   // Only full matches and buckets used for user ranking need display order
   // now. Shorter fixed-word buckets can wait until the menu reaches them.

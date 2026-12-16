@@ -3,6 +3,7 @@
 // Distributed under the BSD License
 //
 #include <rime/gear/script_syllabifier.h>
+#include <algorithm>
 #include <stack>
 #include <string_view>
 #include <utf8.h>
@@ -28,7 +29,24 @@ struct SyllabifyTask {
   bool require_complete_tail = false;
   size_t correction_begin = string::npos;
   size_t correction_end = 0;
+  bool require_ordinary_prefix = false;
 };
+
+bool IsOrdinarySpelling(const EdgeProperties& spelling) {
+  return spelling.type == kNormalSpelling && !spelling.is_correction &&
+         !spelling.fuzzy_mask && !spelling.auxiliary_chars;
+}
+
+bool HasOrdinarySyllable(const SyllableGraph& graph, size_t start, size_t end) {
+  const auto from = graph.edges.find(start);
+  if (from == graph.edges.end())
+    return false;
+  const auto to = from->second.find(end);
+  return to != from->second.end() &&
+         std::any_of(
+             to->second.begin(), to->second.end(),
+             [](const auto& item) { return IsOrdinarySpelling(item.second); });
+}
 
 vector<string> SplitCharacters(const string& text) {
   vector<string> result;
@@ -42,6 +60,8 @@ vector<string> SplitCharacters(const string& text) {
 
 bool syllabify_dfs(SyllabifyTask* task, size_t depth, size_t current_pos) {
   if (depth == task->code.size()) {
+    if (task->require_ordinary_prefix)
+      return HasOrdinarySyllable(task->graph, current_pos, task->target_pos);
     return current_pos == task->target_pos;
   }
   SyllableId syllable_id = task->code.at(depth);
@@ -54,6 +74,9 @@ bool syllabify_dfs(SyllabifyTask* task, size_t depth, size_t current_pos) {
   // The spelling index lists longer interpretations first.
   for (const auto* props : spellings->second) {
     if (props->end_pos > task->target_pos)
+      continue;
+    if (task->require_ordinary_prefix &&
+        (props->end_pos == task->target_pos || !IsOrdinarySpelling(*props)))
       continue;
     // Earlier syllables may be abbreviated. Only the newly completed
     // syllable decides whether ordinary input should outrank word AUX.
@@ -223,6 +246,19 @@ bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
   if (syllable_graph_.has_auxiliary)
     task.characters = SplitCharacters(phrase.text());
   return syllabify_dfs(&task, 0, phrase.start() - start_);
+}
+
+bool ScriptSyllabifier::WeakAuxiliaryShadowsOrdinaryPrefix(
+    const DictEntry& entry,
+    size_t end) const {
+  if (!entry.abbreviated_auxiliary || !entry.IsExactMatch() ||
+      entry.code.size() < 2)
+    return false;
+  SyllabifyTask task{entry.code, syllable_graph_, end,
+                     [](SyllabifyTask*, size_t, size_t, size_t) {},
+                     [](SyllabifyTask*, size_t) {}};
+  task.require_ordinary_prefix = true;
+  return syllabify_dfs(&task, 0, 0);
 }
 
 vector<size_t> ScriptSyllabifier::SpellingVertices(

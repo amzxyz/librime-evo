@@ -1101,6 +1101,93 @@ translator:
   }
 }
 
+TEST_F(RimeAuxiliaryLookupTest,
+       DirectCharacterAuxiliaryKeepsFollowingSyllable) {
+  std::ofstream("aux_path_test.dict.yaml", std::ios::app)
+      << "基\tji\t1000\n"
+         "础\tchu\t1000\n"
+         "是\tshi\t1000\n"
+         "基础\tji chu\t1000\n"
+         "基础是\tji chu shi\t100\n";
+  database_.reset();
+  std::ofstream("aux_path_test_aux.yaml", std::ios::app) << "础\tui\n"
+                                                            "础\tzz\n";
+  auto config = std::make_unique<Config>();
+  const path schema_path{"aux_path_test.schema.yaml"};
+  ASSERT_TRUE(config->LoadFromFile(schema_path));
+  auto rules = config->GetList("build/$aux_path_test/prism/$zrm");
+  ASSERT_TRUE(rules);
+  rules->Append(New<ConfigValue>("xform/^chu$/iu/"));
+  rules->Append(New<ConfigValue>("xform/^shi$/ui/"));
+  std::istringstream settings(R"YAML(engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [auxiliary_suffix_segmentor, abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz`/"
+  initials: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: aux_path_test
+  prism: zrm
+  aux: aux_path_test
+  direct_aux_mode: char
+  user_dict_mode: off
+  max_sentences: 0
+  enable_completion: false
+)YAML");
+  Config input;
+  ASSERT_TRUE(input.LoadFromStream(settings));
+  for (const char* key : {"engine", "speller", "translator"})
+    ASSERT_TRUE(config->SetItem(key, input.GetItem(key)));
+  ASSERT_TRUE(config->SaveToFile(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("aux_tail_test", config.release()));
+  auto* context = engine->context();
+  string committed;
+  engine->sink().connect([&](const string& text) { committed += text; });
+
+  context->set_input("jiiuui");
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("基础是", context->GetSelectedCandidate()->text());
+  auto short_word = context->composition().back().GetCandidateAt(1);
+  ASSERT_TRUE(short_word);
+  EXPECT_EQ("基础", short_word->text());
+  EXPECT_EQ(4u, short_word->end());
+  ASSERT_TRUE(engine->ProcessKey(KeyEvent('2', 0)));
+  EXPECT_EQ("jiiuui", context->input());
+  EXPECT_EQ(4u, context->composition().GetConfirmedPosition());
+  EXPECT_TRUE(committed.empty());
+  ASSERT_TRUE(context->GetSelectedCandidate());
+  EXPECT_EQ("是", context->GetSelectedCandidate()->text());
+  ASSERT_TRUE(engine->ProcessKey(KeyEvent(' ', 0)));
+  EXPECT_EQ("基础是", committed);
+
+  // Weak AUX without a competing syllable, single characters and marked AUX
+  // still use the full input.
+  for (const auto& [raw, text] :
+       vector<pair<string, string>>{{"iuui", "础"},
+                                    {"jiiuzz", "基础"},
+                                    {"jiiuui/", "基础"},
+                                    {"jiiu`ui", "基础"}}) {
+    SCOPED_TRACE(raw);
+    context->set_input(raw);
+    ASSERT_FALSE(context->composition().empty());
+    const auto& segment = context->composition().back();
+    size_t index = 0;
+    auto candidate = segment.GetCandidateAt(index);
+    while (candidate && candidate->text() != text)
+      candidate = segment.GetCandidateAt(++index);
+    ASSERT_TRUE(candidate);
+    committed.clear();
+    ASSERT_TRUE(context->Select(index));
+    EXPECT_EQ(text, committed);
+    EXPECT_FALSE(context->IsComposing());
+  }
+}
+
 TEST_F(RimeAuxiliaryLookupTest, WordAuxiliaryFollowsExactSuffix) {
   std::ofstream("aux_path_test.dict.yaml", std::ios::app)
       << "戊\tab\t1000\n"
