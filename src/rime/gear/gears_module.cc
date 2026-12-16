@@ -13,6 +13,7 @@
 #include <rime/gear/ascii_segmentor.h>
 #include <rime/gear/chord_composer.h>
 #include <rime/gear/echo_translator.h>
+#include <rime/gear/english_translator.h>
 #include <rime/gear/editor.h>
 #include <rime/gear/fallback_segmentor.h>
 #include <rime/gear/history_translator.h>
@@ -75,6 +76,7 @@ static void rime_gears_initialize() {
 
   // translators
   r.Register("echo_translator", new Component<EchoTranslator>);
+  r.Register("english_translator", new Component<EnglishTranslator>);
   r.Register("punct_translator", new Component<PunctTranslator>);
   r.Register("table_translator", new Component<TableTranslator>);
   r.Register("script_translator", new Component<ScriptTranslator>);

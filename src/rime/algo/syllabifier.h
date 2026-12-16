@@ -67,6 +67,7 @@ struct AuxiliaryPath {
 using AuxMatchProvider = std::function<void(std::string_view,
                                             const vector<Prism::Match>&,
                                             vector<AuxGraphMatch>*)>;
+using WordBoundaryProvider = std::function<void(size_t, vector<size_t>*)>;
 
 struct SyllableGraph {
   bool has_auxiliary = false;
@@ -102,6 +103,13 @@ class Syllabifier {
                          const prism::SpellingView* view,
                          bool keep_sequence_paths,
                          SpellingType minimum_path_type = kWeakSpelling);
+  RIME_DLL int BuildSyllableGraph(const string& input,
+                                  Prism& prism,
+                                  SyllableGraph* graph,
+                                  const prism::SpellingView* view,
+                                  bool keep_sequence_paths,
+                                  SpellingType minimum_path_type,
+                                  const WordBoundaryProvider& word_boundaries);
   void MatchSpellingPrefixes(std::string_view input,
                              Prism& prism,
                              vector<Prism::Match>* matches) const;

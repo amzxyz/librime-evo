@@ -7,8 +7,11 @@
 // 2011-07-10 GONG Chen <chen.sst@gmail.com>
 //
 #include <rime/gear/script_translator.h>
+#include <algorithm>
+#include <cmath>
 #include <tuple>
 #include <boost/algorithm/string/join.hpp>
+#include <utf8.h>
 #include <rime/composition.h>
 #include <rime/config.h>
 #include <rime/context.h>
@@ -17,10 +20,169 @@
 #include <rime/dict/corrector.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/user_dictionary.h>
+#include <rime/gear/english_composition.h>
+#include <rime/gear/english_translator.h>
 #include <rime/gear/script_translation.h>
 
 namespace rime {
 namespace {
+
+struct InputRange {
+  size_t begin;
+  size_t end;
+
+  bool Overlaps(InputRange other) const {
+    return begin < other.end && other.begin < end;
+  }
+};
+
+bool HasAdjacentCharacters(const Sentence& sentence,
+                           InputRange range,
+                           InputRange anchor) {
+  size_t word_end = sentence.start();
+  size_t previous_begin = word_end;
+  bool previous_is_character = false;
+  for (size_t i = 0; i < sentence.size(); ++i) {
+    const auto word_begin = word_end;
+    word_end += sentence.word_lengths()[i];
+    if (word_end <= range.begin)
+      continue;
+    if (word_begin >= range.end)
+      break;
+    const auto& word = sentence.components()[i];
+    const bool is_character =
+        word.code.size() == 1 &&
+        utf8::distance(word.text.begin(), word.text.end()) == 1;
+    if (is_character && previous_is_character &&
+        anchor.Overlaps({previous_begin, word_end}))
+      return true;
+    previous_begin = word_begin;
+    previous_is_character = is_character;
+  }
+  return false;
+}
+
+struct EnglishRun {
+  InputRange spelling;
+  InputRange with_neighboring_words;
+  bool complete;
+
+  bool CoversAbbreviatedWord(const Sentence& sentence) const {
+    size_t word_end = sentence.start();
+    for (size_t i = 0; i < sentence.size(); ++i) {
+      const auto word_begin = word_end;
+      const auto length = sentence.word_lengths()[i];
+      word_end += length;
+      if (word_end > spelling.end)
+        break;
+      if (word_begin >= spelling.begin &&
+          sentence.components()[i].quality_len < length)
+        return true;
+    }
+    return false;
+  }
+};
+
+struct EnglishEvidence {
+  size_t start;
+  size_t end;
+  double weight;
+  vector<EnglishRun> runs;
+
+  bool ConflictsWith(const Candidate& candidate,
+                     const ScriptTranslation& spelling,
+                     const Poet& poet) const {
+    const auto* sentence = dynamic_cast<const Sentence*>(&candidate);
+    if (!sentence || sentence->start() != start || sentence->end() > end)
+      return false;
+    const bool full = sentence->end() == end;
+    const bool whole_english = full && runs.size() == 1 &&
+                               runs.front().complete &&
+                               runs.front().spelling.begin == start &&
+                               runs.front().spelling.end == end;
+    const bool conflict =
+        (whole_english &&
+         !spelling.HasUncorrectedFullSpelling(*sentence, true)) ||
+        std::any_of(runs.begin(), runs.end(), [&](const EnglishRun& run) {
+          if (!full) {
+            // A partial guess can end in the middle of an exact English run.
+            return run.complete && run.spelling.begin < sentence->end() &&
+                   sentence->end() < run.spelling.end &&
+                   HasAdjacentCharacters(*sentence, run.spelling, run.spelling);
+          }
+          if (run.complete) {
+            return run.CoversAbbreviatedWord(*sentence) ||
+                   HasAdjacentCharacters(*sentence, run.with_neighboring_words,
+                                         run.spelling);
+          }
+          return weight > sentence->weight() &&
+                 HasAdjacentCharacters(*sentence, run.spelling, run.spelling);
+        });
+    return conflict && !poet.HasExactSentence(sentence->text());
+  }
+};
+
+EnglishEvidence CompositionEvidence(const ComposedSentence& sentence) {
+  EnglishEvidence evidence{
+      sentence.start(), sentence.end(), sentence.weight(), {}};
+  const auto& words = sentence.words();
+  for (size_t i = 0; i < words.size();) {
+    if (!words[i].english) {
+      ++i;
+      continue;
+    }
+    const size_t first = i;
+    bool complete = true;
+    do {
+      complete &= words[i].entry->remaining_code_length == 0;
+      ++i;
+    } while (i < words.size() && words[i].english);
+    const InputRange spelling{words[first].start, words[i - 1].end};
+    // A neighboring Chinese dictionary word can replace loose characters
+    // on the far side of a language boundary, e.g. Linux|系统 vs 狸奴|蝎|同.
+    InputRange with_neighbors = spelling;
+    if (first && words[first - 1].entry->code.size() > 1)
+      with_neighbors.begin = words[first - 1].start;
+    if (i < words.size() && words[i].entry->code.size() > 1)
+      with_neighbors.end = words[i].end;
+    evidence.runs.push_back({spelling, with_neighbors, complete});
+  }
+  return evidence;
+}
+
+// Remove conflicting guesses without taking dictionary words out of the menu.
+class ChineseSentenceFilter : public CacheTranslation {
+ public:
+  ChineseSentenceFilter(an<Translation> translation,
+                        an<ScriptTranslation> spelling,
+                        EnglishEvidence english,
+                        const Poet& poet)
+      : CacheTranslation(std::move(translation)),
+        spelling_(std::move(spelling)),
+        english_(std::move(english)),
+        poet_(poet) {
+    SkipConflicts();
+  }
+
+  bool Next() override {
+    CacheTranslation::Next();
+    SkipConflicts();
+    return !exhausted();
+  }
+
+ private:
+  void SkipConflicts() {
+    while (auto candidate = Candidate::GetGenuineCandidate(Peek())) {
+      if (!english_.ConflictsWith(*candidate, *spelling_, poet_))
+        return;
+      CacheTranslation::Next();
+    }
+  }
+
+  an<ScriptTranslation> spelling_;
+  EnglishEvidence english_;
+  const Poet& poet_;
+};
 
 // Give ordinary matches priority over fallback candidates at equal coverage.
 class PrimaryMatchTranslation : public CacheTranslation {
@@ -42,6 +204,48 @@ class PrimaryMatchTranslation : public CacheTranslation {
   }
 };
 
+class ChineseMatches : public CacheTranslation {
+ public:
+  ChineseMatches(an<Translation> translation,
+                 double initial_quality,
+                 double first_word_margin)
+      : CacheTranslation(std::move(translation)),
+        initial_quality_(initial_quality),
+        first_word_margin_(first_word_margin) {}
+
+  bool Next() override {
+    first_word_margin_ = 0.;
+    return CacheTranslation::Next();
+  }
+
+  int Compare(an<Translation> other, const CandidateList& candidates) override {
+    const auto han = Peek();
+    const auto english = other ? other->Peek() : nullptr;
+    if (!han || !english || han->start() != english->start() ||
+        han->end() != english->end())
+      return Translation::Compare(other, candidates);
+    if (english->type() == "english_completion" && han->type() != "completion")
+      return -1;
+    if (han->type() == "completion" && english->type() == "english" &&
+        As<Phrase>(Candidate::GetGenuineCandidate(english)))
+      return 1;
+    if (first_word_margin_ > 0. && english->type() == "english" &&
+        han->quality() + first_word_margin_ >= english->quality())
+      return -1;
+    if (auto sentence = As<Sentence>(Candidate::GetGenuineCandidate(han));
+        sentence && sentence->size() > 0) {
+      const double score = initial_quality_ + 1. +
+                           std::exp(sentence->weight() / sentence->size());
+      return score < english->quality() ? 1 : -1;
+    }
+    return han->compare(*english);
+  }
+
+ private:
+  double initial_quality_;
+  double first_word_margin_;
+};
+
 }  // namespace
 
 ScriptTranslator::ScriptTranslator(const Ticket& ticket)
@@ -60,6 +264,20 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     }
     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
     poet_ = std::make_unique<Poet>(language(), config);
+    const string mixed = name_space_ + "/mixed_english";
+    if (config->GetItem(mixed + "/dictionary")) {
+      english_translator_ =
+          std::make_unique<EnglishTranslator>(Ticket(engine_, mixed));
+      double quality =
+          initial_quality_ + 1.;  // script quality of a full spelling
+      config->GetDouble(mixed + "/initial_quality", &quality);
+      english_translator_->set_initial_quality(quality);
+      config->GetDouble(mixed + "/first_chinese_word_margin",
+                        &first_chinese_word_margin_);
+      config->GetBool(mixed + "/compose_mixed", &compose_mixed_english_);
+      config->GetBool(mixed + "/allow_ambiguous",
+                      &allow_ambiguous_mixed_english_);
+    }
     if (an<ConfigList> rules = config->GetList(name_space_ + "/canonicalize")) {
       the<Projection> canonicalizer = std::make_unique<Projection>();
       if (canonicalizer->Load(rules)) {
@@ -205,12 +423,114 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary = MergeFallback(std::move(ordinary), words);
     }
   }
+  auto with_english = [&](an<Translation> candidates) -> an<Translation> {
+    if (!english_translator_ || !english_translator_->AppliesTo(segment))
+      return candidates;
+    auto* english = english_translator_.get();
+    auto words = english->Query(input, segment);
+    const auto english_head = words ? words->Peek() : nullptr;
+    if (english_head && (english_head->type() == "english_literal" ||
+                         english->ConfirmsEnglish(input))) {
+      return words;
+    }
+    const auto whole_english =
+        english_head && english_head->type() == "english"
+            ? As<Phrase>(Candidate::GetGenuineCandidate(english_head))
+            : nullptr;
+    const auto head = candidates ? candidates->Peek() : nullptr;
+    const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(head));
+    const bool full_coverage = phrase && phrase->start() == segment.start &&
+                               phrase->end() == segment.end;
+    const bool chinese_word = full_coverage && phrase->is_exact_match() &&
+                              (phrase->type() == "phrase" ||
+                               IsUserPhraseCandidateType(phrase->type()));
+
+    if (whole_english && candidates && !chinese_word && input.size() > 2) {
+      const InputRange range{english_head->start(), english_head->end()};
+      EnglishEvidence evidence{
+          range.begin,
+          range.end,
+          whole_english->weight() + poet_->ScoreWord({}, {}, 0., false),
+          {{range, range, true}}};
+      candidates = New<ChineseSentenceFilter>(std::move(candidates), result,
+                                              std::move(evidence), *poet_);
+    } else if (compose_mixed_english_ && !whole_english && input.size() > 1 &&
+               english->dict() && english->dict()->loaded()) {
+      const bool full_spelling =
+          full_coverage && result->HasUncorrectedFullSpelling(*phrase);
+      const auto han_sentence = As<Sentence>(phrase);
+      const InputRange range{segment.start, segment.end};
+      const bool has_adjacent_characters =
+          han_sentence && HasAdjacentCharacters(*han_sentence, range, range);
+      const bool uppercase =
+          std::any_of(input.begin(), input.end(),
+                      [](char key) { return key >= 'A' && key <= 'Z'; });
+      if (!full_spelling || has_adjacent_characters ||
+          allow_ambiguous_mixed_english_ || uppercase) {
+        EnglishWordLookup lookup(
+            *english->dict(), input, delimiters_, std::max(1, max_homophones_),
+            true, english->blacklist(), english->UserWords(input),
+            english->enable_completion());
+        auto sentence = result->ComposeMixedSentence(
+            *dict_, user_dict_available ? user_dict_.get() : nullptr, lookup);
+        if (sentence) {
+          auto filtered = candidates
+                              ? New<ChineseSentenceFilter>(
+                                    candidates, result,
+                                    CompositionEvidence(*sentence), *poet_)
+                              : nullptr;
+          const bool replaces_guess = filtered && filtered->Peek() != head;
+          if (!full_spelling || replaces_guess ||
+              allow_ambiguous_mixed_english_ || sentence->uppercase()) {
+            const bool full_auxiliary =
+                !replaces_guess && !full_spelling && full_coverage &&
+                result->syllable_graph().has_auxiliary &&
+                result->HasUncorrectedFullSpelling(*phrase, true);
+            sentence->set_languages(
+                english->language(),
+                sentence->type() == "mixed_sentence" ? language() : nullptr);
+            sentence->set_quality(
+                head ? std::max(initial_quality_, head->quality())
+                     : initial_quality_);
+            candidates = InsertComposedSentence(
+                std::move(filtered), sentence,
+                replaces_guess || sentence->uppercase() ||
+                    !(full_spelling || full_auxiliary));
+          }
+        }
+      }
+    }
+    if (!words)
+      return candidates;
+    if (!candidates || candidates->exhausted())
+      return words;
+    double first_word_margin = 0.;
+    if (first_chinese_word_margin_ > 0. && whole_english) {
+      // Reserve the margin for the leading multi-syllable dictionary match
+      // from ordinary decoding. Sentence composition and repairs rank as usual.
+      const auto first = result->Peek();
+      const auto phrase = As<Phrase>(first);
+      if (phrase && phrase->code().size() > 1 &&
+          (phrase->type() == "phrase" ||
+           IsUserPhraseCandidateType(phrase->type())) &&
+          first == candidates->Peek()) {
+        first_word_margin = first_chinese_word_margin_;
+      }
+    }
+    static const CandidateList empty;
+    auto merged = New<MergedTranslation>(empty);
+    *merged += New<ChineseMatches>(std::move(candidates), initial_quality_,
+                                   first_word_margin);
+    *merged += std::move(words);
+    return New<DistinctTranslation>(merged);
+  };
   auto with_key_correction = [&]() -> an<Translation> {
-    if (!try_key_edits)
-      return ordinary;
-    return ApplyKeyCorrection(
-        input, segment.start, *result, std::move(ordinary),
-        user_dict_available ? user_dict_.get() : nullptr, charset);
+    if (try_key_edits) {
+      ordinary = ApplyKeyCorrection(
+          input, segment.start, *result, std::move(ordinary),
+          user_dict_available ? user_dict_.get() : nullptr, charset);
+    }
+    return with_english(std::move(ordinary));
   };
   if (suffix || direct_aux_mode != DirectAuxMode::kWord)
     return with_key_correction();
@@ -226,7 +546,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
         (phrase->type() == "phrase" ||
          IsUserPhraseCandidateType(phrase->type())) &&
         result->HasTwoSingleLetterSyllables(*phrase)) {
-      return ordinary;
+      return with_english(std::move(ordinary));
     }
   }
   if (!LoadAuxiliaryMatcher())
@@ -243,7 +563,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     words = MergeDirectWordAuxiliary(ordinary, words, end, complete,
                                      std::move(has_complete_tail));
   }
-  return New<DistinctTranslation>(words);
+  return with_english(New<DistinctTranslation>(words));
 }
 
 uint32_t ScriptTranslator::fuzzy_mask() const {
@@ -270,8 +590,15 @@ bool ScriptTranslator::PrepareSetting(const string& group,
                                       const vector<string>& values) {
   sentence_window_.reset();
   return PreparePrismSetting(dict_.get(), group, values) &&
+         (!english_translator_ ||
+          english_translator_->PrepareSetting(group, values)) &&
          (group != auxiliary_setting_ ||
           (values.size() == 1 && PrepareAuxiliary(values.front())));
+}
+
+bool ScriptTranslator::PrepareForReload() {
+  return FinishSession() &&
+         (!english_translator_ || english_translator_->PrepareForReload());
 }
 
 bool ScriptTranslator::CollectSelectedPhrase(Context* ctx, DictEntry* entry) {
@@ -367,8 +694,17 @@ bool ScriptTranslator::LearnFromCommit(Context* ctx, Memory* writer) {
     return WritePhrase(writer, entry, true);
   };
   for (const auto& seg : ctx->composition()) {
-    auto phrase =
-        As<Phrase>(Candidate::GetGenuineCandidate(seg.GetSelectedCandidate()));
+    const auto candidate =
+        Candidate::GetGenuineCandidate(seg.GetSelectedCandidate());
+    if (auto mixed = As<ComposedSentence>(candidate);
+        mixed && OwnsLanguage(mixed->chinese_language())) {
+      for (const auto& word : mixed->words()) {
+        if (!word.english && !update(*word.entry))
+          return false;
+      }
+      continue;
+    }
+    auto phrase = As<Phrase>(candidate);
     if (!OwnsPhrase(phrase))
       continue;
     if (auto sentence = As<Sentence>(phrase)) {

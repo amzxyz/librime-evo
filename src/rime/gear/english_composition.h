@@ -1,0 +1,131 @@
+//
+// Copyright RIME Developers
+// Distributed under the BSD License
+//
+#ifndef RIME_ENGLISH_COMPOSITION_H_
+#define RIME_ENGLISH_COMPOSITION_H_
+
+#include <optional>
+#include <string_view>
+#include <rime/algo/syllabifier.h>
+#include <rime/candidate.h>
+#include <rime/gear/poet.h>
+
+namespace rime {
+
+class Dictionary;
+class Language;
+class Translation;
+class UserDictionary;
+
+bool IsEnglishLetter(char key);
+bool CanCompleteEnglishWord(std::string_view code);
+bool CanCompleteEnglishEntry(Dictionary& dictionary, const DictEntry& entry);
+string LowercaseEnglish(std::string_view text);
+void PreserveTypedEnglishCase(string& term, std::string_view raw);
+string FormatEnglishPreedit(std::string_view raw, std::string_view term);
+
+struct EnglishWord {
+  an<DictEntry> entry;
+  size_t end;
+  size_t length;
+  bool uppercase;
+};
+
+struct EnglishSpan {
+  EnglishWord first;
+  std::optional<EnglishWord> second;
+  bool requires_previous_word = false;
+
+  size_t end() const { return second ? second->end : first.end; }
+  size_t word_count() const { return second ? 2 : 1; }
+  bool uppercase() const {
+    return first.uppercase || (second && second->uppercase);
+  }
+};
+
+// A query-local reader shared by pure English and mixed composition.
+// Each spelling position makes one English Prism prefix search.
+class EnglishWordLookup {
+ public:
+  EnglishWordLookup(Dictionary& dictionary,
+                    std::string_view input,
+                    const string& delimiters,
+                    size_t max_homophones,
+                    bool mixed,
+                    const hash_set<string>& blacklist,
+                    UserDictionary* user_dict = nullptr,
+                    bool complete_last_word = false);
+  const vector<EnglishSpan>& At(size_t start);
+  an<DictEntry> CompleteAt(size_t start, size_t previous_words);
+
+ private:
+  const vector<EnglishWord>& WordsAt(size_t start);
+  size_t SkipDelimiters(size_t pos) const;
+
+  Dictionary& dictionary_;
+  std::string_view input_;
+  const string& delimiters_;
+  size_t max_homophones_;
+  bool mixed_;
+  const hash_set<string>& blacklist_;
+  UserDictionary* user_dict_;
+  string lowercase_;
+  std::optional<SyllableGraph> letter_graph_;
+  vector<std::optional<vector<EnglishWord>>> words_;
+  vector<std::optional<vector<EnglishSpan>>> spans_;
+  vector<std::optional<an<DictEntry>>> completions_;
+};
+
+struct ComposedWord {
+  an<DictEntry> entry;
+  size_t start;
+  size_t end;
+  bool english;
+};
+
+// Text offsets remain available for learning and next-word context without
+// mixing English dictionary syllable IDs into a Chinese Phrase.
+class ComposedSentence : public SimpleCandidate {
+ public:
+  ComposedSentence(std::string_view input,
+                   size_t start,
+                   vector<ComposedWord> words,
+                   double weight,
+                   bool uppercase,
+                   bool mixed);
+  const vector<ComposedWord>& words() const { return words_; }
+  double weight() const { return weight_; }
+  bool uppercase() const { return uppercase_; }
+  const Language* english_language() const { return english_language_; }
+  const Language* chinese_language() const { return chinese_language_; }
+  void set_languages(const Language* english,
+                     const Language* chinese = nullptr) {
+    english_language_ = english;
+    chinese_language_ = chinese;
+  }
+
+ private:
+  vector<ComposedWord> words_;
+  double weight_;
+  bool uppercase_;
+  const Language* english_language_ = nullptr;
+  const Language* chinese_language_ = nullptr;
+};
+
+// Compare an English sequence and a mixed sequence when a Chinese graph is
+// available. Exact whole English words are supplied by TableTranslator.
+an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
+                                            size_t start,
+                                            EnglishWordLookup& english,
+                                            const WordGraph* chinese,
+                                            const Poet* poet,
+                                            size_t beam_width);
+
+an<Translation> InsertComposedSentence(an<Translation> ordinary,
+                                       const an<ComposedSentence>& sentence,
+                                       bool promote);
+
+}  // namespace rime
+
+#endif  // RIME_ENGLISH_COMPOSITION_H_

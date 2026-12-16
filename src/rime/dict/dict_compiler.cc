@@ -194,6 +194,36 @@ bool ExtractReverseEntries(const Vocabulary& vocabulary,
   return true;
 }
 
+bool CollectEnglishReverseEntries(const EntryCollector& collector,
+                                  Syllabary* spellings,
+                                  CompactDictEntryList* entries) {
+  auto compact_code = [](const string& sequence) {
+    string code;
+    code.reserve(sequence.size());
+    for (char key : sequence) {
+      if (key != ' ')
+        code += key;
+    }
+    return code;
+  };
+  for (const auto& entry : collector.entries)
+    spellings->insert(compact_code(entry.code));
+  map<string, SyllableId, std::less<>> ids;
+  BuildSyllableIdMap(*spellings, &ids);
+  entries->text.reserve(collector.total_text_bytes);
+  entries->entries.reserve(collector.num_entries);
+  for (const auto& entry : collector.entries) {
+    uint32_t text_length;
+    if (!GetCompactTextLength(entry.text, &text_length))
+      return false;
+    const auto code = ids.find(compact_code(entry.code));
+    entries->entries.push_back(
+        {entries->text.size(), text_length, code->second, entry.weight});
+    entries->text.append(entry.text);
+  }
+  return true;
+}
+
 bool BuildCompactTable(Table* table,
                        EntryCollector& collector,
                        DictSettings* settings,
@@ -208,8 +238,7 @@ bool BuildCompactTable(Table* table,
   SortCompactEntries(settings, collector.syllabary.size(), &compact_entries);
   table->Remove();
   if (!table->Build(collector.syllabary, compact_entries, collector.num_entries,
-                    dict_file_checksum) ||
-      !table->Save()) {
+                    dict_file_checksum)) {
     return false;
   }
   if (build_reverse) {
@@ -236,13 +265,12 @@ bool BuildVocabularyTable(Table* table,
   if (settings->sort_order() != "original")
     vocabulary.SortHomophones();
   table->Remove();
-  const bool built =
-      table->Build(collector.syllabary, vocabulary, collector.num_entries,
-                   dict_file_checksum, /*release_vocabulary=*/true, [&]() {
-                     return !build_reverse ||
-                            ExtractReverseEntries(vocabulary, reverse_entries);
-                   });
-  return built && table->Save();
+  return table->Build(collector.syllabary, vocabulary, collector.num_entries,
+                      dict_file_checksum, /*release_vocabulary=*/true, [&]() {
+                        return !build_reverse ||
+                               ExtractReverseEntries(vocabulary,
+                                                     reverse_entries);
+                      });
 }
 
 }  // namespace
@@ -487,6 +515,8 @@ bool DictCompiler::Compile(const path& schema_file) {
     if (build_table_from_source) {
       rebuild_table =
           primary_table->dict_file_checksum() != dict_file_checksum ||
+          primary_table->uses_english_codes() !=
+              settings.uses_english_codes() ||
           !primary_table->IsStringTableAligned();
     } else {
       dict_file_checksum = primary_table->dict_file_checksum();
@@ -569,8 +599,10 @@ bool DictCompiler::Compile(const path& schema_file) {
     rebuild_packs =
         (options_ & kRebuildTable) || !table->Exists() || !table->Load();
     if (!rebuild_packs) {
-      rebuild_packs = table->dict_file_checksum() != packs_checksum ||
-                      !table->IsStringTableAligned();
+      rebuild_packs =
+          table->dict_file_checksum() != packs_checksum ||
+          table->uses_english_codes() != settings.uses_english_codes() ||
+          !table->IsStringTableAligned();
     }
     if (rebuild_packs) {
       table->Close();
@@ -682,6 +714,9 @@ bool DictCompiler::BuildTable(int table_index,
   LOG(INFO) << "building table: " << target_path;
   table = New<Table>(target_path);
 
+  const bool english_codes = settings->uses_english_codes();
+  if (english_codes)
+    LOG(INFO) << "compiling English letter codes for " << dict_name_;
   collector.Configure(settings);
   collector.Collect(dict_files);
   if (options_ & kDump) {
@@ -691,22 +726,32 @@ bool DictCompiler::BuildTable(int table_index,
   }
 
   const bool primary_table = (table_index == 0);
+  const bool build_normal_reverse = primary_table && !english_codes;
+  Syllabary english_spellings;
   CompactDictEntryList reverse_entries;
+  if (primary_table && english_codes &&
+      !CollectEnglishReverseEntries(collector, &english_spellings,
+                                    &reverse_entries))
+    return false;
   const bool built =
       DetectAllSingleSyllable(collector)
           ? BuildCompactTable(table.get(), collector, settings,
-                              dict_file_checksum, primary_table,
+                              dict_file_checksum, build_normal_reverse,
                               &reverse_entries)
           : BuildVocabularyTable(table.get(), collector, settings,
-                                 dict_file_checksum, primary_table,
+                                 dict_file_checksum, build_normal_reverse,
                                  &reverse_entries);
   if (!built)
+    return false;
+  table->set_uses_english_codes(english_codes);
+  if (!table->Save())
     return false;
   if (primary_table) {
     ReverseDb reverse(
         target_resolver_->ResolvePath(dict_name_ + ".reverse.bin"));
-    if (!reverse.Build(settings, collector.syllabary, reverse_entries,
-                       collector.stems, dict_file_checksum) ||
+    if (!reverse.Build(settings,
+                       english_codes ? english_spellings : collector.syllabary,
+                       reverse_entries, collector.stems, dict_file_checksum) ||
         !reverse.Save())
       return false;
   }

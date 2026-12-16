@@ -375,6 +375,17 @@ uint32_t Table::dict_file_checksum() const {
   return metadata_ ? metadata_->dict_file_checksum : 0;
 }
 
+// The field was reserved in existing tables. Recognize only this marker.
+constexpr uint32_t kEnglishCodeType = 0x454e474c;
+
+bool Table::uses_english_codes() const {
+  return metadata_ && metadata_->code_type == kEnglishCodeType;
+}
+
+void Table::set_uses_english_codes(bool value) {
+  metadata_->code_type = value ? kEnglishCodeType : 0;
+}
+
 bool Table::BeginBuild(const Syllabary& syllabary,
                        size_t num_entries,
                        uint32_t dict_file_checksum) {
@@ -400,6 +411,7 @@ bool Table::BeginBuild(const Syllabary& syllabary,
   metadata_->dict_file_checksum = dict_file_checksum;
   metadata_->num_syllables = num_syllables;
   metadata_->num_entries = num_entries;
+  metadata_->code_type = 0;
   if (!OnBuildStart())
     return false;
 
@@ -708,15 +720,44 @@ bool Table::Query(const SyllableGraph& syll_graph,
   return Query(syll_graph, start_pos, result, code_map, last_dependency, 0);
 }
 
+void Table::AddPrefixCompletions(const TableQuery& query,
+                                 size_t matched_prefix,
+                                 vector<TablePrefixMatch>* result) const {
+  auto append = [&](TableAccessor accessor) {
+    if (!accessor.exhausted())
+      result->push_back({std::move(accessor), matched_prefix});
+  };
+  if (query.level() == Code::kIndexCodeMaxLength) {
+    append(query.Access(-1));
+    return;
+  }
+  const auto* index = query.level() == 1 ? query.lv2_index_ : query.lv3_index_;
+  if (!index)
+    return;
+  for (const auto& node : *index) {
+    const auto id =
+        query.code_map_ ? query.code_map_->Global(node.key) : node.key;
+    if (id < 0)
+      continue;
+    append(query.Access(id));
+    auto next = query;
+    if (next.Advance(id))
+      AddPrefixCompletions(next, matched_prefix, result);
+  }
+}
+
 bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
                   TableQueryResult* result,
                   const SyllableIdMap* code_map,
                   size_t* last_dependency,
-                  size_t required_end) {
+                  size_t required_end,
+                  vector<TablePrefixMatch>* completions) {
   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
     return false;
   result->clear();
+  if (completions)
+    completions->clear();
   struct QueryState {
     size_t position;
     TableQuery query;
@@ -732,6 +773,10 @@ bool Table::Query(const SyllableGraph& syll_graph,
     TableQuery query(std::move(q.front().query));
     auto auxiliary_path = std::move(q.front().auxiliary_path);
     q.pop();
+    if (completions && current_pos == syll_graph.interpreted_length) {
+      AddPrefixCompletions(query, query.level(), completions);
+      continue;
+    }
     auto index = syll_graph.indices.find(current_pos);
     if (index == syll_graph.indices.end()) {
       continue;
@@ -783,7 +828,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
         }
         if (!next_index)
           continue;
-        if (end_pos >= syll_graph.interpreted_length) {
+        if (!completions && end_pos >= syll_graph.interpreted_length) {
           if (last_dependency)
             *last_dependency = (std::max)(*last_dependency, end_pos);
           continue;

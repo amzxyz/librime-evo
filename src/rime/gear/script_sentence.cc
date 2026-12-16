@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iterator>
 #include <tuple>
+#include <rime/gear/english_composition.h>
 #include <rime/gear/script_translation.h>
 #include <rime/gear/script_translator.h>
 
@@ -47,6 +48,8 @@ void SentenceWindow::Remember(const string& input, const Sentence& sentence) {
 }
 
 namespace {
+
+constexpr int kMaxSyllablesForUserPhraseQuery = 5;
 
 constexpr size_t kMinPrunedRunLength = 5;
 
@@ -182,6 +185,32 @@ void CollectHomophones(DictEntryList& words,
   }
 }
 
+void CollectSentenceWords(WordGraph::mapped_type& words,
+                          const an<DictEntryCollector>& system_results,
+                          const an<UserDictEntryCollector>& user_results,
+                          const DictTextFilter& charset,
+                          size_t limit) {
+  if (system_results) {
+    for (auto& [end, fixed] : *system_results) {
+      if (charset)
+        fixed.AddTextFilter(charset);
+      UserDictEntryIterator* users = nullptr;
+      if (user_results) {
+        auto it = user_results->find(end);
+        if (it != user_results->end())
+          users = &it->second;
+      }
+      CollectHomophones(words[end], &fixed, users, limit);
+    }
+  }
+  if (user_results) {
+    for (auto& [end, users] : *user_results) {
+      if (!words.count(end))
+        CollectHomophones(words[end], nullptr, &users, limit);
+    }
+  }
+}
+
 }  // namespace
 
 size_t ScriptTranslation::ReuseSentencePrefix(
@@ -278,7 +307,6 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     const vector<AmbiguousInitialRun>& ambiguous_runs,
     Dictionary::LookupCache* first_lookup,
     SentenceWindow* window) {
-  const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
   WordGraph graph;
   // A previous first choice is not a confirmed prefix. In multi-sentence
@@ -310,28 +338,8 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
         start == 0 && first_lookup ? first_lookup->Lookup(blacklist)
         : window && !lookup_end ? window->cache.Lookup(start, blacklist)
                                 : dict->Lookup(lookup_graph, start, blacklist);
-    if (system_results && charset_) {
-      for (auto& [end, entries] : *system_results)
-        entries.AddTextFilter(charset_);
-    }
-    const size_t limit = translator_->max_homophones();
-    if (system_results) {
-      for (auto& [end, fixed] : *system_results) {
-        UserDictEntryIterator* users = nullptr;
-        if (user_results) {
-          auto it = user_results->find(end);
-          if (it != user_results->end())
-            users = &it->second;
-        }
-        CollectHomophones(same_start_pos[end], &fixed, users, limit);
-      }
-    }
-    if (user_results) {
-      for (auto& [end, users] : *user_results) {
-        if (!same_start_pos.count(end))
-          CollectHomophones(same_start_pos[end], nullptr, &users, limit);
-      }
-    }
+    CollectSentenceWords(same_start_pos, system_results, user_results, charset_,
+                         translator_->max_homophones());
     // Match Poet's state creation, including empty buckets after filtering.
     for (const auto& [end, entries] : same_start_pos) {
       if (start != 0 ||
@@ -340,6 +348,89 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     }
   }
   return graph;
+}
+
+an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
+    Dictionary& dictionary,
+    UserDictionary* user_dict,
+    EnglishWordLookup& english) {
+  const auto& input = syllabifier_->input();
+  const auto& delimiters = translator_->delimiters();
+  const size_t limit = std::max(1, translator_->max_homophones());
+  Syllabifier literal(delimiters, false, true, translator_->canonicalizer());
+  SyllableGraph syllables;
+  bool has_english = false;
+  vector<size_t> english_run(input.size() + 1);
+  literal.BuildSyllableGraph(
+      input, *dictionary.prism(), &syllables, dictionary.spelling_view(), false,
+      kNormalSpelling, [&](size_t pos, vector<size_t>* ends) {
+        const auto previous = english_run[pos];
+        for (const auto& span : english.At(pos)) {
+          if (span.requires_previous_word && !previous)
+            continue;
+          const auto end = span.end();
+          english_run[end] =
+              std::max(english_run[end], previous + span.word_count());
+          ends->push_back(end);
+        }
+        if (english.CompleteAt(pos, previous))
+          ends->push_back(input.size());
+        std::sort(ends->begin(), ends->end());
+        ends->erase(std::unique(ends->begin(), ends->end()), ends->end());
+        has_english |= !ends->empty();
+      });
+  if (!has_english || syllables.interpreted_length != input.size())
+    return nullptr;
+
+  // English can bridge a gap in the syllable graph. Only literal Chinese
+  // spellings feed the Chinese dictionary on either side of that gap.
+  for (auto& [start, index] : syllables.indices) {
+    for (auto it = index.begin(); it != index.end();) {
+      auto& spellings = it->second;
+      spellings.erase(std::remove_if(spellings.begin(), spellings.end(),
+                                     [](const EdgeProperties* props) {
+                                       return props->type != kNormalSpelling ||
+                                              props->is_correction ||
+                                              props->fuzzy_mask ||
+                                              props->auxiliary_chars;
+                                     }),
+                      spellings.end());
+      it = spellings.empty() ? index.erase(it) : std::next(it);
+    }
+  }
+  WordGraph words;
+  const auto* blacklist = &translator_->blacklist();
+  for (const auto& [start, index] : syllables.indices) {
+    if (index.empty())
+      continue;
+    auto system = dictionary.Lookup(syllables, start, blacklist);
+    auto users = user_dict ? user_dict->Lookup(syllables, start,
+                                               kMaxSyllablesForUserPhraseQuery)
+                           : nullptr;
+    CollectSentenceWords(words[start], system, users, charset_, limit);
+  }
+  auto sentence =
+      ComposeEnglishSentence(input, start_, english, &words, poet_, limit);
+  if (sentence && sentence->type() == "mixed_sentence") {
+    string preedit;
+    for (const auto& word : sentence->words()) {
+      if (!preedit.empty() && delimiters.find(preedit.back()) == string::npos)
+        preedit += delimiters.front();
+      const auto begin = word.start - start_;
+      const auto end = word.end - start_;
+      const auto raw = std::string_view(input).substr(begin, end - begin);
+      auto spelling = word.english ? FormatEnglishPreedit(raw, word.entry->text)
+                                   : syllabifier_->GetPreeditString(
+                                         syllables, word.entry->code, begin,
+                                         end, word.entry->text);
+      if (spelling.empty())
+        preedit.append(input, begin, end - begin);
+      else
+        preedit += spelling;
+    }
+    sentence->set_preedit(preedit);
+  }
+  return sentence;
 }
 
 deque<an<Sentence>> ScriptTranslation::MakeSentences(

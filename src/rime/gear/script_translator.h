@@ -23,6 +23,7 @@ class AuxiliaryMatcher;
 class AuxiliaryDb;
 struct DictEntry;
 class Dictionary;
+class EnglishTranslator;
 class Poet;
 class ScriptTranslation;
 class SentenceWindow;
@@ -58,7 +59,7 @@ class ScriptTranslator : public Translator,
     return !auxiliary_type_.empty();
   }
   bool Memorize(const CommitEntry& commit_entry) override;
-  bool PrepareForReload() override { return FinishSession(); }
+  bool PrepareForReload() override;
   bool PrepareSetting(const string& group,
                       const vector<string>& values) override;
 
@@ -101,6 +102,10 @@ class ScriptTranslator : public Translator,
   bool LearnFromCommit(Context* ctx, Memory* writer) override;
 
  private:
+  the<EnglishTranslator> english_translator_;
+  double first_chinese_word_margin_ = 0.;
+  bool compose_mixed_english_ = true;
+  bool allow_ambiguous_mixed_english_ = false;
   the<SentenceWindow> sentence_window_;
   boost::signals2::scoped_connection window_input_connection_;
   boost::signals2::scoped_connection window_option_connection_;

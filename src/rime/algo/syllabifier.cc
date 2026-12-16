@@ -107,6 +107,18 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                                     const prism::SpellingView* view,
                                     bool keep_sequence_paths,
                                     SpellingType minimum_path_type) {
+  return BuildSyllableGraph(input, prism, graph, view, keep_sequence_paths,
+                            minimum_path_type, {});
+}
+
+int Syllabifier::BuildSyllableGraph(
+    const string& input,
+    Prism& prism,
+    SyllableGraph* graph,
+    const prism::SpellingView* view,
+    bool keep_sequence_paths,
+    SpellingType minimum_path_type,
+    const WordBoundaryProvider& word_boundaries) {
   if (input.empty())
     return 0;
 
@@ -117,6 +129,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     SyllableId spelling;
   };
   vector<Abbreviation> abbreviations;
+  map<size_t, vector<size_t>> external_edges;
   VertexQueue queue;
   queue.push(Vertex{0, kNormalSpelling});  // start
 
@@ -135,6 +148,22 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     }
 
     farthest = std::max(current_pos, farthest);
+
+    if (word_boundaries && current_pos < input.size()) {
+      vector<size_t> ends;
+      word_boundaries(current_pos, &ends);
+      ends.erase(std::remove_if(ends.begin(), ends.end(),
+                                [&](size_t end) {
+                                  return end <= current_pos ||
+                                         end > input.size();
+                                }),
+                 ends.end());
+      if (!ends.empty()) {
+        for (size_t end : ends)
+          queue.push(Vertex{end, vertex.second});
+        external_edges.emplace(current_pos, std::move(ends));
+      }
+    }
 
     // consume leading delimiters
     size_t begin_pos = current_pos;
@@ -367,8 +396,17 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         ++j;
       }
     }
-    if ((!keep_sequence_paths && graph->vertices[i] > last_type) ||
-        graph->edges[i].empty()) {
+    bool has_external_path = false;
+    if (word_boundaries) {
+      const auto external = external_edges.find(i);
+      has_external_path =
+          external != external_edges.end() &&
+          std::any_of(external->second.begin(), external->second.end(),
+                      [&](size_t end) { return good.count(end); });
+    }
+    if (!has_external_path &&
+        ((!keep_sequence_paths && graph->vertices[i] > last_type) ||
+         graph->edges[i].empty())) {
       DLOG(INFO) << "remove stale vertex at " << i;
       graph->vertices.erase(i);
       graph->edges.erase(i);

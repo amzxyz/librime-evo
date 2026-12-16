@@ -30,6 +30,8 @@ struct SyllabifyTask {
   size_t correction_begin = string::npos;
   size_t correction_end = 0;
   bool require_ordinary_prefix = false;
+  bool full_spelling_only = false;
+  bool allow_auxiliary = true;
 };
 
 bool IsOrdinarySpelling(const EdgeProperties& spelling) {
@@ -74,6 +76,10 @@ bool syllabify_dfs(SyllabifyTask* task, size_t depth, size_t current_pos) {
   // The spelling index lists longer interpretations first.
   for (const auto* props : spellings->second) {
     if (props->end_pos > task->target_pos)
+      continue;
+    if (task->full_spelling_only &&
+        (props->type != kNormalSpelling || props->is_correction ||
+         (!task->allow_auxiliary && props->auxiliary_chars)))
       continue;
     if (task->require_ordinary_prefix &&
         (props->end_pos == task->target_pos || !IsOrdinarySpelling(*props)))
@@ -248,6 +254,20 @@ bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
   return syllabify_dfs(&task, 0, phrase.start() - start_);
 }
 
+bool ScriptSyllabifier::HasUncorrectedFullSpelling(const Phrase& phrase,
+                                                   bool allow_auxiliary) const {
+  if (!phrase.is_exact_match() || phrase.code().empty())
+    return false;
+  SyllabifyTask task{phrase.code(), syllable_graph_, phrase.end() - start_,
+                     [](SyllabifyTask*, size_t, size_t, size_t) {},
+                     [](SyllabifyTask*, size_t) {}};
+  task.full_spelling_only = true;
+  task.allow_auxiliary = allow_auxiliary;
+  if (allow_auxiliary && syllable_graph_.has_auxiliary)
+    task.characters = SplitCharacters(phrase.text());
+  return syllabify_dfs(&task, 0, phrase.start() - start_);
+}
+
 bool ScriptSyllabifier::WeakAuxiliaryShadowsOrdinaryPrefix(
     const DictEntry& entry,
     size_t end) const {
@@ -325,12 +345,22 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
 }
 
 string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
+  return GetPreeditString(syllable_graph_, cand.matching_code(),
+                          cand.start() - start_, cand.end() - start_,
+                          cand.text(), word_auxiliary_length_);
+}
+
+string ScriptSyllabifier::GetPreeditString(const SyllableGraph& graph,
+                                           const Code& code,
+                                           size_t begin,
+                                           size_t end,
+                                           const string& text,
+                                           size_t auxiliary_length) const {
   const auto& delimiters = translator_->delimiters();
   std::stack<size_t> lengths;
   string output;
   SyllabifyTask task{
-      cand.matching_code(), syllable_graph_,
-      cand.end() - start_ - word_auxiliary_length_,
+      code, graph, end - auxiliary_length,
       [&](SyllabifyTask*, size_t depth, size_t current_pos, size_t next_pos) {
         size_t len = output.length();
         if (depth > 0 && len > 0 &&
@@ -344,13 +374,13 @@ string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
         output.resize(lengths.top());
         lengths.pop();
       }};
-  if (syllable_graph_.has_auxiliary)
-    task.characters = SplitCharacters(cand.text());
-  if (syllabify_dfs(&task, 0, cand.start() - start_)) {
-    if (word_auxiliary_length_) {
+  if (graph.has_auxiliary)
+    task.characters = SplitCharacters(text);
+  if (syllabify_dfs(&task, 0, begin)) {
+    if (auxiliary_length) {
       if (!output.empty() && delimiters.find(output.back()) == string::npos)
         output += delimiters.at(0);
-      output.append(input_, task.target_pos, word_auxiliary_length_);
+      output.append(input_, task.target_pos, auxiliary_length);
     }
     return translator_->FormatPreedit(output);
   } else {

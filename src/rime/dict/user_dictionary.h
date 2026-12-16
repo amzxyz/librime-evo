@@ -15,6 +15,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <rime/common.h>
 #include <rime/component.h>
 #include <rime/dict/user_db.h>
@@ -88,6 +89,7 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                      bool predictive,
                      size_t limit = 0,
                      string* resume_key = nullptr);
+  UserDictEntryCollector LookupWordPrefixes(std::string_view input);
   bool Contains(const DictEntry& entry);
   bool UpdateEntry(const DictEntry& entry, int commits);
   bool UpdateEntry(const DictEntry& entry,

@@ -16,6 +16,7 @@
 #include <rime/deployer.h>
 #include <rime/algo/utilities.h>
 #include <rime/dict/db_utils.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/user_db.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/dict/manual_stamp_codec.h>
@@ -23,7 +24,6 @@
 #include <rime/dict/userdb_tsv.h>
 #include <rime/path_resolver.h>
 #include <rime/resource.h>
-#include <rime/ticket.h>
 
 namespace fs = std::filesystem;
 
@@ -661,26 +661,11 @@ bool UserDictManager::GetSyncUserDictList(UserDictList* names) {
       LOG(ERROR) << "UserDB sync cannot load deployed schema: " << id->str();
       return false;
     }
-    auto translators = schema.GetList("engine/translators");
-    if (!translators)
-      continue;
-    for (const auto& translator : *translators) {
-      auto spec = As<ConfigValue>(translator);
-      if (!spec) {
-        auto map = As<ConfigMap>(translator);
-        if (map)
-          spec = map->GetValue("name");
-      }
-      if (!spec)
-        continue;
-      // Conditions may be enabled later; discover all configured translators.
-      Ticket ticket(static_cast<Engine*>(nullptr), "translator", spec->str());
-      if (ticket.klass != "script_translator" &&
-          ticket.klass != "r10n_translator" &&
-          ticket.klass != "table_translator")
+    for (const auto& binding : GetNativeTranslatorBindings(&schema)) {
+      if (!binding.uses_user_dict)
         continue;
       UserDictionaryConfig user_dict;
-      if (!UserDictionaryComponent::ResolveConfig(&schema, ticket.name_space,
+      if (!UserDictionaryComponent::ResolveConfig(&schema, binding.name_space,
                                                   &user_dict, nullptr, true) ||
           user_dict.db_class != "userdb")
         continue;

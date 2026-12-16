@@ -215,16 +215,22 @@ TEST_F(RimeWorkspacePrismTest, SyncsOnlyReferencedNativeUserDictionaries) {
   std::ofstream(build / "one.schema.yaml") << R"YAML(engine:
   translators:
     - script_translator
-    - name: table_translator@english
+    - name: english_translator@english
       when: ascii_mode
     - script_translator@disabled
     - lua_translator@statistics
 translator:
   dictionary: shared.extra
+  mixed_english:
+    dictionary: words
+    user_dict: en_mixed
 english:
   dictionary: words
   user_dict: en
   user_dict_mode: manual
+  literal:
+    dictionary: words
+    user_dict: unused
 disabled:
   user_dict: disabled
   user_dict_mode: off
@@ -248,7 +254,8 @@ plain:
 )YAML";
 
   using RankDb = UserDbWrapper<LevelDb>;
-  const auto names = {"shared", "en", "stats", "disabled", "unused", "plain"};
+  const auto names = {"shared",   "en",     "en_mixed", "stats",
+                      "disabled", "unused", "plain"};
   for (const string name : names) {
     RankDb db(root_ / (name + ".userdb"), name);
     ASSERT_TRUE(db.Open());
@@ -272,6 +279,7 @@ plain:
   const auto snapshots = sync_deployer.user_data_sync_dir();
   EXPECT_TRUE(fs::exists(snapshots / "shared.userdb.tsv"));
   EXPECT_TRUE(fs::exists(snapshots / "en.userdb.tsv"));
+  EXPECT_TRUE(fs::exists(snapshots / "en_mixed.userdb.tsv"));
   for (const string name : {"stats", "disabled", "unused", "plain", "missing"})
     EXPECT_FALSE(fs::exists(snapshots / (name + ".userdb.tsv")));
   EXPECT_FALSE(manager.Synchronize("stats"));

@@ -249,6 +249,12 @@ bool LazyTableTranslation::FetchMoreTableEntries() {
 // TableTranslator
 
 TableTranslator::TableTranslator(const Ticket& ticket)
+    : TableTranslator(ticket, true) {}
+
+TableTranslator::~TableTranslator() = default;
+
+TableTranslator::TableTranslator(const Ticket& ticket,
+                                 bool allow_table_sentences)
     : Translator(ticket), Memory(ticket), TranslatorOptions(ticket) {
   if (!engine_)
     return;
@@ -259,6 +265,10 @@ TableTranslator::TableTranslator(const Ticket& ticket)
     config->GetBool(name_space_ + "/enable_sentence", &enable_sentence_);
     config->GetBool(name_space_ + "/sentence_over_completion",
                     &sentence_over_completion_);
+    if (!allow_table_sentences) {
+      enable_sentence_ = false;
+      sentence_over_completion_ = false;
+    }
     config->GetBool(name_space_ + "/enable_encoder", &enable_encoder_);
     config->GetBool(name_space_ + "/encode_commit_history",
                     &encode_commit_history_);
@@ -284,8 +294,9 @@ string TableTranslator::OriginalCode(const DictEntry& entry) const {
     return code;
   }
   vector<string> codes;
-  return dict_ && dict_->Decode(entry.code, &codes) ? boost::join(codes, " ")
-                                                    : string();
+  if (!dict_ || !dict_->Decode(entry.code, &codes))
+    return {};
+  return boost::join(codes, dict_->uses_english_codes() ? "" : " ");
 }
 
 string TableTranslator::FormatCodeComment(const DictEntry& entry) {
@@ -372,6 +383,12 @@ void TableTranslator::PrepareCodeChoiceLayers() {
 
 an<Translation> TableTranslator::Query(const string& input,
                                        const Segment& segment) {
+  return QueryTable(input, segment, true);
+}
+
+an<Translation> TableTranslator::QueryTable(const string& input,
+                                            const Segment& segment,
+                                            bool allow_completion) {
   if (!segment.HasAnyTagIn(tags_))
     return nullptr;
   if (!engine_ ||
@@ -391,7 +408,7 @@ an<Translation> TableTranslator::Query(const string& input,
 
   const auto charset = MakeCharsetFilter(engine_->context(), &segment);
   an<Translation> translation;
-  if (enable_completion_) {
+  if (enable_completion_ && allow_completion) {
     translation = Cached<LazyTableTranslation>(
         this, code, segment.start, segment.start + input.length(), preedit,
         user_dict_available, charset);

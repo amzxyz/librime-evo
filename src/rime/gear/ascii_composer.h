@@ -44,10 +44,10 @@ class AsciiComposer : public Processor,
   void TransitInlineAscii(Context* ctx, bool entering_ascii);
   ProcessResult ProcessCapsLock(const KeyEvent& key_event);
   void OnContextUpdate(Context* ctx);
-  void OnCommit(Context* ctx);
 
  private:
   void ResetModifierState();
+  void ClearRawInput();
   void CommitAndReset(const string& text);
   void EnterInlineAsciiWithChar(char ch);
 

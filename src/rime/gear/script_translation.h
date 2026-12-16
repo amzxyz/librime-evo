@@ -14,6 +14,8 @@
 
 namespace rime {
 
+class ComposedSentence;
+class EnglishWordLookup;
 class ScriptTranslator;
 
 class ScriptTranslation : public Translation {
@@ -35,6 +37,9 @@ class ScriptTranslation : public Translation {
                 UserDictionary* user_dict,
                 SentenceWindow* window = nullptr);
   an<Phrase> RecoverFullInput(Dictionary* dict, UserDictionary* user_dict);
+  an<ComposedSentence> ComposeMixedSentence(Dictionary& dictionary,
+                                            UserDictionary* user_dict,
+                                            EnglishWordLookup& english);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }
@@ -43,6 +48,10 @@ class ScriptTranslation : public Translation {
   }
   bool HasCompleteTail(const Phrase& phrase) const {
     return syllabifier_->HasCompleteTail(phrase);
+  }
+  bool HasUncorrectedFullSpelling(const Phrase& phrase,
+                                  bool allow_auxiliary = false) const {
+    return syllabifier_->HasUncorrectedFullSpelling(phrase, allow_auxiliary);
   }
   bool HasTwoSingleLetterSyllables(const Phrase& phrase) const {
     return syllabifier_->HasTwoSingleLetterSyllables(phrase.entry(),

@@ -8,6 +8,13 @@
 
 namespace rime {
 class Config;
+
+struct NativeTranslatorBinding {
+  string name_space;
+  bool uses_user_dict;
+};
+
+vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config);
 RIME_DLL bool ValidateSchemaResources(Config* config);
 }  // namespace rime
 

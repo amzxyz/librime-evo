@@ -47,6 +47,11 @@ class Poet {
                                     double cutoff_threshold,
                                     bool allow_model = true);
   bool HasExactCollocationModel() const;
+  bool HasExactSentence(const string& text) const;
+  double ScoreWord(const string& context,
+                   const string& word,
+                   double weight,
+                   bool is_rear) const;
   double CorrectionGain(const string& left,
                         const string& raw_word,
                         const string& corrected_word,

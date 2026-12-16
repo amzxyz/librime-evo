@@ -29,10 +29,18 @@ class ScriptSyllabifier : public PhraseSyllabifier {
   size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
   void EnableNeighborRecovery() { syllabifier_.EnableNeighborRecovery(); }
   string GetPreeditString(const Phrase& cand) const;
+  string GetPreeditString(const SyllableGraph& graph,
+                          const Code& code,
+                          size_t begin,
+                          size_t end,
+                          const string& text,
+                          size_t auxiliary_length = 0) const;
   string GetOriginalSpelling(const Phrase& cand) const;
   bool IsCorrection(const Code& code, size_t code_length) const;
   bool CanHaveCompleteTail() const;
   bool HasCompleteTail(const Phrase& phrase) const;
+  bool HasUncorrectedFullSpelling(const Phrase& phrase,
+                                  bool allow_auxiliary) const;
   bool WeakAuxiliaryShadowsOrdinaryPrefix(const DictEntry& entry,
                                           size_t end) const;
   bool HasTwoSingleLetterSyllables(const DictEntry& entry,

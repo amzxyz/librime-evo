@@ -126,6 +126,7 @@ class EntryCollector : public PhraseCollector {
   void BuildWords();
 
   bool include_preset_phrases = true;
+  bool use_english_codes_ = false;
   map<string, string, std::less<>> fallback_codes_;
   string current_dict_file;
   size_t line_number;

@@ -28,6 +28,7 @@ class TableTranslator : public Translator,
                         public PrismCodeChoiceProvider {
  public:
   TableTranslator(const Ticket& ticket);
+  ~TableTranslator() override;
 
   an<Translation> Query(const string& input, const Segment& segment) override;
   void GetCodeChoices(const string& input,
@@ -61,6 +62,11 @@ class TableTranslator : public Translator,
   UnityTableEncoder* encoder() const { return encoder_.get(); }
 
  protected:
+  TableTranslator(const Ticket& ticket, bool allow_table_sentences);
+  an<Translation> QueryTable(const string& input,
+                             const Segment& segment,
+                             bool allow_completion);
+
   bool enable_encoder_ = false;
   bool enable_sentence_ = true;
   bool sentence_over_completion_ = false;

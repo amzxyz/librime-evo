@@ -88,7 +88,7 @@ struct Metadata {
   OffsetPtr<Syllabary> syllabary;
   OffsetPtr<Index> index;
   // v2
-  int32_t reserved_1;
+  uint32_t code_type;
   int32_t reserved_2;
   OffsetPtr<char> string_table;
   uint32_t string_table_size;
@@ -170,6 +170,11 @@ class TableAccessor {
 };
 
 using TableQueryResult = map<int, vector<TableAccessor>>;
+
+struct TablePrefixMatch {
+  TableAccessor entries;
+  size_t matched_code_size;
+};
 
 struct SyllableGraph;
 
@@ -274,7 +279,8 @@ class Table : public MappedFile {
              TableQueryResult* result,
              const SyllableIdMap* code_map,
              size_t* last_dependency,
-             size_t required_end);
+             size_t required_end,
+             vector<TablePrefixMatch>* completions = nullptr);
   RIME_DLL string GetEntryText(const table::Entry& entry);
   // Entry text IDs are local to this table.
   StringId FindTextId(std::string_view text) const {
@@ -282,12 +288,17 @@ class Table : public MappedFile {
   }
 
   uint32_t dict_file_checksum() const;
+  bool uses_english_codes() const;
+  void set_uses_english_codes(bool value);
   table::Metadata* metadata() const { return metadata_; }
   bool IsStringTableAligned() const {
     return !metadata_ || StringTable::IsAligned(metadata_->string_table.get());
   }
 
  private:
+  void AddPrefixCompletions(const TableQuery& query,
+                            size_t matched_prefix,
+                            vector<TablePrefixMatch>* result) const;
   // Common file/metadata/syllabary setup shared by both Build() overloads.
   bool BeginBuild(const Syllabary& syllabary,
                   size_t num_entries,

@@ -1,0 +1,726 @@
+// Copyright RIME Developers
+// Distributed under the BSD License
+//
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <gtest/gtest.h>
+#include <rime/candidate.h>
+#include <rime/config.h>
+#include <rime/context.h>
+#include <rime/dict/dict_compiler.h>
+#include <rime/dict/dictionary.h>
+#include <rime/dict/prism.h>
+#include <rime/dict/reverse_lookup_dictionary.h>
+#include <rime/engine.h>
+#include <rime/gear/translator_commons.h>
+#include <rime/key_event.h>
+#include <rime/schema.h>
+#include <rime/ticket.h>
+
+using namespace rime;
+
+class RimeEnglishCompositionTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    std::ofstream("composition_han.dict.yaml") << R"YAML(---
+name: composition_han
+version: "1"
+sort: by_weight
+...
+我	wo	100
+用	yong	100
+我用	wo yong	100
+你	ni	100
+完	wan	100
+饿	ev	15
+喔	evo	1
+哦	o	1
+拥	yon	5
+开发	kai fa	100
+开	kai	50
+法	fa	50
+蛙泳	wa yong	622
+瓦窑	wa yao	12
+贺	hel	10
+咯	lo	10
+可	ke	1000
+或	ho	1000
+哇	wa	1000
+热	re	1000
+哟	yo	1000
+嶙峋	linu xun	1000
+狸奴	li nu	1000
+蝎	xie	1000
+同	tong	1000
+系统	xi tong	1000
+)YAML";
+    std::ofstream("composition_latin.dict.yaml") << R"YAML(---
+name: composition_latin
+version: "1"
+sort: by_weight
+...
+I	i	90000
+am	am	40000
+IAM	iam	1
+Linux	linux	5
+WAN	wan	10
+EVO	evo	140000
+hello	hello	50
+hell	hell	40
+gw	gw	20
+way	way	73272
+ways	ways	11360
+Li	li	856
+like	like	117082
+games	games	385000
+how	how	77251
+are	are	358409
+you	you	529372
+ware	ware	200
+)YAML";
+    std::ofstream("composition_mixed_test.schema.yaml") << R"YAML(
+schema:
+  schema_id: composition_mixed_test
+  name: Mixed
+engine:
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ/\
+  delimiter: " '"
+translator:
+  dictionary: $composition_han
+  prism: $pinyin
+  enable_completion: false
+  user_dict_mode: off
+  max_homophones: 4
+  mixed_english:
+    dictionary: $composition_latin
+    prism: $letters
+    option: english
+build:
+  $composition_han:
+    type: dictionary
+    prism:
+      $pinyin:
+        - derive/^yong$/ys/
+        - abbrev/^y.+$/y/
+        - abbrev/^xun$/x/
+      $double:
+        - xform/^yong$/ys/
+        - xform/^kai$/kl/
+        - xform/^xie$/xx/
+        - xform/^tong$/ts/
+  $composition_latin:
+    type: dictionary
+    prism:
+      $letters:
+        - derive/^.+$/\U$0/
+      $shared:
+        - xlit/gh/gg/shared_key/
+  $composition_aux:
+    type: auxiliary
+    aux:
+      $composition_aux:
+        - "aux|^(.*)$|$1|"
+)YAML";
+    ASSERT_TRUE(DictCompiler::CompileDictionaries(
+        path{"composition_mixed_test.schema.yaml"}));
+  }
+
+  void TearDown() override {
+    for (const auto* file :
+         {"composition_han.dict.yaml", "composition_latin.dict.yaml",
+          "composition_aux.yaml", "composition_aux.aux.bin",
+          "composition_mixed_test.schema.yaml", "composition_han.table.bin",
+          "composition_han.reverse.bin", "composition_han.pinyin.prism.bin",
+          "composition_han.double.prism.bin", "composition_latin.table.bin",
+          "composition_latin.reverse.bin",
+          "composition_latin.letters.prism.bin",
+          "composition_latin.shared.prism.bin"})
+      std::remove(file);
+    std::filesystem::remove_all("composition_english_learn.userdb");
+    std::filesystem::remove_all("composition_chinese_learn.userdb");
+  }
+
+  the<Config> ReadConfig() {
+    auto config = std::make_unique<Config>();
+    EXPECT_TRUE(
+        config->LoadFromFile(path{"composition_mixed_test.schema.yaml"}));
+    return config;
+  }
+
+  void CompileLetterCodes() {
+    const char* file = "composition_latin.dict.yaml";
+    std::ifstream source(file);
+    ASSERT_TRUE(source);
+    string contents((std::istreambuf_iterator<char>(source)), {});
+    source.close();
+    const auto header_end = contents.find("\n...\n");
+    ASSERT_NE(string::npos, header_end);
+    contents.insert(header_end, "\ncode_type: english");
+    std::ofstream(file) << contents << "I like\tilike\t900000\n"
+                        << "account for\taccountfor\t500\n"
+                        << "Linux kernel\tlinuxkernel\t500\n";
+    ASSERT_TRUE(DictCompiler::CompileDictionaries(
+        path{"composition_mixed_test.schema.yaml"}));
+  }
+
+  CandidateList Query(Engine& engine, const string& input) {
+    auto* context = engine.context();
+    context->Clear();
+    context->set_input(input);
+    CandidateList results;
+    if (context->composition().empty())
+      return results;
+    auto& segment = context->composition().back();
+    for (size_t i = 0; i < 16; ++i) {
+      auto candidate = segment.GetCandidateAt(i);
+      if (!candidate)
+        break;
+      results.push_back(std::move(candidate));
+    }
+    return results;
+  }
+
+  void ConfigureEnglish(Config& config) {
+    auto translators = New<ConfigList>();
+    translators->Append(New<ConfigValue>("english_translator"));
+    ASSERT_TRUE(config.SetItem("engine/translators", translators));
+    ASSERT_TRUE(
+        config.SetString("translator/dictionary", "$composition_latin"));
+    ASSERT_TRUE(config.SetString("translator/prism", "$letters"));
+    ASSERT_TRUE(config.SetBool("translator/enable_sentence", true));
+  }
+
+  bool Contains(const CandidateList& candidates, const string& text) {
+    return std::any_of(candidates.begin(), candidates.end(),
+                       [&](const auto& item) { return item->text() == text; });
+  }
+};
+
+TEST_F(RimeEnglishCompositionTest, UsesWordsFromBothDictionariesInOneSegment) {
+  auto config = ReadConfig();
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  for (const auto& [code, text] :
+       vector<pair<string, string>>{{"woyonglinux", "我用Linux"},
+                                    {"linuxkaifa", "Linux开发"},
+                                    {"woyonglinuxkaifa", "我用Linux开发"},
+                                    {"woyongLINUXkaifa", "我用LINUX开发"},
+                                    {"niiam", "你I am"}}) {
+    SCOPED_TRACE(code);
+    const auto candidates = Query(*engine, code);
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(text, candidates.front()->text());
+    EXPECT_EQ("mixed_sentence", candidates.front()->type());
+    EXPECT_EQ(code.size(), candidates.front()->end());
+  }
+  string committed;
+  auto connection =
+      engine->sink().connect([&](const string& text) { committed = text; });
+  engine->context()->Commit();
+  EXPECT_EQ("你I am", committed);
+  connection.disconnect();
+  auto candidates = Query(*engine, "woyongwan");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用完", candidates.front()->text());
+  EXPECT_FALSE(Contains(candidates, "我用WAN"));
+  candidates = Query(*engine, "woyongWAN");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用WAN", candidates.front()->text());
+
+  EXPECT_FALSE(Contains(Query(*engine, "woyongi"), "我用I"));
+  engine->context()->set_option("english", false);
+  EXPECT_FALSE(Contains(Query(*engine, "woyonglinux"), "我用Linux"));
+}
+
+TEST_F(RimeEnglishCompositionTest, CanOfferAmbiguousLowercaseReading) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/allow_ambiguous", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  auto candidates = Query(*engine, "woyongwan");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("我用完", candidates[0]->text());
+  EXPECT_EQ("我用WAN", candidates[1]->text());
+}
+
+TEST_F(RimeEnglishCompositionTest, EnglishLookupKeepsItsPrismInDoublePinyin) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(config->SetString("translator/prism", "$double"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  const auto candidates = Query(*engine, "woyslinuxklfa");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用Linux开发", candidates.front()->text());
+  EXPECT_EQ("mixed_sentence", candidates.front()->type());
+  EXPECT_EQ("wo ys linux kl fa", candidates.front()->preedit());
+}
+
+TEST_F(RimeEnglishCompositionTest, EnglishHeaderCompilesLetterCodes) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  ConfigureEnglish(*config);
+  ASSERT_TRUE(config->SetBool("translator/enable_completion", true));
+  ASSERT_TRUE(config->SetString("translator/confirm_suffix", "/"));
+  ASSERT_TRUE(
+      config->SetString("translator/user_dict", "composition_english_learn"));
+  ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* dictionaries = Dictionary::Require("dictionary");
+  ASSERT_TRUE(dictionaries);
+  the<Dictionary> dictionary(
+      dictionaries->Create(Ticket(engine.get(), "translator")));
+  ASSERT_TRUE(dictionary && dictionary->Load());
+  EXPECT_TRUE(dictionary->uses_english_codes());
+  EXPECT_TRUE(dictionary->prism()->HasKey("h"));
+  EXPECT_FALSE(dictionary->prism()->HasKey("hello"));
+  ReverseDb inverse(path{"composition_latin.reverse.bin"});
+  ASSERT_TRUE(inverse.Load());
+  string reversed;
+  EXPECT_TRUE(inverse.Lookup("hello", &reversed));
+  EXPECT_EQ("hello", reversed);
+
+  DictEntryIterator all_completions;
+  DictEntryIterator first_page;
+  const string prefix_code = "h";
+  const hash_set<string> blacklist{"how"};
+  ASSERT_GT(dictionary->LookupWords(&all_completions, prefix_code, true, 0,
+                                    &blacklist),
+            1);
+  ASSERT_EQ(
+      dictionary->LookupWords(&first_page, prefix_code, true, 1, &blacklist),
+      1);
+  EXPECT_EQ(first_page.Peek()->text, all_completions.Peek()->text);
+  EXPECT_NE(first_page.Peek()->text, "how");
+
+  auto candidates = Query(*engine, "hello");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("hello", candidates.front()->text());
+  EXPECT_EQ("hello", candidates.front()->preedit());
+  auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(phrase);
+  vector<string> code;
+  ASSERT_TRUE(dictionary->Decode(phrase->code(), &code));
+  EXPECT_EQ((vector<string>{"h", "e", "l", "l", "o"}), code);
+
+  candidates = Query(*engine, "HELLO");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("HELLO", candidates.front()->text());
+  EXPECT_EQ("HELLO", candidates.front()->preedit());
+
+  candidates = Query(*engine, "ilike");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("I like", candidates.front()->text());
+  EXPECT_EQ("i like", candidates.front()->preedit());
+
+  for (const string prefix : {"h", "he", "hel", "hel'"}) {
+    SCOPED_TRACE(prefix);
+    candidates = Query(*engine, prefix);
+    EXPECT_FALSE(Contains(candidates, "hello"));
+    EXPECT_TRUE(std::none_of(candidates.begin(), candidates.end(),
+                             [](const auto& candidate) {
+                               return candidate->type() == "english_completion";
+                             }));
+  }
+  EXPECT_TRUE(Contains(Query(*engine, "am"), "am"));
+  EXPECT_FALSE(Contains(Query(*engine, "accountf"), "account for"));
+  EXPECT_FALSE(Contains(Query(*engine, "accountfo"), "account for"));
+  EXPECT_TRUE(Contains(Query(*engine, "accountfor"), "account for"));
+  EXPECT_FALSE(Contains(Query(*engine, "linuxker"), "Linux kernel"));
+  EXPECT_TRUE(Contains(Query(*engine, "linuxkern"), "Linux kernel"));
+  EXPECT_TRUE(Contains(Query(*engine, "hello/"), "hello"));
+  EXPECT_FALSE(Contains(Query(*engine, "he/llo"), "hello"));
+  EXPECT_FALSE(Contains(Query(*engine, "hell/"), "hello"));
+
+  candidates = Query(*engine, "hell");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("hell", candidates.front()->text());
+  auto completion = std::find_if(
+      candidates.begin(), candidates.end(),
+      [](const auto& candidate) { return candidate->text() == "hello"; });
+  ASSERT_NE(candidates.end(), completion);
+  EXPECT_EQ("english_completion", (*completion)->type());
+  ASSERT_TRUE(engine->context()->Highlight(completion - candidates.begin()));
+  ASSERT_TRUE(engine->context()->Commit());
+  candidates = Query(*engine, "hello");
+  ASSERT_FALSE(candidates.empty());
+  auto learned = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(learned);
+  EXPECT_EQ("user_table", learned->type());
+  EXPECT_EQ("hello ", learned->entry().custom_code);
+}
+
+TEST_F(RimeEnglishCompositionTest, SharesLearnedCodesAcrossKeyLayouts) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  ConfigureEnglish(*config);
+  ASSERT_TRUE(config->SetString("translator/prism", "$shared"));
+  ASSERT_TRUE(config->SetBool("translator/enable_completion", true));
+  ASSERT_TRUE(
+      config->SetString("translator/user_dict", "composition_english_learn"));
+  ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto candidates = Query(*engine, "gello");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("hello", candidates.front()->text());
+  ASSERT_TRUE(engine->context()->Commit());
+
+  candidates = Query(*engine, "gello");
+  ASSERT_FALSE(candidates.empty());
+  auto learned = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(learned);
+  EXPECT_EQ("user_table", learned->type());
+  EXPECT_EQ("hello ", learned->entry().custom_code);
+
+  candidates = Query(*engine, "gell");
+  const auto completion = std::find_if(
+      candidates.begin(), candidates.end(),
+      [](const auto& candidate) { return candidate->text() == "hello"; });
+  ASSERT_NE(candidates.end(), completion);
+  const auto predicted =
+      As<Phrase>(Candidate::GetGenuineCandidate(*completion));
+  ASSERT_TRUE(predicted);
+  EXPECT_EQ("hello ", predicted->entry().custom_code);
+  EXPECT_EQ("english_completion", (*completion)->type());
+
+  config = ReadConfig();
+  ConfigureEnglish(*config);
+  ASSERT_TRUE(
+      config->SetString("translator/user_dict", "composition_english_learn"));
+  ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  EXPECT_FALSE(Contains(Query(*engine, "gello"), "hello"));
+  candidates = Query(*engine, "hello");
+  ASSERT_FALSE(candidates.empty());
+  learned = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(learned);
+  EXPECT_EQ("user_table", learned->type());
+  EXPECT_EQ("hello ", learned->entry().custom_code);
+}
+
+TEST_F(RimeEnglishCompositionTest, LetterCodesKeepWholeWordsInMixedPreedit) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/enable_completion", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  auto candidates = Query(*engine, "woyonghello");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用hello", candidates.front()->text());
+  EXPECT_EQ("wo yong hello", candidates.front()->preedit());
+
+  EXPECT_FALSE(Contains(Query(*engine, "woyonghowareyo"), "我用how are you"));
+  candidates = Query(*engine, "woyongilikegame");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用I like games", candidates.front()->text());
+  EXPECT_EQ("wo yong i like game", candidates.front()->preedit());
+}
+
+TEST_F(RimeEnglishCompositionTest,
+       ReplacesLooseCharactersAcrossLanguageBoundary) {
+  std::ofstream("composition_aux.yaml") << "蝎\ti\n";
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto config = ReadConfig();
+  ASSERT_TRUE(config->SetString("translator/prism", "$double"));
+  ASSERT_TRUE(config->SetString("translator/aux", "composition_aux"));
+  ASSERT_TRUE(config->SetString("translator/direct_aux_mode", "char"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+
+  auto candidates = Query(*engine, "linuxxits");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("狸奴蝎同", candidates.front()->text());
+
+  engine->context()->set_option("english", true);
+  candidates = Query(*engine, "linuxxits");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("Linux系统", candidates.front()->text());
+  EXPECT_EQ("linux xi ts", candidates.front()->preedit());
+  EXPECT_FALSE(Contains(candidates, "狸奴蝎同"));
+  EXPECT_TRUE(Contains(candidates, "狸奴"));
+}
+
+TEST_F(RimeEnglishCompositionTest, EnglishPhraseAndWholeWordBothRemain) {
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto candidates = Query(*engine, "iam");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("I am", candidates.front()->text());
+  EXPECT_EQ("english_sentence", candidates.front()->type());
+  EXPECT_TRUE(Contains(candidates, "IAM"));
+  candidates = Query(*engine, "IAM");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("IAM", candidates.front()->text());
+  EXPECT_EQ("english", candidates.front()->type());
+  candidates = Query(*engine, "i'am");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("I am", candidates.front()->text());
+  EXPECT_EQ(4, candidates.front()->end());
+}
+
+TEST_F(RimeEnglishCompositionTest, FullEnglishWordsCompeteByWeight) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/enable_completion", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  auto candidates = Query(*engine, "evo");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("EVO", candidates[0]->text());
+  EXPECT_EQ("english", candidates[0]->type());
+  EXPECT_TRUE(As<Phrase>(Candidate::GetGenuineCandidate(candidates[0])));
+  EXPECT_EQ("喔", candidates[1]->text());
+
+  candidates = Query(*engine, "wan");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("完", candidates[0]->text());
+  EXPECT_EQ("WAN", candidates[1]->text());
+
+  candidates = Query(*engine, "ev");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("饿", candidates[0]->text());
+  EXPECT_FALSE(Contains(candidates, "EVO"));
+
+  candidates = Query(*engine, "linu");
+  const auto completion = std::find_if(
+      candidates.begin(), candidates.end(),
+      [](const auto& candidate) { return candidate->text() == "Linux"; });
+  ASSERT_NE(candidates.end(), completion);
+  EXPECT_EQ("english_completion", (*completion)->type());
+
+  candidates = Query(*engine, "hello");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("hello", candidates.front()->text());
+  EXPECT_FALSE(Contains(candidates, "hell哦"));
+  EXPECT_FALSE(Contains(Query(*engine, "woyongw"), "我拥gw"));
+}
+
+TEST_F(RimeEnglishCompositionTest,
+       FirstChineseWordMarginKeepsOtherEnglishRanks) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(config->SetDouble(
+      "translator/mixed_english/first_chinese_word_margin", 0.34));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  auto candidates = Query(*engine, "way");
+  ASSERT_GE(candidates.size(), 3);
+  EXPECT_EQ("蛙泳", candidates[0]->text());
+  EXPECT_EQ("way", candidates[1]->text());
+  EXPECT_EQ("瓦窑", candidates[2]->text());
+  EXPECT_FALSE(Contains(candidates, "ways"));
+  engine->context()->set_option("english", false);
+  const auto chinese_only = Query(*engine, "way");
+  vector<string> chinese;
+  for (const auto& candidate : candidates) {
+    if (candidate->type() != "english")
+      chinese.push_back(candidate->text());
+  }
+  vector<string> expected;
+  for (const auto& candidate : chinese_only)
+    expected.push_back(candidate->text());
+  EXPECT_EQ(expected, chinese);
+  engine->context()->set_option("english", true);
+
+  candidates = Query(*engine, "ways");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("蛙泳", candidates[0]->text());
+  EXPECT_EQ("ways", candidates[1]->text());
+
+  candidates = Query(*engine, "hello");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("hello", candidates.front()->text());
+  EXPECT_FALSE(Contains(candidates, "贺咯"));
+  EXPECT_TRUE(Contains(candidates, "贺"));
+
+  candidates = Query(*engine, "woyonglinux");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用Linux", candidates.front()->text());
+}
+
+TEST_F(RimeEnglishCompositionTest,
+       UsesTheFullEnglishRunAcrossAmbiguousChineseBoundaries) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/enable_completion", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  auto candidates = Query(*engine, "ilike");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("I like", candidates.front()->text());
+  EXPECT_EQ("i like", candidates.front()->preedit());
+  EXPECT_FALSE(Contains(candidates, "I Li可"));
+
+  candidates = Query(*engine, "howareyou");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("how are you", candidates.front()->text());
+
+  candidates = Query(*engine, "howareyo");
+  EXPECT_FALSE(Contains(candidates, "how are you"));
+
+  candidates = Query(*engine, "woyonghowareyo");
+  EXPECT_FALSE(Contains(candidates, "我用how are you"));
+
+  candidates = Query(*engine, "woyongilikegame");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用I like games", candidates.front()->text());
+  EXPECT_EQ("wo yong i like game", candidates.front()->preedit());
+
+  candidates = Query(*engine, "woyonglinux");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("wo yong linux", candidates.front()->preedit());
+  EXPECT_FALSE(Contains(candidates, "我用嶙峋"));
+
+  engine->context()->set_option("english", false);
+  candidates = Query(*engine, "woyonghowareyo");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用或哇热哟", candidates.front()->text());
+  EXPECT_TRUE(Contains(Query(*engine, "woyonglinux"), "我用嶙峋"));
+}
+
+TEST_F(RimeEnglishCompositionTest,
+       LearnsEnglishWordsFromSelectedMixedSentence) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetString("translator/user_dict", "composition_chinese_learn"));
+  ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+  ASSERT_TRUE(config->SetString("translator/mixed_english/user_dict",
+                                "composition_english_learn"));
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/user_dict_mode", "auto"));
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/enable_completion", true));
+  ASSERT_TRUE(config->SetString("translator/mixed_english/trigger", "\\"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  auto candidates = Query(*engine, "woyonglinuxkaifa");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("我用Linux开发", candidates.front()->text());
+  context->Commit();
+
+  candidates = Query(*engine, "woyong");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用", candidates.front()->text());
+  EXPECT_EQ("user_phrase_auto", candidates.front()->type());
+
+  candidates = Query(*engine, "linux");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("Linux", candidates.front()->text());
+  auto learned = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(learned);
+  EXPECT_EQ("linux ", learned->entry().custom_code);
+  EXPECT_EQ("user_table", learned->type());
+
+  candidates = Query(*engine, "woyongilikegame");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("我用I like games", candidates.front()->text());
+  ASSERT_TRUE(context->Commit());
+
+  candidates = Query(*engine, "games");
+  ASSERT_FALSE(candidates.empty());
+  learned = As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(learned);
+  EXPECT_EQ("games ", learned->entry().custom_code);
+  EXPECT_EQ("user_table", learned->type());
+
+  candidates = Query(*engine, "Qzrynthar\\\\");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("english_literal", candidates.front()->type());
+  ASSERT_TRUE(context->Commit());
+  candidates = Query(*engine, "woyongilikeqzryntha");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用I like Qzrynthar", candidates.front()->text());
+  EXPECT_EQ("wo yong i like qzryntha", candidates.front()->preedit());
+
+  context->set_option("private_mode", true);
+  candidates = Query(*engine, "niiam");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("你I am", candidates.front()->text());
+  context->Commit();
+  context->set_option("private_mode", false);
+  candidates = Query(*engine, "am");
+  ASSERT_FALSE(candidates.empty());
+  const auto before =
+      As<Phrase>(Candidate::GetGenuineCandidate(candidates.front()));
+  ASSERT_TRUE(before);
+  EXPECT_EQ("table", before->type());
+
+  context->Commit();
+  candidates = Query(*engine, "am");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("user_table",
+            Candidate::GetGenuineCandidate(candidates.front())->type());
+  ASSERT_TRUE(context->DeleteCandidate(0));
+  candidates = Query(*engine, "am");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("table",
+            Candidate::GetGenuineCandidate(candidates.front())->type());
+}
+
+TEST_F(RimeEnglishCompositionTest, ExplicitEnglishWordIsReusedInMixedInput) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(config->SetInt("translator/max_word_length", 7));
+  ASSERT_TRUE(config->SetString("translator/mixed_english/user_dict",
+                                "composition_english_learn"));
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/user_dict_mode", "manual"));
+  ASSERT_TRUE(config->SetString("translator/mixed_english/trigger", "\\"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  auto candidates = Query(*engine, "Neologism\\\\");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("Neologism", candidates.front()->text());
+  EXPECT_EQ("english_literal", candidates.front()->type());
+  context->Commit();
+  candidates = Query(*engine, "neologism");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("Neologism", candidates.front()->text());
+  candidates = Query(*engine, "woyongneologism");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我用Neologism", candidates.front()->text());
+}
+
+TEST_F(RimeEnglishCompositionTest, EnglishSpacingUsesTheCommittedContext) {
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  ASSERT_TRUE(config->SetString("translator/english_spacing", "smart"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  const auto candidates = Query(*engine, "linux");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("Linux", candidates.front()->text());
+  engine->context()->Commit();
+  auto next = Query(*engine, "am");
+  ASSERT_FALSE(next.empty());
+  EXPECT_EQ(" am", next.front()->text());
+  engine->context()->Clear();
+  engine->ProcessKey(KeyEvent(XK_space, 0));
+  next = Query(*engine, "am");
+  ASSERT_FALSE(next.empty());
+  EXPECT_EQ("am", next.front()->text());
+}

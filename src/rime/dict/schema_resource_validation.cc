@@ -164,25 +164,43 @@ string Prescription(const an<ConfigItem>& item) {
 
 }  // namespace
 
+vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config) {
+  vector<NativeTranslatorBinding> bindings;
+  auto translators = config->GetList("engine/translators");
+  if (!translators)
+    return bindings;
+  for (const auto& entry : *translators) {
+    Ticket ticket(nullptr, "translator", Prescription(entry));
+    const bool script = ticket.klass == "script_translator" ||
+                        ticket.klass == "r10n_translator";
+    const bool english = ticket.klass == "english_translator";
+    const bool reverse = ticket.klass == "reverse_lookup_translator";
+    if (!script && !english && !reverse && ticket.klass != "table_translator")
+      continue;
+    if (reverse && ticket.name_space == "translator")
+      ticket.name_space = "reverse_lookup";
+    auto ns = std::move(ticket.name_space);
+    bindings.push_back({ns, !reverse});
+    if (script) {
+      ns += "/mixed_english";
+      if (!config->GetItem(ns + "/dictionary"))
+        continue;
+      bindings.push_back({ns, true});
+    }
+    if ((english || script) && config->GetItem(ns + "/literal/dictionary"))
+      bindings.push_back({ns + "/literal", false});
+  }
+  return bindings;
+}
+
 bool ValidateSchemaResources(Config* config) {
   Settings settings;
   if (!SettingGroupConfig::LoadGroups(config, &settings))
     return false;
-  auto translators = config->GetList("engine/translators");
-  if (translators) {
-    for (const auto& entry : *translators) {
-      Ticket ticket(nullptr, "translator", Prescription(entry));
-      if (ticket.klass != "script_translator" &&
-          ticket.klass != "r10n_translator" &&
-          ticket.klass != "table_translator" &&
-          ticket.klass != "reverse_lookup_translator")
-        continue;
-      const string ns = ticket.klass == "reverse_lookup_translator" &&
-                                ticket.name_space == "translator"
-                            ? "reverse_lookup"
-                            : ticket.name_space;
-      if (!ValidateTranslator(config, settings, ns)) {
-        LOG(ERROR) << "invalid resource binding in " << ns;
+  if (config->GetList("engine/translators")) {
+    for (const auto& binding : GetNativeTranslatorBindings(config)) {
+      if (!ValidateTranslator(config, settings, binding.name_space)) {
+        LOG(ERROR) << "invalid resource binding in " << binding.name_space;
         return false;
       }
     }

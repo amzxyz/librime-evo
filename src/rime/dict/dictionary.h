@@ -160,6 +160,11 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   RIME_DLL bool Decode(const Code& code, vector<string>* result);
   bool Contains(const Code& code, const string& text);
   void LookupCharacters(SyllableId id, set<string>* result);
+  bool uses_english_codes() const;
+  void BuildEnglishCodeGraph(const string& input,
+                             const string& delimiters,
+                             SyllableGraph* graph,
+                             bool allow_inner_starts = false);
 
   const string& name() const { return name_; }
   RIME_DLL bool loaded() const;

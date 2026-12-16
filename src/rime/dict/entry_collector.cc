@@ -96,6 +96,7 @@ void EntryCollector::SetFallbackLookup(
 }
 
 void EntryCollector::Configure(DictSettings* settings) {
+  use_english_codes_ = settings->uses_english_codes();
   if (settings->use_preset_vocabulary()) {
     LoadPresetVocabulary(settings);
   }
@@ -177,6 +178,8 @@ void EntryCollector::Collect(const path& dict_file) {
       collection.emplace(row.text);
     if (!row.code.empty()) {
       CreateEntryImpl(row.text, row.code, row.weight);
+    } else if (use_english_codes_) {
+      CreateEntryImpl(row.text, row.text, row.weight);
     } else {
       encode_queue.emplace(row.text, row.weight);
     }
@@ -232,12 +235,33 @@ void EntryCollector::CreateEntry(std::string_view word,
   CreateEntryImpl(word, code_str, weight_str);
 }
 
+static string EncodeEnglishCode(std::string_view code) {
+  string result;
+  result.reserve(code.size() * 2);
+  std::string_view part;
+  for (SyllableIterator it(code); it.Next(&part);) {
+    // Keep spellings with punctuation or digits available as a single unit.
+    const bool letters = std::all_of(part.begin(), part.end(), [](char key) {
+      return (key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z');
+    });
+    if (!result.empty())
+      result += ' ';
+    for (size_t i = 0; i < part.size(); ++i) {
+      if (letters && i)
+        result += ' ';
+      const char key = part[i];
+      result += key >= 'A' && key <= 'Z' ? key + ('a' - 'A') : key;
+    }
+  }
+  return result;
+}
+
 void EntryCollector::CreateEntryImpl(std::string_view word,
                                      std::string_view code_str,
                                      std::string_view weight_str) {
   RawDictEntry e;
   e.text.assign(word);
-  e.code.assign(code_str);
+  e.code = use_english_codes_ ? EncodeEnglishCode(code_str) : string(code_str);
   e.weight = 0.0;
   bool scaled = !weight_str.empty() && weight_str.back() == '%';
   if ((weight_str.empty() || scaled) && preset_vocabulary) {
@@ -269,7 +293,7 @@ void EntryCollector::CreateEntryImpl(std::string_view word,
   size_t num_syllables = 0;
   std::string_view s;
   string syllable;
-  for (SyllableIterator it(code_str); it.Next(&s);) {
+  for (SyllableIterator it(e.code); it.Next(&s);) {
     ++num_syllables;
     // Reuse one buffer so the short syllables stay in its SSO storage.
     syllable.assign(s);
@@ -308,7 +332,7 @@ void EntryCollector::DeduplicateEntries() {
 
   for (size_t i = 0; i < entries.size(); ++i) {
     const auto& entry = entries[i];
-    if (!IsSingleSyllableCode(entry.code)) {
+    if (!use_english_codes_ && !IsSingleSyllableCode(entry.code)) {
       continue;
     }
     if (!seen.insert(EntryKey{&entry}).second) {

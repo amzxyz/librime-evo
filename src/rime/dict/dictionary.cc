@@ -6,6 +6,7 @@
 //
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <rime/algo/syllabifier.h>
 #include <rime/common.h>
 #include <rime/context.h>
@@ -624,14 +625,112 @@ bool Dictionary::SetPrism(const string& name) {
   return true;
 }
 
-static void collect_table_entries(Table* table,
-                                  const TableQueryResult& result,
-                                  DictEntryCollector* collector,
-                                  const SyllableGraph& syllable_graph,
-                                  bool predict_word,
-                                  double initial_credibility,
-                                  size_t* last_dependency = nullptr,
-                                  size_t required_end = 0) {
+namespace {
+
+class EnglishCompletions {
+ public:
+  EnglishCompletions(const Prism& prism,
+                     const hash_set<string>* blacklist,
+                     size_t limit)
+      : prism_(prism), blacklist_(blacklist), limit_(limit) {}
+
+  void AddPrefix(Table* table, TablePrefixMatch& match, double credibility) {
+    auto& words = match.entries;
+    const size_t min_code_size =
+        words.index_code().size() + (words.extra_code() != nullptr);
+    if (HasShorterSuffixes(min_code_size - match.matched_code_size))
+      return;
+    do {
+      Add(table, words, match.matched_code_size,
+          credibility + words.credibility(), words.quality_len());
+    } while (words.Next());
+  }
+
+  void Add(Table* table,
+           const TableAccessor& words,
+           size_t matching_size,
+           double credibility,
+           double quality) {
+    const auto* tail = words.extra_code();
+    const auto min_suffix_size =
+        words.index_code().size() + (tail ? tail->size : 0) - matching_size;
+    // Every remaining code unit uses at least one byte. Most long words
+    // lose on suffix length without decoding or allocating a full code.
+    if (HasShorterSuffixes(min_suffix_size))
+      return;
+    const bool full = limit_ && entries_.size() == limit_;
+    if (full) {
+      const auto& worst = entries_.front();
+      const auto weight = credibility + words.entry()->weight;
+      if (min_suffix_size == worst.remaining_code.size() &&
+          words.abbreviated_auxiliary() == worst.abbreviated_auxiliary &&
+          weight <= worst.credibility + worst.entries[0].weight) {
+        return;
+      }
+    }
+    if (blacklist_ && !blacklist_->empty() &&
+        blacklist_->contains(table->GetEntryText(*words.entry()))) {
+      return;
+    }
+    dictionary::Chunk chunk{table,
+                            words.code(),
+                            words.entry(),
+                            matching_size,
+                            credibility,
+                            quality,
+                            words.abbreviated_auxiliary()};
+    for (size_t i = matching_size; i < chunk.code.size(); ++i)
+      chunk.remaining_code += prism_.GetSyllableById(chunk.code[i]);
+    chunk.order = next_order_++;
+    if (full) {
+      if (!Better(chunk, entries_.front()))
+        return;
+      std::pop_heap(entries_.begin(), entries_.end(), Better);
+      entries_.pop_back();
+    }
+    entries_.push_back(std::move(chunk));
+    if (limit_)
+      std::push_heap(entries_.begin(), entries_.end(), Better);
+  }
+
+  void AddTo(DictEntryIterator& result) {
+    if (limit_) {
+      std::sort(entries_.begin(), entries_.end(),
+                [](const auto& a, const auto& b) { return a.order < b.order; });
+    }
+    for (auto& entry : entries_)
+      result.AddChunk(std::move(entry));
+  }
+
+ private:
+  bool HasShorterSuffixes(size_t size) const {
+    return limit_ && entries_.size() == limit_ &&
+           size > entries_.front().remaining_code.size();
+  }
+
+  static bool Better(const dictionary::Chunk& a, const dictionary::Chunk& b) {
+    return dictionary::chunk_visited_later(b, a);
+  }
+
+  const Prism& prism_;
+  const hash_set<string>* blacklist_;
+  const size_t limit_;
+  size_t next_order_ = 0;
+  vector<dictionary::Chunk> entries_;
+};
+
+}  // namespace
+
+static void collect_table_entries(
+    Table* table,
+    const TableQueryResult& result,
+    DictEntryCollector* collector,
+    const SyllableGraph& syllable_graph,
+    bool predict_word,
+    double initial_credibility,
+    size_t* last_dependency = nullptr,
+    size_t required_end = 0,
+    EnglishCompletions* english_completions = nullptr) {
   // copy result
   for (const auto& v : result) {
     size_t end_pos = v.first;
@@ -648,9 +747,13 @@ static void collect_table_entries(Table* table,
                 (required_end && match.end_pos != required_end))
               continue;
             size_t matching_code_size = a.index_code().size() + match.depth;
-            (*collector)[match.end_pos].AddChunk({table, a.code(), a.entry(),
-                                                  matching_code_size, cr, 0.0,
-                                                  a.abbreviated_auxiliary()});
+            if (english_completions && match.depth < a.extra_code()->size) {
+              english_completions->Add(table, a, matching_code_size, cr, 0.0);
+            } else {
+              (*collector)[match.end_pos].AddChunk({table, a.code(), a.entry(),
+                                                    matching_code_size, cr, 0.,
+                                                    a.abbreviated_auxiliary()});
+            }
             continue;
           }
           const Code code = a.code();
@@ -735,6 +838,44 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                 initial_credibility, 0);
 }
 
+static an<DictEntryCollector> lookup_tables(
+    const vector<of<Table>>& tables,
+    const vector<SyllableIdMap>& code_maps,
+    const SyllableGraph& syllable_graph,
+    size_t start_pos,
+    const hash_set<string>* blacklist,
+    bool predict_word,
+    double initial_credibility,
+    size_t required_end,
+    const Prism* english_completion,
+    size_t completion_limit = 0) {
+  auto collector = New<DictEntryCollector>();
+  std::optional<EnglishCompletions> ranked_completions;
+  if (english_completion)
+    ranked_completions.emplace(*english_completion, blacklist,
+                               completion_limit);
+  for (size_t i = 0; i < tables.size(); ++i) {
+    const auto& table = tables[i];
+    if (!table->IsOpen())
+      continue;
+    TableQueryResult result;
+    vector<TablePrefixMatch> completions;
+    if (table->Query(syllable_graph, start_pos, &result, &code_maps[i], nullptr,
+                     required_end,
+                     english_completion ? &completions : nullptr)) {
+      collect_table_entries(
+          table.get(), result, collector.get(), syllable_graph, predict_word,
+          initial_credibility, nullptr, required_end,
+          ranked_completions ? &*ranked_completions : nullptr);
+    }
+    for (auto& match : completions)
+      ranked_completions->AddPrefix(table.get(), match, initial_credibility);
+  }
+  if (ranked_completions)
+    ranked_completions->AddTo((*collector)[syllable_graph.interpreted_length]);
+  return finish_lookup(std::move(collector), blacklist);
+}
+
 an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                                           size_t start_pos,
                                           const hash_set<string>* blacklist,
@@ -743,20 +884,15 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                                           size_t required_end) {
   if (!loaded())
     return nullptr;
-  auto collector = New<DictEntryCollector>();
-  for (size_t i = 0; i < tables_.size(); ++i) {
-    const auto& table = tables_[i];
-    if (!table->IsOpen())
-      continue;
-    TableQueryResult result;
-    if (table->Query(syllable_graph, start_pos, &result, &code_maps_[i],
-                     nullptr, required_end)) {
-      collect_table_entries(table.get(), result, collector.get(),
-                            syllable_graph, predict_word, initial_credibility,
-                            nullptr, required_end);
-    }
-  }
-  return finish_lookup(std::move(collector), blacklist);
+  const auto* english_completion =
+      predict_word && uses_english_codes() &&
+              (!required_end ||
+               required_end == syllable_graph.interpreted_length)
+          ? prism_.get()
+          : nullptr;
+  return lookup_tables(tables_, code_maps_, syllable_graph, start_pos,
+                       blacklist, predict_word, initial_credibility,
+                       required_end, english_completion);
 }
 
 struct Dictionary::LookupCache::State {
@@ -951,6 +1087,24 @@ const prism::CodeChoiceLayer* Dictionary::QueryCodeChoiceLayer(
   return unprepared_layer;
 }
 
+bool Dictionary::uses_english_codes() const {
+  return !tables_.empty() && tables_.front()->uses_english_codes();
+}
+
+void Dictionary::BuildEnglishCodeGraph(const string& input,
+                                       const string& delimiters,
+                                       SyllableGraph* graph,
+                                       bool allow_inner_starts) {
+  Syllabifier syllabifier(delimiters, false, true);
+  WordBoundaryProvider starts;
+  if (allow_inner_starts) {
+    // Allow the first English word to begin after any Chinese or opaque span.
+    starts = [](size_t pos, vector<size_t>* ends) { ends->push_back(pos + 1); };
+  }
+  syllabifier.BuildSyllableGraph(input, *prism_, graph, spelling_view(), false,
+                                 kNormalSpelling, starts);
+}
+
 size_t Dictionary::LookupWords(DictEntryIterator* result,
                                const string& str_code,
                                bool predictive,
@@ -968,6 +1122,39 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
   DLOG(INFO) << "lookup: " << str_code;
   if (!loaded())
     return 0;
+  if (uses_english_codes()) {
+    string input(str_code);
+    for (auto& key : input) {
+      if (key >= 'A' && key <= 'Z')
+        key += 'a' - 'A';
+    }
+    SyllableGraph graph;
+    BuildEnglishCodeGraph(input, "", &graph);
+    if (graph.interpreted_length != str_code.size())
+      return 0;
+    auto found =
+        lookup_tables(tables_, code_maps_, graph, 0, blacklist, predictive, 0.0,
+                      str_code.size(), predictive ? prism_.get() : nullptr,
+                      expand_search_limit);
+    if (!found)
+      return 0;
+    auto match = found->find(str_code.size());
+    if (match == found->end())
+      return 0;
+    if (!predictive || expand_search_limit == 0) {
+      *result = std::move(match->second);
+      return result->entry_count();
+    }
+    vector<an<DictEntry>> entries;
+    for (auto& words = match->second;
+         entries.size() < expand_search_limit && !words.exhausted();
+         words.Next()) {
+      entries.push_back(words.Peek());
+    }
+    const auto count = entries.size();
+    *result = DictEntryIterator(std::move(entries));
+    return count;
+  }
   const auto* view = spelling_view();
   vector<Prism::Match> keys;
   if (predictive) {

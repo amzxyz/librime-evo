@@ -75,6 +75,11 @@ string DictSettings::sort_order() {
   return (*this)["sort"].ToString();
 }
 
+bool DictSettings::uses_english_codes() {
+  string type;
+  return GetString("code_type", &type) && type == "english";
+}
+
 bool DictSettings::use_preset_vocabulary() {
   return (*this)["use_preset_vocabulary"].ToBool() ||
          (*this)["vocabulary"].IsValue();

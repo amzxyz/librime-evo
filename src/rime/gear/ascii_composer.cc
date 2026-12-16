@@ -60,7 +60,7 @@ AsciiComposer::AsciiComposer(const Ticket& ticket)
     update_connection_ = ctx->update_notifier().connect(
         [this](Context* ctx) { OnContextUpdate(ctx); });
     commit_connection_ =
-        ctx->commit_notifier().connect([this](Context* ctx) { OnCommit(ctx); });
+        ctx->commit_notifier().connect([this](Context*) { ClearRawInput(); });
   }
 }
 
@@ -82,15 +82,19 @@ void AsciiComposer::ResetModifierState() {
       super_key_pressed_ = false;
 }
 
+void AsciiComposer::ClearRawInput() {
+  raw_keys_.clear();
+  cached_input_.clear();
+  cached_raw_keys_.clear();
+}
+
 void AsciiComposer::CommitAndReset(const string& text) {
   Context* ctx = engine_->context();
   is_inline_ascii_ = false;
 
   engine_->CommitText(text);
   ctx->Clear();
-  raw_keys_.clear();
-  cached_input_.clear();
-  cached_raw_keys_.clear();
+  ClearRawInput();
   ResetModifierState();
   if (ctx->get_option("ascii_mode")) {
     ctx->set_option("ascii_mode", false);
@@ -479,25 +483,16 @@ void AsciiComposer::TransitInlineAscii(Context* ctx, bool entering_ascii) {
 }
 
 void AsciiComposer::OnContextUpdate(Context* ctx) {
-  // 若不是臨時西文，一概無視
-  if (!is_inline_ascii_) {
+  if (!ctx->input().empty())
     return;
-  }
 
-  // 臨時西文結束時，收尾復位
-  if (!ctx->IsComposing()) {
+  // A client can clear the input without committing through this processor.
+  ClearRawInput();
+  ResetModifierState();
+  if (is_inline_ascii_) {
     is_inline_ascii_ = false;
-    cached_input_.clear();
-    cached_raw_keys_.clear();
     ctx->set_option("ascii_mode", false);
   }
-}
-
-void AsciiComposer::OnCommit(Context* /*ctx*/) {
-  // 上屏結算時，物理賬本歸零
-  raw_keys_.clear();
-  cached_input_.clear();
-  cached_raw_keys_.clear();
 }
 
 }  // namespace rime

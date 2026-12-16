@@ -5,6 +5,7 @@
 // 2011-10-30 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <charconv>
 #include <climits>
@@ -477,6 +478,147 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
   return collect(&state.query_result);
 }
 
+namespace {
+
+vector<string> CompactWordSpellings(const Table* table,
+                                    Prism* prism,
+                                    std::string_view input) {
+  if (!table || !table->uses_english_codes() || !prism || input.empty())
+    return {};
+  std::array<string, 26> spellings;
+  vector<string> result;
+  result.reserve(input.size());
+  bool has_aliases = false;
+  for (char key : input) {
+    if (key < 'a' || key > 'z') {
+      result.emplace_back(1, key);
+      continue;
+    }
+    auto& choices = spellings[key - 'a'];
+    if (choices.empty()) {
+      choices += key;
+      int value;
+      if (prism->GetValue(std::string_view(&key, 1), &value)) {
+        for (auto spelling = prism->QuerySpelling(value); !spelling.exhausted();
+             spelling.Next()) {
+          const auto& props = spelling.properties();
+          if (props.type != kNormalSpelling || props.is_correction)
+            continue;
+          const auto unit = prism->GetSyllableById(spelling.syllable_id());
+          if (unit.size() == 1 && unit.front() >= 'a' && unit.front() <= 'z')
+            choices += unit.front();
+        }
+      }
+      std::sort(choices.begin(), choices.end());
+      choices.erase(std::unique(choices.begin(), choices.end()), choices.end());
+    }
+    has_aliases |= choices.size() > 1;
+    result.push_back(choices);
+  }
+  if (!has_aliases)
+    return {};
+  return result;
+}
+
+// Traverse only the mapped prefixes present in the committed UserDB. This
+// keeps shared-key spellings out of storage and avoids enumerating their full
+// Cartesian product. The literal typed spelling remains a valid user code.
+class CompactWordSearch {
+ public:
+  CompactWordSearch(Db& db,
+                    TickCount tick,
+                    bool automatic,
+                    const vector<string>& spellings,
+                    bool all_prefixes,
+                    bool predictive,
+                    std::string_view after = {},
+                    size_t limit = 0)
+      : cursor_(db.Query("")),
+        tick_(tick == std::numeric_limits<TickCount>::max() ? tick : tick + 1),
+        automatic_(automatic),
+        spellings_(spellings),
+        all_prefixes_(all_prefixes),
+        predictive_(predictive),
+        after_(after),
+        limit_(limit) {
+    if (cursor_ && !cursor_->exhausted())
+      Visit(0);
+  }
+
+  UserDictEntryCollector entries;
+  size_t exact_words = 0;
+  string last_completion;
+
+ private:
+  bool Visit(size_t pos) {
+    for (char letter : spellings_[pos]) {
+      prefix_ += letter;
+      if (cursor_->Jump(prefix_) && cursor_->GetNextRecord(&key_, &value_) &&
+          HasPrefix()) {
+        const size_t end = pos + 1;
+        const bool full = end == spellings_.size();
+        if ((all_prefixes_ || full) && Collect(end, full))
+          return true;
+        if (!full && Visit(end))
+          return true;
+      }
+      prefix_.pop_back();
+    }
+    return false;
+  }
+
+  bool HasPrefix() const {
+    return key_.compare(0, prefix_.size(), prefix_) == 0;
+  }
+
+  bool Collect(size_t end, bool full) {
+    do {
+      const bool exact = key_.compare(end, 2, " \t") == 0;
+      if (!exact && (!full || !predictive_))
+        break;
+      if (exact ? !predictive_ || after_.empty() : key_ > after_) {
+        string code;
+        auto entry = UserDictionary::CreateDictEntry(key_, value_, tick_, 1.0,
+                                                     end, &code, automatic_);
+        if (entry) {
+          entry->custom_code = code;
+          if (exact) {
+            if (full)
+              ++exact_words;
+          } else {
+            boost::trim_right(code);
+            if (code.size() <= end)
+              continue;
+            entry->remaining_code_length = code.size() - end;
+            entry->comment = "~" + code.substr(end);
+            last_completion = key_;
+            ++completions_;
+          }
+          entries[end].Add(std::move(entry));
+          if (limit_ && completions_ == limit_)
+            return true;
+        }
+      }
+    } while (cursor_->GetNextRecord(&key_, &value_) && HasPrefix());
+    return false;
+  }
+
+  an<DbAccessor> cursor_;
+  TickCount tick_;
+  bool automatic_;
+  const vector<string>& spellings_;
+  bool all_prefixes_;
+  bool predictive_;
+  std::string_view after_;
+  size_t limit_;
+  size_t completions_ = 0;
+  string prefix_;
+  string key_;
+  string value_;
+};
+
+}  // namespace
+
 size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
                                    const string& input,
                                    bool predictive,
@@ -487,6 +629,34 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
     if (resume_key)
       *resume_key = kEnd;
     return 0;
+  }
+  if (resume_key && *resume_key == kEnd)
+    return 0;
+  if (const auto spellings =
+          CompactWordSpellings(table_.get(), prism_.get(), input);
+      !spellings.empty()) {
+    CompactWordSearch search(
+        *db_, tick(), automatic_learning_enabled(), spellings, false,
+        predictive,
+        resume_key ? std::string_view(*resume_key) : std::string_view{}, limit);
+    auto& entries = search.entries[input.size()].entries();
+    const auto start = result->cache_size();
+    if (search.exact_words && search.exact_words < entries.size()) {
+      std::stable_partition(
+          entries.begin(), entries.end(),
+          [](const auto& entry) { return !entry->remaining_code_length; });
+    }
+    for (auto& entry : entries)
+      result->Add(std::move(entry));
+    if (search.exact_words)
+      result->SortRange(start, search.exact_words);
+    if (resume_key) {
+      // A following predictive page can start at the first completion.
+      *resume_key = !predictive                       ? " "
+                    : !search.last_completion.empty() ? search.last_completion
+                                                      : kEnd;
+    }
+    return entries.size();
   }
   const TickCount current_tick = tick();
   TickCount present_tick = current_tick == std::numeric_limits<TickCount>::max()
@@ -561,6 +731,69 @@ bool UserDictionary::Contains(const DictEntry& entry) {
   return accessor && accessor->GetNextRecord(&key, &value) && key == expected &&
          CreateDictEntry(key, value, tick(), 0.0, 0.0, nullptr,
                          automatic_learning_enabled());
+}
+
+UserDictEntryCollector UserDictionary::LookupWordPrefixes(
+    std::string_view input) {
+  UserDictEntryCollector result;
+  if (!loaded() || input.empty())
+    return result;
+  if (const auto spellings =
+          CompactWordSpellings(table_.get(), prism_.get(), input);
+      !spellings.empty()) {
+    CompactWordSearch search(*db_, tick(), automatic_learning_enabled(),
+                             spellings, true, false);
+    for (auto& [length, entries] : search.entries)
+      entries.SortAll();
+    return std::move(search.entries);
+  }
+  auto cursor = db_->Query(string(input.substr(0, 1)));
+  if (!cursor || cursor->exhausted())
+    return result;
+  const auto current_tick = tick();
+  const auto present_tick =
+      current_tick == std::numeric_limits<TickCount>::max() ? current_tick
+                                                            : current_tick + 1;
+  string prefix;
+  string key;
+  string value;
+  string full_code;
+  for (size_t length = 1; length <= input.size();) {
+    // The space and tab terminate the code. Skip the unrelated spellings
+    // in the same first-letter range instead of enumerating completions.
+    prefix.assign(input.substr(0, length));
+    prefix += " \t";
+    if (!cursor->Jump(prefix) || !cursor->GetNextRecord(&key, &value))
+      break;
+    while (key.compare(0, prefix.size(), prefix) == 0) {
+      if (auto entry =
+              CreateDictEntry(key, value, present_tick, 1.0, length, &full_code,
+                              automatic_learning_enabled())) {
+        entry->custom_code = full_code;
+        result[length].Add(std::move(entry));
+      }
+      if (!cursor->GetNextRecord(&key, &value)) {
+        key.clear();
+        break;
+      }
+    }
+    if (key.empty())
+      break;
+    const auto next_code = std::string_view(key).substr(0, key.find(" \t"));
+    const auto [wanted, found] = std::mismatch(
+        input.begin(), input.end(), next_code.begin(), next_code.end());
+    const size_t common = wanted - input.begin();
+    if (found == next_code.end()) {
+      length = std::max(length + 1, common);
+    } else if (wanted == input.end() || *wanted < *found) {
+      break;  // Every remaining prefix sorts before this entry.
+    } else {
+      length = std::max(length + 1, common + 1);
+    }
+  }
+  for (auto& [length, entries] : result)
+    entries.SortAll();
+  return result;
 }
 
 bool UserDictionary::UpdateEntry(const DictEntry& entry, int commits) {
@@ -666,8 +899,12 @@ bool UserDictionary::GetEntryCode(const DictEntry& entry, string* code) {
   if (!code || !loaded())
     return false;
   *code = entry.custom_code;
-  if (code->empty() && !TranslateCodeToString(entry.code, code))
-    return false;
+  if (code->empty()) {
+    if (!TranslateCodeToString(entry.code, code))
+      return false;
+    if (table_ && table_->uses_english_codes())
+      code->erase(std::remove(code->begin(), code->end(), ' '), code->end());
+  }
   if (code->empty())
     return false;
   if (code->back() != ' ')

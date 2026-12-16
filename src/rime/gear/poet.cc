@@ -282,6 +282,13 @@ bool Poet::HasExactCollocationModel() const {
   return model && model->HasExactCollocationModel();
 }
 
+double Poet::ScoreWord(const string& context,
+                       const string& word,
+                       double weight,
+                       bool is_rear) const {
+  return Grammar::Evaluate(context, word, weight, is_rear, grammar_.get());
+}
+
 namespace {
 
 using SentenceBeam = std::list<Line>;
@@ -394,6 +401,16 @@ bool HasChangedWindow(const string& primary,
 }
 
 }  // namespace
+
+bool Poet::HasExactSentence(const string& text) const {
+  const auto* model =
+      dynamic_cast<const ExactCollocationGrammar*>(grammar_.get());
+  if (!model || !model->HasExactCollocationModel())
+    return false;
+  const auto offsets = TextOffsets(text);
+  const auto length = offsets.size() - 1;
+  return length >= 2 && HasExactWindow(*model, text, offsets, 0, length);
+}
 
 double Poet::CorrectionGain(const string& left,
                             const string& raw_word,

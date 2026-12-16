@@ -21,6 +21,7 @@ class DictSettings : public Config {
   string dict_name();
   string dict_version();
   string sort_order();
+  bool uses_english_codes();
   bool use_preset_vocabulary();
   string vocabulary();
   bool use_rule_based_encoder();
