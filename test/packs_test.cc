@@ -332,6 +332,36 @@ TEST_F(RimePacksTest, UserDictionaryStoresAndQueriesCanonicalSupplementCodes) {
     ASSERT_FALSE(full->second.exhausted());
     EXPECT_EQ(neutral->code, full->second.Peek()->code);
     EXPECT_EQ("好的", full->second.Peek()->text);
+
+    // Two spellings visit the same record via different prefixes. A sibling
+    // must not inherit the first path's quality or credibility.
+    ASSERT_EQ(2u, neutral->code.size());
+    SyllableGraph branches;
+    branches.interpreted_length = 5;
+    EdgeProperties first, second, suffix;
+    first.end_pos = 3;
+    first.type = kNormalSpelling;
+    first.credibility = -0.25;
+    second.end_pos = 1;
+    second.type = kNormalSpelling;
+    second.credibility = -0.5;
+    suffix.end_pos = 5;
+    suffix.type = kNormalSpelling;
+    suffix.credibility = -0.125;
+    branches.indices[0][neutral->code[0]] = {&first, &second};
+    branches.indices[3][neutral->code[1]] = {&suffix};
+    auto short_suffix = suffix;
+    short_suffix.end_pos = 2;
+    branches.indices[1][neutral->code[1]] = {&short_suffix};
+    const auto paths = user.Lookup(branches, 0, 0, 0, -0.75);
+    ASSERT_TRUE(paths);
+    ASSERT_TRUE(paths->count(5) && paths->count(2));
+    auto longer = paths->at(5).Peek();
+    auto shorter = paths->at(2).Peek();
+    ASSERT_TRUE(longer && shorter);
+    EXPECT_DOUBLE_EQ(5.0, longer->quality_len);
+    EXPECT_DOUBLE_EQ(2.0, shorter->quality_len);
+    EXPECT_NEAR(0.25, longer->weight - shorter->weight, 1e-10);
     ASSERT_TRUE(db->Close());
   }
 }

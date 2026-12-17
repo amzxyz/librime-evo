@@ -41,8 +41,8 @@ struct DfsState {
   TickCount present_tick;
   bool use_automatic = true;
   Code code;
-  vector<double> credibility;
-  vector<double> quality_len;
+  double credibility = 0.0;
+  double quality_len = 0.0;
   std::shared_ptr<const AuxiliaryPath> auxiliary_path;
   bool abbreviated_auxiliary = false;
   hash_map<int, DictEntryList> query_result;
@@ -53,7 +53,8 @@ struct DfsState {
   size_t depth() const { return code.size(); }
 
   bool IsExactMatch(const string& prefix) const {
-    return boost::starts_with(key, prefix + '\t');
+    return key.size() > prefix.size() && key[prefix.size()] == '\t' &&
+           IsPrefixMatch(prefix);
   }
   bool IsPrefixMatch(const string& prefix) const {
     return boost::starts_with(key, prefix);
@@ -88,7 +89,7 @@ void DfsState::RecruitEntry(size_t pos,
                             hash_map<string, SyllableId>* syllabary) {
   string full_code;
   auto e = UserDictionary::CreateDictEntry(
-      key, value, present_tick, credibility.back(), quality_len.back(),
+      key, value, present_tick, credibility, quality_len,
       syllabary ? &full_code : nullptr, use_automatic);
   if (e) {
     if (auxiliary_path && !auxiliary_path->Matches(e->text))
@@ -345,6 +346,8 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
       const auto* props = spelling.second[i];
       if (i > 0 && props->type >= kAbbreviation && !props->auxiliary_chars)
         continue;
+      const double previous_credibility = state->credibility;
+      const double previous_quality_len = state->quality_len;
       auto previous_path = state->auxiliary_path;
       const bool previous_abbreviated = state->abbreviated_auxiliary;
       if (props->auxiliary_chars) {
@@ -352,25 +355,17 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
             previous_path, state->depth() - 1, props->auxiliary_chars});
         state->abbreviated_auxiliary |= props->type == kAbbreviation;
       }
-      state->credibility.push_back(state->credibility.back() +
-                                   props->credibility);
-      size_t end_pos = props->end_pos;
-      // 全碼匹配長度積分
-      bool is_normal_spelling = props->type == kNormalSpelling;
-      double delta_quality_len =
-          (is_normal_spelling ? 1.0 : 0.0) * (end_pos - current_pos);
-      state->quality_len.push_back(state->quality_len.back() +
-                                   delta_quality_len);
-      BOOST_SCOPE_EXIT((&state)) {
-        state->credibility.pop_back();
-        state->quality_len.pop_back();
-      }
-      BOOST_SCOPE_EXIT_END
-      BOOST_SCOPE_EXIT((&state)(&previous_path)(previous_abbreviated)) {
+      const size_t end_pos = props->end_pos;
+      state->credibility += props->credibility;
+      if (props->type == kNormalSpelling)
+        state->quality_len += end_pos - current_pos;
+      // Recursive calls share the DB cursor, but scores belong to this path.
+      BOOST_SCOPE_EXIT_ALL(&) {
+        state->credibility = previous_credibility;
+        state->quality_len = previous_quality_len;
         state->auxiliary_path = std::move(previous_path);
         state->abbreviated_auxiliary = previous_abbreviated;
-      }
-      BOOST_SCOPE_EXIT_END
+      };
       DLOG(INFO) << "edge: [" << current_pos << ", " << end_pos << ")";
       if (prefix != state->key) {  // 'a b c |d ' > 'a b c \tabracadabra'
         DLOG(INFO) << "forward scanning for '" << prefix << "'.";
@@ -447,8 +442,7 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
   state.present_tick = current_tick == std::numeric_limits<TickCount>::max()
                            ? current_tick
                            : current_tick + 1;
-  state.credibility.push_back(initial_credibility);
-  state.quality_len.push_back(0.0);
+  state.credibility = initial_credibility;
   state.accessor = db_->Query("");
   if (!state.accessor || !state.accessor->Jump(" "))  // skip metadata
     return nullptr;

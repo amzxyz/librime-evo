@@ -144,13 +144,23 @@ void TableQuery::Reset() {
   level_ = 0;
 }
 
-Code TableQuery::IndexCode(SyllableId next) const {
-  Code code;
+template <class Entries>
+TableAccessor TableQuery::MakeAccessor(SyllableId next,
+                                       const Entries* entries,
+                                       double credibility,
+                                       double quality_len,
+                                       bool abbreviated_auxiliary) const {
+  TableAccessor result({}, entries, credibility_sum() + credibility,
+                       quality_len_sum() + quality_len,
+                       this->abbreviated_auxiliary() || abbreviated_auxiliary);
+  result.set_code_map(code_map_);
+  // Construct the owned code once, while the query still uses its inline stack.
+  Code& code = result.index_code_;
   code.reserve(level_ + (next >= 0));
   code.insert(code.end(), index_code_.begin(), index_code_.begin() + level_);
   if (next >= 0)
     code.push_back(next);
-  return code;
+  return result;
 }
 
 static table::TrunkIndexNode* find_node(table::TrunkIndexNode* first,
@@ -203,25 +213,16 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
                                  double credibility,
                                  double quality_len,
                                  bool abbreviated_auxiliary) const {
-  credibility += credibility_sum();
-  quality_len += quality_len_sum();
-  abbreviated_auxiliary =
-      this->abbreviated_auxiliary() || abbreviated_auxiliary;
   const auto canonical_id = syllable_id;
   if (code_map_ && level_ < Code::kIndexCodeMaxLength)
     syllable_id = code_map_->Local(syllable_id);
-  auto accessor = [&](TableAccessor value) {
-    value.set_code_map(code_map_);
-    return value;
-  };
   if (level_ == 0) {
     if (!lv1_index_ || syllable_id < 0 ||
         syllable_id >= static_cast<SyllableId>(lv1_index_->size))
       return TableAccessor();
     auto* node = &lv1_index_->at[syllable_id];
-    return accessor(TableAccessor(IndexCode(canonical_id), &node->entries,
-                                  credibility, quality_len,
-                                  abbreviated_auxiliary));
+    return MakeAccessor(canonical_id, &node->entries, credibility, quality_len,
+                        abbreviated_auxiliary);
   } else if (level_ == 1 || level_ == 2) {
     auto* index = (level_ == 1) ? lv2_index_ : lv3_index_;
     if (!index)
@@ -229,14 +230,13 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
     auto* node = find_node(index->begin(), index->end(), syllable_id);
     if (node == index->end())
       return TableAccessor();
-    return accessor(TableAccessor(IndexCode(canonical_id), &node->entries,
-                                  credibility, quality_len,
-                                  abbreviated_auxiliary));
+    return MakeAccessor(canonical_id, &node->entries, credibility, quality_len,
+                        abbreviated_auxiliary);
   } else if (level_ == 3) {
     if (!lv4_index_)
       return TableAccessor();
-    return accessor(TableAccessor(IndexCode(), lv4_index_, credibility,
-                                  quality_len, abbreviated_auxiliary));
+    return MakeAccessor(-1, lv4_index_, credibility, quality_len,
+                        abbreviated_auxiliary);
   }
   return TableAccessor();
 }
@@ -785,7 +785,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
       TableAccessor accessor(query.Access(-1));
       if (!accessor.exhausted()) {
         accessor.set_auxiliary_path(auxiliary_path);
-        (*result)[current_pos].push_back(accessor);
+        (*result)[current_pos].push_back(std::move(accessor));
       }
       continue;
     }
@@ -817,12 +817,8 @@ bool Table::Query(const SyllableGraph& syll_graph,
         const bool abbreviated_auxiliary =
             props->auxiliary_chars && props->type == kAbbreviation;
         if (has_entries && (!required_end || end_pos == required_end)) {
-          TableAccessor accessor(
-              query.IndexCode(id), &entries,
-              query.credibility_sum() + credibility,
-              query.quality_len_sum() + quality_len,
-              query.abbreviated_auxiliary() || abbreviated_auxiliary);
-          accessor.set_code_map(code_map);
+          auto accessor = query.MakeAccessor(
+              id, &entries, credibility, quality_len, abbreviated_auxiliary);
           accessor.set_auxiliary_path(path);
           (*result)[end_pos].push_back(std::move(accessor));
         }

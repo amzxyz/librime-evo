@@ -157,6 +157,8 @@ class TableAccessor {
   }
 
  private:
+  friend class TableQuery;
+
   Code index_code_;
   const SyllableIdMap* code_map_ = nullptr;
   const table::Entry* entries_ = nullptr;
@@ -225,7 +227,12 @@ class TableQuery {
             double quality_len,
             size_t last_pos,
             bool abbreviated_auxiliary);
-  Code IndexCode(SyllableId next = -1) const;
+  template <class Entries>
+  TableAccessor MakeAccessor(SyllableId next,
+                             const Entries* entries,
+                             double credibility,
+                             double quality_len,
+                             bool abbreviated_auxiliary) const;
 
   size_t level_ = 0;
   std::array<SyllableId, Code::kIndexCodeMaxLength> index_code_{};
