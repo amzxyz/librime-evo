@@ -171,8 +171,7 @@ vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config) {
     return bindings;
   for (const auto& entry : *translators) {
     Ticket ticket(nullptr, "translator", Prescription(entry));
-    const bool script = ticket.klass == "script_translator" ||
-                        ticket.klass == "r10n_translator";
+    const bool script = ticket.klass == "script_translator";
     const bool english = ticket.klass == "english_translator";
     const bool reverse = ticket.klass == "reverse_lookup_translator";
     if (!script && !english && !reverse && ticket.klass != "table_translator")

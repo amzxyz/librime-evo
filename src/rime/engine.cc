@@ -1120,8 +1120,7 @@ void Engine::PrepareSchemaResources(Schema* schema,
       ticket.schema = schema;
       // Reverse lookup is intentionally lazy, and plugin translators may have
       // side effects. Never construct a translator or open a UserDB here.
-      const bool scripted = ticket.klass == "script_translator" ||
-                            ticket.klass == "r10n_translator";
+      const bool scripted = ticket.klass == "script_translator";
       if (!scripted && ticket.klass != "table_translator")
         continue;
       const auto& ns = ticket.name_space;

@@ -241,7 +241,7 @@ unused:
 )YAML";
   std::ofstream(build / "two.schema.yaml") << R"YAML(engine:
   translators:
-    - r10n_translator@another
+    - script_translator@another
     - table_translator@missing
     - table_translator@plain
 another:

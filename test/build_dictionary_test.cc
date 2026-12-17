@@ -1839,7 +1839,7 @@ second:
 }
 
 TEST_F(RimeBuildDictionaryTest, UserDictionaryModeChangesDuringComposition) {
-  const string settings = string(kDefinitions) + R"YAML(runtime_settings:
+  WriteSchema(string(kDefinitions) + R"YAML(runtime_settings:
   learning:
     mode: single
     default: off
@@ -1847,6 +1847,9 @@ TEST_F(RimeBuildDictionaryTest, UserDictionaryModeChangesDuringComposition) {
       - {value: off, label: Off}
       - {value: manual, label: Manual}
       - {value: auto, label: Auto}
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
 translator:
   dictionary: $build_dict_test
   prism: $pinyin
@@ -1854,32 +1857,25 @@ translator:
   db_class: plain_userdb
   user_dict_mode: ${learning}
   enable_completion: false
-)YAML";
-  WriteSchema(settings);
+)YAML");
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path_));
-  for (const char* translator : {"script_translator", "r10n_translator"}) {
-    SCOPED_TRACE(translator);
-    WriteSchema(settings + "engine:\n  segmentors: [abc_segmentor]\n" +
-                "  translators: [" + translator + "]\n");
-    auto engine = OpenEngine();
-    ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
-    auto* context = engine->context();
-    context->set_input("hao");
-    auto language = [context]() {
-      auto phrase = As<Phrase>(
-          Candidate::GetGenuineCandidate(context->GetSelectedCandidate()));
-      return phrase && phrase->language() ? phrase->language()->name()
-                                          : string();
-    };
-    EXPECT_EQ("build_dict_test", language());
-    ASSERT_TRUE(engine->SelectSetting("learning", {"manual"}));
-    EXPECT_EQ("hao", context->input());
-    EXPECT_EQ("build_dict_encoder", language());
-    ASSERT_TRUE(engine->SelectSetting("learning", {"auto"}));
-    EXPECT_EQ("build_dict_encoder", language());
-    ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
-    EXPECT_EQ("build_dict_test", language());
-  }
+  auto engine = OpenEngine();
+  ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
+  auto* context = engine->context();
+  context->set_input("hao");
+  auto language = [context]() {
+    auto phrase = As<Phrase>(
+        Candidate::GetGenuineCandidate(context->GetSelectedCandidate()));
+    return phrase && phrase->language() ? phrase->language()->name() : string();
+  };
+  EXPECT_EQ("build_dict_test", language());
+  ASSERT_TRUE(engine->SelectSetting("learning", {"manual"}));
+  EXPECT_EQ("hao", context->input());
+  EXPECT_EQ("build_dict_encoder", language());
+  ASSERT_TRUE(engine->SelectSetting("learning", {"auto"}));
+  EXPECT_EQ("build_dict_encoder", language());
+  ASSERT_TRUE(engine->SelectSetting("learning", {"off"}));
+  EXPECT_EQ("build_dict_test", language());
 }
 
 TEST_F(RimeBuildDictionaryTest, ReloadKeepsAWriterInEachEngine) {

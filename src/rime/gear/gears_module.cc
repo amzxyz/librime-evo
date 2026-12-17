@@ -53,7 +53,6 @@ static void rime_gears_initialize() {
   r.Register("contextual_code", new Component<ContextualCode>);
   r.Register("express_editor", new Component<ExpressEditor>);
   r.Register("fluid_editor", new Component<FluidEditor>);
-  r.Register("fluency_editor", new Component<FluidEditor>);  // alias
   r.Register("key_binder", new Component<KeyBinder>);
   r.Register("keypad_processor", new Component<KeypadProcessor>);
   r.Register("partial_commit", new Component<PartialCommit>);
@@ -82,7 +81,6 @@ static void rime_gears_initialize() {
   r.Register("punct_translator", new Component<PunctTranslator>);
   r.Register("table_translator", new Component<TableTranslator>);
   r.Register("script_translator", new Component<ScriptTranslator>);
-  r.Register("r10n_translator", new Component<ScriptTranslator>);  // alias
   r.Register("reverse_lookup_translator",
              new Component<ReverseLookupTranslator>);
   r.Register("schema_list_translator", new Component<SchemaListTranslator>);
