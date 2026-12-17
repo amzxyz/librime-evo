@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <rime_api.h>
 #include <rime/algo/syllabifier.h>
+#include <rime/dict/compact_entries.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
@@ -23,6 +24,7 @@
 #include <rime/translation.h>
 #include <fstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -77,20 +79,15 @@ TEST(ReverseLookupDictionary, BuildsAndReloadsEntriesAndStems) {
   auto db = rime::New<rime::ReverseDb>(rime::path{"reverse_builder_test.bin"});
   db->Remove();
   rime::Syllabary syllabary{"a", "b", "c"};
-  rime::Vocabulary vocabulary;
-  rime::ShortDictEntry entry;
-  entry.text = "shared";
-  vocabulary[0].entries.push_back(entry);
-  vocabulary[1].entries.push_back(entry);
-  rime::ShortDictEntry other;
-  other.text = "other";
-  vocabulary[1].entries.push_back(other);
+  // Out-of-order and repeated readings must be sorted and deduplicated.
+  rime::ReverseEntryList entries{"sharedother",
+                                 {{0, 6, 1}, {6, 5, 1}, {0, 6, 0}, {0, 6, 1}}};
   rime::ReverseLookupTable stems;
   stems["shared"].insert("z");
   stems["shared"].insert("a");
   stems["stem-only"].insert("b");
 
-  ASSERT_TRUE(db->Build(nullptr, syllabary, vocabulary, stems, 123));
+  ASSERT_TRUE(db->Build(nullptr, syllabary, entries, stems, 123));
   ASSERT_TRUE(db->Save());
   ASSERT_TRUE(db->Load());
   EXPECT_EQ(123u, db->dict_file_checksum());
@@ -119,26 +116,25 @@ TEST(ReverseLookupDictionary, SortsReadingsAcrossEvoSupplementTables) {
   primary->Remove();
   supplement->Remove();
 
-  rime::Code ji_code;
-  ji_code.push_back(0);
-  rime::Code primary_qi_code;
-  primary_qi_code.push_back(1);
+  const rime::SyllableId ji = 0, qi = 1;
   rime::Syllabary primary_syllables{"ji", "qi"};
-  rime::Vocabulary primary_words;
-  primary_words[0].entries.emplace_back("骑", ji_code, 1.0);
+  rime::CompactVocabulary primary_words;
+  ASSERT_TRUE(rime::AppendCompactEntry("骑", &ji, 1, 1.0, &primary_words));
   // The weight of an unrelated homophone must not affect "骑".
-  primary_words[1].entries.emplace_back("其", primary_qi_code, 999.0);
-  ASSERT_TRUE(primary->Build(primary_syllables, primary_words, 2));
+  ASSERT_TRUE(rime::AppendCompactEntry("其", &qi, 1, 999.0, &primary_words));
+  ASSERT_TRUE(primary->Build(primary_syllables, std::move(primary_words), 2));
   ASSERT_TRUE(primary->Save());
   ASSERT_TRUE(primary->Load());
 
-  rime::Code supplement_qi_code;
-  supplement_qi_code.push_back(0);
+  const rime::SyllableId supplement_qi = 0;
   rime::Syllabary supplement_syllables{"qi", "xi"};
-  rime::Vocabulary supplement_words;
-  supplement_words[0].entries.emplace_back("骑", supplement_qi_code, 100.0);
-  supplement_words[0].entries.emplace_back("其", supplement_qi_code, 200.0);
-  ASSERT_TRUE(supplement->Build(supplement_syllables, supplement_words, 2));
+  rime::CompactVocabulary supplement_words;
+  ASSERT_TRUE(rime::AppendCompactEntry("骑", &supplement_qi, 1, 100.0,
+                                       &supplement_words));
+  ASSERT_TRUE(rime::AppendCompactEntry("其", &supplement_qi, 1, 200.0,
+                                       &supplement_words));
+  ASSERT_TRUE(
+      supplement->Build(supplement_syllables, std::move(supplement_words), 2));
   ASSERT_TRUE(supplement->Save());
   ASSERT_TRUE(supplement->Load());
 
@@ -161,29 +157,15 @@ TEST(ReverseLookupDictionary, SortsReadingsAcrossEvoSupplementTables) {
   primary->Remove();
 }
 
-TEST(ReverseLookupDictionary, BuildsCompactEntriesAndStems) {
-  auto db = rime::New<rime::ReverseDb>(
-      rime::path{"reverse_compact_builder_test.bin"});
-  db->Remove();
-  rime::Syllabary syllabary{"a", "b"};
-  rime::CompactDictEntryList entries;
-  entries.text = "sharedother";
-  entries.entries = {{0, 6, 0, 1.0}, {0, 6, 1, 2.0}, {6, 5, 1, 3.0}};
-  rime::ReverseLookupTable stems;
-  stems["shared"].insert("z");
-
-  ASSERT_TRUE(db->Build(nullptr, syllabary, entries, stems, 456));
-  ASSERT_TRUE(db->Save());
-  ASSERT_TRUE(db->Load());
-  rime::ReverseLookupDictionary dictionary(db);
-  rime::string result;
-  ASSERT_TRUE(dictionary.ReverseLookup("shared", &result));
-  EXPECT_EQ("a b", result);
-  ASSERT_TRUE(dictionary.ReverseLookup("other", &result));
-  EXPECT_EQ("b", result);
-  ASSERT_TRUE(dictionary.LookupStems("shared", &result));
-  EXPECT_EQ("z", result);
-  db->Remove();
+TEST(ReverseLookupDictionary, RejectsInvalidSyllableIds) {
+  rime::ReverseDb db(rime::path{"reverse_invalid_id_test.bin"});
+  db.Remove();
+  rime::Syllabary syllabary{"a"};
+  rime::ReverseEntryList entries{"one", {{0, 3, -1}}};
+  EXPECT_FALSE(db.Build(nullptr, syllabary, entries, {}, 456));
+  entries.entries.front().syllable_id = 1;
+  EXPECT_FALSE(db.Build(nullptr, syllabary, entries, {}, 456));
+  db.Remove();
 }
 #endif
 

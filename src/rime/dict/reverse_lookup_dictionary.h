@@ -12,7 +12,6 @@
 #include <string_view>
 #include <rime/common.h>
 #include <rime/component.h>
-#include <rime/dict/compact_entries.h>
 #include <rime/dict/db_pool.h>
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/string_table.h>
@@ -39,7 +38,21 @@ struct Metadata {
 struct Ticket;
 class DictSettings;
 
-using ReverseEntryList = CompactDictEntryList;
+// Only the text and its reading need to survive the table build.
+struct ReverseEntry {
+  size_t text_offset;
+  uint32_t text_length;
+  SyllableId syllable_id;
+};
+
+struct ReverseEntryList {
+  string text;
+  vector<ReverseEntry> entries;
+
+  std::string_view text_of(const ReverseEntry& entry) const {
+    return std::string_view(text.data() + entry.text_offset, entry.text_length);
+  }
+};
 
 class ReverseDb : public MappedFile {
  public:
@@ -54,12 +67,6 @@ class ReverseDb : public MappedFile {
   RIME_DLL bool Build(DictSettings* settings,
                       const Syllabary& syllabary,
                       ReverseEntryList& entries,
-                      const ReverseLookupTable& stems,
-                      uint32_t dict_file_checksum);
-  // Convenience overload for callers that still hold a Vocabulary.
-  RIME_DLL bool Build(DictSettings* settings,
-                      const Syllabary& syllabary,
-                      const Vocabulary& vocabulary,
                       const ReverseLookupTable& stems,
                       uint32_t dict_file_checksum);
   RIME_DLL bool Save();

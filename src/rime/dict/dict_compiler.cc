@@ -121,7 +121,7 @@ void SortCompactVocabulary(DictSettings* settings, CompactVocabulary* compact) {
 // A reverse lookup only needs single-syllable readings. Keep those alive
 // until the table has been saved without retaining all the phrase text.
 void ExtractReverseEntries(const CompactVocabulary& vocabulary,
-                           CompactDictEntryList* reverse_entries) {
+                           ReverseEntryList* reverse_entries) {
   size_t count = 0;
   size_t bytes = 0;
   for (const auto& entry : vocabulary.entries) {
@@ -135,16 +135,16 @@ void ExtractReverseEntries(const CompactVocabulary& vocabulary,
   for (const auto& entry : vocabulary.entries) {
     if (entry.code_length != 1)
       continue;
-    reverse_entries->entries.push_back(
-        {reverse_entries->text.size(), entry.text_length,
-         *vocabulary.code_of(entry), entry.weight});
+    reverse_entries->entries.push_back({reverse_entries->text.size(),
+                                        entry.text_length,
+                                        *vocabulary.code_of(entry)});
     reverse_entries->text.append(vocabulary.text_of(entry));
   }
 }
 
 bool CollectEnglishReverseEntries(const EntryCollector& collector,
                                   Syllabary* spellings,
-                                  CompactDictEntryList* entries) {
+                                  ReverseEntryList* entries) {
   auto compact_code = [](const string& sequence) {
     string code;
     code.reserve(sequence.size());
@@ -166,7 +166,7 @@ bool CollectEnglishReverseEntries(const EntryCollector& collector,
       return false;
     const auto code = ids.find(compact_code(entry.code));
     entries->entries.push_back(
-        {entries->text.size(), text_length, code->second, entry.weight});
+        {entries->text.size(), text_length, code->second});
     entries->text.append(entry.text);
   }
   return true;
@@ -626,7 +626,7 @@ bool DictCompiler::BuildTable(int table_index,
 
   const bool primary_table = (table_index == 0);
   Syllabary english_spellings;
-  CompactDictEntryList reverse_entries;
+  ReverseEntryList reverse_entries;
   if (primary_table && english_codes &&
       !CollectEnglishReverseEntries(collector, &english_spellings,
                                     &reverse_entries))

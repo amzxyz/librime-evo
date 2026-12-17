@@ -20,7 +20,6 @@ class Prism;
 class Table;
 class DictSettings;
 class EntryCollector;
-class Vocabulary;
 class ResourceResolver;
 
 class DictCompiler {

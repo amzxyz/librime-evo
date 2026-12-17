@@ -9,7 +9,6 @@
 #include <cfloat>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -100,32 +99,6 @@ bool ReverseDb::Lookup(const string& text, string* result) {
 
 bool ReverseDb::Build(DictSettings* settings,
                       const Syllabary& syllabary,
-                      const Vocabulary& vocabulary,
-                      const ReverseLookupTable& stems,
-                      uint32_t dict_file_checksum) {
-  // Compatibility path for callers that still hold a full Vocabulary.
-  ReverseEntryList entries;
-  for (SyllableId syllable_id = 0;
-       syllable_id < static_cast<SyllableId>(syllabary.size()); ++syllable_id) {
-    auto it = vocabulary.find(syllable_id);
-    if (it == vocabulary.end())
-      continue;
-    for (const auto& e : it->second.entries) {
-      if (e.text.size() > (std::numeric_limits<uint32_t>::max)()) {
-        LOG(ERROR) << "dictionary entry text is too long: '" << e.text << "'";
-        return false;
-      }
-      entries.entries.push_back({entries.text.size(),
-                                 static_cast<uint32_t>(e.text.size()),
-                                 syllable_id, e.weight});
-      entries.text.append(e.text);
-    }
-  }
-  return Build(settings, syllabary, entries, stems, dict_file_checksum);
-}
-
-bool ReverseDb::Build(DictSettings* settings,
-                      const Syllabary& syllabary,
                       ReverseEntryList& entries,
                       const ReverseLookupTable& stems,
                       uint32_t dict_file_checksum) {
@@ -144,7 +117,7 @@ bool ReverseDb::Build(DictSettings* settings,
   }
 
   std::sort(entries.entries.begin(), entries.entries.end(),
-            [&](const CompactDictEntry& a, const CompactDictEntry& b) {
+            [&](const ReverseEntry& a, const ReverseEntry& b) {
               std::string_view ta = entries.text_of(a);
               std::string_view tb = entries.text_of(b);
               if (ta != tb)

@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <gtest/gtest.h>
+#include <rime/dict/compact_entries.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/string_table.h>
 #include <rime/dict/table.h>
@@ -77,12 +79,10 @@ TEST(RimeStringTableTest, NewTableImageIsAligned) {
   rime::Table table(rime::path{"string_table_writer_test.bin"});
   table.Remove();
   rime::Syllabary syllabary{"alpha"};
-  rime::Vocabulary vocabulary;
-  rime::ShortDictEntry entry;
-  entry.text = "alpha";
-  entry.code.push_back(0);
-  vocabulary[0].entries.push_back(entry);
-  ASSERT_TRUE(table.Build(syllabary, vocabulary, 1));
+  const rime::SyllableId id = 0;
+  rime::CompactVocabulary vocabulary;
+  ASSERT_TRUE(rime::AppendCompactEntry("alpha", &id, 1, 0.0, &vocabulary));
+  ASSERT_TRUE(table.Build(syllabary, std::move(vocabulary), 1));
   ASSERT_TRUE(table.Save());
   ASSERT_TRUE(table.Load());
   auto* metadata = table.Find<rime::table::Metadata>(0);
@@ -98,12 +98,8 @@ TEST(RimeStringTableTest, NewReverseImagesAreAligned) {
   rime::ReverseDb reverse(rime::path{"string_table_reverse_test.bin"});
   reverse.Remove();
   rime::Syllabary syllabary{"alpha"};
-  rime::Vocabulary vocabulary;
-  rime::ShortDictEntry entry;
-  entry.text = "alpha";
-  entry.code.push_back(0);
-  vocabulary[0].entries.push_back(entry);
-  ASSERT_TRUE(reverse.Build(nullptr, syllabary, vocabulary, {}, 0));
+  rime::ReverseEntryList entries{"alpha", {{0, 5, 0}}};
+  ASSERT_TRUE(reverse.Build(nullptr, syllabary, entries, {}, 0));
   ASSERT_TRUE(reverse.Save());
   ASSERT_TRUE(reverse.Load());
   auto* metadata = reverse.metadata();

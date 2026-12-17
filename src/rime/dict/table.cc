@@ -241,15 +241,6 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
   return TableAccessor();
 }
 
-// string Table::GetString_v1(const table::StringType& x) {
-//  return x.str().c_str();
-// }
-
-// bool Table::AddString_v1(const string& src, table::StringType* dest,
-//                          double /*weight*/) {
-//   return CopyString(src, &dest->str());
-// }
-
 string Table::GetString(const table::StringType& x) {
   return string_table_->GetString(x.str_id());
 }
@@ -265,31 +256,6 @@ bool Table::AddString(std::string_view src,
                       table::StringType* dest,
                       double weight) {
   string_table_builder_->AddView(src, weight, &dest->str_id());
-  return true;
-}
-
-bool Table::OnBuildStart() {
-  string_table_builder_ = std::make_unique<StringTableBuilder>();
-  return true;
-}
-
-bool Table::OnBuildFinish() {
-  string_table_builder_->Build();
-  // saving string table image
-  size_t image_size = string_table_builder_->BinarySize();
-  char* image = AllocateAlignedBytes(image_size, StringTable::kImageAlignment);
-  if (!image) {
-    LOG(ERROR) << "Error creating string table image.";
-    return false;
-  }
-  // Allocate() may remap the file when the string table exceeds the estimate.
-  metadata_ = Find<table::Metadata>(0);
-  syllabary_ = metadata_->syllabary.get();
-  index_ = metadata_->index.get();
-  string_table_builder_->Dump(image, image_size);
-  metadata_->string_table = image;
-  metadata_->string_table_size = image_size;
-  string_table_builder_.reset();
   return true;
 }
 
@@ -412,8 +378,7 @@ bool Table::BeginBuild(const Syllabary& syllabary,
   metadata_->num_syllables = num_syllables;
   metadata_->num_entries = num_entries;
   metadata_->code_type = 0;
-  if (!OnBuildStart())
-    return false;
+  string_table_builder_ = std::make_unique<StringTableBuilder>();
 
   LOG(INFO) << "creating syllabary.";
   syllabary_ = CreateArray<table::StringType>(num_syllables);
@@ -429,75 +394,27 @@ bool Table::BeginBuild(const Syllabary& syllabary,
 }
 
 bool Table::FinishBuild() {
-  if (!OnBuildFinish())
+  string_table_builder_->Build();
+  // saving string table image
+  size_t image_size = string_table_builder_->BinarySize();
+  char* image = AllocateAlignedBytes(image_size, StringTable::kImageAlignment);
+  if (!image) {
+    LOG(ERROR) << "Error creating string table image.";
     return false;
+  }
+  // Allocate() may remap the file when the string table exceeds the estimate.
+  metadata_ = Find<table::Metadata>(0);
+  syllabary_ = metadata_->syllabary.get();
+  index_ = metadata_->index.get();
+  string_table_builder_->Dump(image, image_size);
+  metadata_->string_table = image;
+  metadata_->string_table_size = image_size;
+  string_table_builder_.reset();
 
   // at last, complete the metadata
   std::strncpy(metadata_->format, kTableFormatLatest,
                table::Metadata::kFormatMaxLength);
   return true;
-}
-
-bool Table::Build(const Syllabary& syllabary,
-                  Vocabulary& vocabulary,
-                  size_t num_entries,
-                  uint32_t dict_file_checksum,
-                  bool release_vocabulary,
-                  const std::function<bool()>& on_vocabulary_indexed) {
-  const size_t num_syllables = syllabary.size();
-  if (!BeginBuild(syllabary, num_entries, dict_file_checksum))
-    return false;
-
-  CompactVocabulary compact;
-  if (!ConvertVocabulary(vocabulary, &compact) ||
-      !ValidateCompactVocabulary(compact, num_syllables))
-    return false;
-  index_ = BuildIndex(compact, num_syllables);
-  if (!index_)
-    return false;
-  metadata_->index = index_;
-  compact = {};
-
-  // The index keeps only syllable ids, so callers may extract data that still
-  // needs the vocabulary and then release it before building the string table.
-  if (on_vocabulary_indexed && !on_vocabulary_indexed())
-    return false;
-  if (release_vocabulary)
-    vocabulary.clear();
-
-  return FinishBuild();
-}
-
-bool Table::Build(const Syllabary& syllabary,
-                  const CompactDictEntryList& entries,
-                  size_t num_entries,
-                  uint32_t dict_file_checksum) {
-  // Preserve callers of the paged single-syllable build API. The compiler
-  // already passes CompactVocabulary and does not take this conversion path.
-  if (entries.page_offsets.size() != syllabary.size() + 1 ||
-      entries.page_offsets.front() != 0 ||
-      entries.page_offsets.back() != entries.entries.size())
-    return false;
-  CompactVocabulary compact;
-  compact.text.reserve(entries.text.size());
-  compact.codes.reserve(entries.entries.size());
-  compact.entries.reserve(entries.entries.size());
-  for (size_t page = 0; page < syllabary.size(); ++page) {
-    const size_t begin = entries.page_offsets[page];
-    const size_t end = entries.page_offsets[page + 1];
-    if (begin > end || end > entries.entries.size())
-      return false;
-    const auto id = static_cast<SyllableId>(page);
-    for (size_t i = begin; i < end; ++i) {
-      const auto& entry = entries.entries[i];
-      if (entry.text_offset > entries.text.size() ||
-          entry.text_length > entries.text.size() - entry.text_offset ||
-          !AppendCompactEntry(entries.text_of(entry), &id, 1, entry.weight,
-                              &compact))
-        return false;
-    }
-  }
-  return Build(syllabary, std::move(compact), num_entries, dict_file_checksum);
 }
 
 bool Table::Build(const Syllabary& syllabary,
@@ -507,18 +424,12 @@ bool Table::Build(const Syllabary& syllabary,
   if (!ValidateCompactVocabulary(entries, syllabary.size()) ||
       !BeginBuild(syllabary, num_entries, dict_file_checksum))
     return false;
-  index_ = BuildIndex(entries, syllabary.size());
+  index_ = BuildHeadIndex(entries, syllabary.size());
   if (!index_)
     return false;
   metadata_->index = index_;
   entries = {};
   return FinishBuild();
-}
-
-table::Index* Table::BuildIndex(const CompactVocabulary& entries,
-                                size_t num_syllables) {
-  return reinterpret_cast<table::Index*>(
-      BuildHeadIndex(entries, num_syllables));
 }
 
 table::HeadIndex* Table::BuildHeadIndex(const CompactVocabulary& entries,

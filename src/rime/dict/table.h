@@ -10,7 +10,6 @@
 
 #include <array>
 #include <cstring>
-#include <functional>
 #include <rime/common.h>
 #include <rime/dict/compact_entries.h>
 #include <rime/dict/mapped_file.h>
@@ -255,16 +254,6 @@ class Table : public MappedFile {
 
   RIME_DLL bool Load();
   RIME_DLL bool Save();
-  RIME_DLL bool Build(const Syllabary& syllabary,
-                      Vocabulary& vocabulary,
-                      size_t num_entries,
-                      uint32_t dict_file_checksum = 0,
-                      bool release_vocabulary = false,
-                      const std::function<bool()>& on_vocabulary_indexed = {});
-  RIME_DLL bool Build(const Syllabary& syllabary,
-                      const CompactDictEntryList& entries,
-                      size_t num_entries,
-                      uint32_t dict_file_checksum = 0);
 
   // Takes ownership so entry storage can be released before trie construction.
   RIME_DLL bool Build(const Syllabary& syllabary,
@@ -323,13 +312,10 @@ class Table : public MappedFile {
   void AddPrefixCompletions(const TableQuery& query,
                             size_t matched_prefix,
                             vector<TablePrefixMatch>* result) const;
-  // Common file/metadata/syllabary setup shared by the Build() overloads.
   bool BeginBuild(const Syllabary& syllabary,
                   size_t num_entries,
                   uint32_t dict_file_checksum);
   bool FinishBuild();
-  table::Index* BuildIndex(const CompactVocabulary& entries,
-                           size_t num_syllables);
   table::HeadIndex* BuildHeadIndex(const CompactVocabulary& entries,
                                    size_t num_syllables);
   table::TrunkIndex* BuildTrunkIndex(const CompactVocabulary& entries,
@@ -350,8 +336,6 @@ class Table : public MappedFile {
   string GetString(const table::StringType& x);
   bool AddString(const string& src, table::StringType* dest, double weight);
   bool AddString(std::string_view src, table::StringType* dest, double weight);
-  bool OnBuildStart();
-  bool OnBuildFinish();
   bool OnLoad();
 
  protected:

@@ -9,29 +9,11 @@
 
 #include <cstdint>
 #include <string_view>
+#include <rime_api.h>
 #include <rime/common.h>
 #include <rime/dict/vocabulary.h>
 
 namespace rime {
-
-// Build-time representation for a single-syllable dictionary entry. This path
-// is also used for reverse lookup, without a per-entry code array.
-struct CompactDictEntry {
-  size_t text_offset = 0;
-  uint32_t text_length = 0;
-  SyllableId syllable_id = 0;
-  double weight = 0.0;
-};
-
-struct CompactDictEntryList {
-  string text;
-  vector<CompactDictEntry> entries;
-  vector<size_t> page_offsets;
-
-  std::string_view text_of(const CompactDictEntry& entry) const {
-    return std::string_view(text.data() + entry.text_offset, entry.text_length);
-  }
-};
 
 // Build-time representation of one dictionary entry.
 //
@@ -85,14 +67,11 @@ struct CompactVocabulary {
 
 // Appends one entry to the vocabulary. Fails when the blobs outgrow the 32-bit
 // offsets, or when the code is empty.
-bool AppendCompactEntry(std::string_view text,
-                        const SyllableId* code,
-                        size_t code_length,
-                        double weight,
-                        CompactVocabulary* dest);
-
-// Converts a legacy paged vocabulary into a compact one.
-bool ConvertVocabulary(const Vocabulary& vocabulary, CompactVocabulary* dest);
+RIME_DLL bool AppendCompactEntry(std::string_view text,
+                                 const SyllableId* code,
+                                 size_t code_length,
+                                 double weight,
+                                 CompactVocabulary* dest);
 
 // Validate ranges, syllable IDs and the grouping required by the table index.
 bool ValidateCompactVocabulary(const CompactVocabulary& vocabulary,
