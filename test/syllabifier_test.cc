@@ -235,6 +235,27 @@ TEST_F(RimeSyllabifierTest, TransposedSyllableGraph) {
   EXPECT_EQ(4, g.indices[0][syllable_id_["chan"]][0]->end_pos);
 }
 
+TEST_F(RimeSyllabifierTest, PruneDisconnectedExternalWordBoundaries) {
+  Syllabifier syllabifier;
+  SyllableGraph graph;
+  // "an | xy | tu" reaches the end. "a | nx" stops at the unspellable y.
+  auto words = [](size_t start, vector<size_t>* ends) {
+    if (start == 1 || start == 2)
+      ends->push_back(start + 2);
+  };
+  ASSERT_EQ(6,
+            syllabifier.BuildSyllableGraph("anxytu", *prism_, &graph, nullptr,
+                                           false, kNormalSpelling, words));
+  EXPECT_EQ(4u, graph.vertices.size());
+  EXPECT_EQ(0u, graph.vertices.count(1));
+  EXPECT_EQ(0u, graph.vertices.count(3));
+  EXPECT_EQ(1u, graph.vertices.count(2));
+  EXPECT_EQ(1u, graph.vertices.count(4));
+  ASSERT_TRUE(graph.edges.count(0));
+  EXPECT_EQ(0u, graph.edges.at(0).count(1));
+  EXPECT_EQ(1u, graph.edges.at(0).count(2));
+}
+
 TEST_F(RimeSyllabifierTest, TrimLeadingDelimiters) {
   Syllabifier s(" '");
   SyllableGraph g;

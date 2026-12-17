@@ -138,14 +138,9 @@ int Syllabifier::BuildSyllableGraph(
     queue.pop();
     size_t current_pos = vertex.first;
 
-    // record a visit to the vertex
-    if (graph->vertices.find(current_pos) == graph->vertices.end()) {
-      graph->vertices.insert(vertex);  // preferred spelling type comes first
-    } else {
-      //      graph->vertices[current_pos] =
-      //          std::min(vertex.second, graph->vertices[current_pos]);
-      continue;  // discard worse spelling types
-    }
+    // The queue visits the preferred spelling type first.
+    if (!graph->vertices.insert(vertex).second)
+      continue;
 
     farthest = std::max(current_pos, farthest);
 
@@ -339,8 +334,6 @@ int Syllabifier::BuildSyllableGraph(
   }
 
   DLOG(INFO) << "remove stale vertices and edges";
-  set<int> good;
-  good.insert(farthest);
   const SpellingType last_type =
       (std::max)(graph->vertices[farthest], minimum_path_type);
   if (last_type >= kAbbreviation) {
@@ -354,14 +347,17 @@ int Syllabifier::BuildSyllableGraph(
       }
     }
   }
-  for (int i = farthest - 1; i >= 0; --i) {
-    if (graph->vertices.find(i) == graph->vertices.end())
+  // All edges point forward. In reverse order a destination still present in
+  // vertices has already survived pruning, including external word boundaries.
+  for (size_t i = farthest; i-- > 0;) {
+    auto vertex = graph->vertices.find(i);
+    if (vertex == graph->vertices.end())
       continue;
-    // remove stale edges
-    for (auto j = graph->edges[i].begin(); j != graph->edges[i].end();) {
-      if (good.find(j->first) == good.end()) {
+    auto& ends = graph->edges[i];
+    for (auto j = ends.begin(); j != ends.end();) {
+      if (!graph->vertices.count(j->first)) {
         // not connected
-        graph->edges[i].erase(j++);
+        j = ends.erase(j);
         continue;
       }
       // remove disqualified syllables (eg. matching abbreviated spellings)
@@ -389,7 +385,7 @@ int Syllabifier::BuildSyllableGraph(
         ++k;
       }
       if (j->second.empty()) {
-        graph->edges[i].erase(j++);
+        j = ends.erase(j);
       } else {
         if (edge_type < kAbbreviation)
           CheckOverlappedSpellings(graph, i, j->first);
@@ -402,18 +398,15 @@ int Syllabifier::BuildSyllableGraph(
       has_external_path =
           external != external_edges.end() &&
           std::any_of(external->second.begin(), external->second.end(),
-                      [&](size_t end) { return good.count(end); });
+                      [&](size_t end) { return graph->vertices.count(end); });
     }
     if (!has_external_path &&
-        ((!keep_sequence_paths && graph->vertices[i] > last_type) ||
-         graph->edges[i].empty())) {
+        ((!keep_sequence_paths && vertex->second > last_type) ||
+         ends.empty())) {
       DLOG(INFO) << "remove stale vertex at " << i;
-      graph->vertices.erase(i);
+      graph->vertices.erase(vertex);
       graph->edges.erase(i);
-      continue;
     }
-    // keep the valid vertex
-    good.insert(i);
   }
 
   if (!keep_sequence_paths && !recover_neighbors_ && enable_completion_ &&
@@ -469,34 +462,26 @@ bool Syllabifier::AddCompletions(const string& input,
 void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
                                            size_t start,
                                            size_t end) {
-  if (!graph || graph->edges.find(start) == graph->edges.end())
+  if (!graph)
+    return;
+  auto from = graph->edges.find(start);
+  if (from == graph->edges.end())
     return;
   // if "Z" = "YX", mark the vertex between Y and X an ambiguous syllable joint
-  auto& y_end_vertices(graph->edges[start]);
-  // enumerate Ys
-  for (const auto& y : y_end_vertices) {
-    size_t joint = y.first;
+  for (const auto& y : from->second) {
+    const size_t joint = y.first;
     if (joint >= end)
       break;
-    // test X
-    if (graph->edges.find(joint) == graph->edges.end())
+    auto next = graph->edges.find(joint);
+    if (next == graph->edges.end())
       continue;
-    auto& x_end_vertices(graph->edges[joint]);
-    for (auto& x : x_end_vertices) {
-      if (x.first < end)
-        continue;
-      if (x.first == end) {
-        // discourage syllables at an ambiguous joint
-        // bad cases include pinyin syllabification "niju'ede"
-        for (auto& spelling : x.second) {
-          // 這條邊（X）相對於起點構成歧義
-          spelling.second.ambiguous_source_positions.insert(start);
-        }
-        graph->vertices[joint] = kAmbiguousSpelling;
-        DLOG(INFO) << "ambiguous syllable joint at position " << joint << ".";
-      }
-      break;
-    }
+    auto x = next->second.find(end);
+    if (x == next->second.end())
+      continue;
+    for (auto& spelling : x->second)
+      spelling.second.ambiguous_source_positions.insert(start);
+    graph->vertices[joint] = kAmbiguousSpelling;
+    DLOG(INFO) << "ambiguous syllable joint at position " << joint << ".";
   }
 }
 
@@ -505,11 +490,11 @@ void Syllabifier::Transpose(SyllableGraph* graph) {
     auto& index(graph->indices[start.first]);
     for (const auto& end : boost::adaptors::reverse(start.second)) {
       for (const auto& spelling : end.second) {
-        SyllableId syll_id = spelling.first;
-        index[syll_id].push_back(&spelling.second);
+        auto& readings = index[spelling.first];
+        readings.push_back(&spelling.second);
         graph->has_auxiliary |= bool(spelling.second.auxiliary_chars);
         for (const auto& alternative : spelling.second.alternatives) {
-          index[syll_id].push_back(&alternative);
+          readings.push_back(&alternative);
           graph->has_auxiliary |= bool(alternative.auxiliary_chars);
         }
       }
