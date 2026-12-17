@@ -1301,6 +1301,28 @@ class ScriptMultiSentenceWindowTest : public ScriptCorrectionModelTest {
   }
 };
 
+TEST_F(ScriptMultiSentenceWindowTest, SingleSentenceReusesOnlyUnchangedScores) {
+  Open(false, false, 1);
+  auto* context = engine_->context();
+  shared_context_queries = 0;
+  context->set_input("jjbbccddeeffgg");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("新在这里等你先", CandidateAt(0)->text());
+  ASSERT_GT(shared_context_queries, 0u);
+
+  // The connection from 在这里 to 等你 is upstream of the old sentence end.
+  shared_context_queries = 0;
+  ASSERT_TRUE(context->PushInput("hh"));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("新在这里等你先走", CandidateAt(0)->text());
+  EXPECT_EQ(0u, shared_context_queries);
+
+  ASSERT_TRUE(context->PopInput(2));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("新在这里等你先", CandidateAt(0)->text());
+  EXPECT_GT(shared_context_queries, 0u);
+}
+
 TEST_F(ScriptMultiSentenceWindowTest, AppendingKeepsUnconfirmedHomophones) {
   Open(false, false, 3);
   auto* context = engine_->context();

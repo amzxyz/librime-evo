@@ -6,22 +6,25 @@
 #define RIME_SCRIPT_SENTENCE_H_
 
 #include <rime/dict/dictionary.h>
+#include <rime/gear/poet.h>
 
 namespace rime {
 
-class Sentence;
-
 class SentenceWindow {
  public:
-  static constexpr size_t kTailSyllables = 5;
   explicit SentenceWindow(Dictionary& dictionary, size_t start);
-  void Remember(const string& input, const Sentence& sentence);
+  void Refresh(const string& input, const SyllableGraph& graph);
 
   Dictionary::LookupCache cache;
   size_t start;
-  string previous_input;
-  an<Sentence> previous;
-  size_t stable_prefix_end = 0;
+  // Keep the two spelling views independent when a shared key alternates
+  // between an initial and part of a complete syllable.
+  an<SentenceHistory> history;
+  an<SentenceHistory> shared_initials;
+  WordGraph fixed_rows;
+
+ private:
+  string previous_input_;
 };
 
 struct AmbiguousInitialRun {

@@ -90,18 +90,16 @@ class ScriptTranslation : public Translation {
                               const an<UserDictEntryCollector>& users,
                               bool use_automatic,
                               bool isolate_code = false);
-  WordGraph PrepareForMakingSentence(
+  deque<an<Sentence>> MakeSentences(
       Dictionary* dict,
       UserDictionary* user_dict,
       const vector<AmbiguousInitialRun>& ambiguous_runs,
       Dictionary::LookupCache* first_lookup,
-      SentenceWindow* window);
-  size_t ReuseSentencePrefix(Dictionary& dict,
-                             SentenceWindow& window,
-                             const vector<AmbiguousInitialRun>& ambiguous_runs,
-                             WordGraph* graph);
-  deque<an<Sentence>> MakeSentences(const WordGraph& graph,
-                                    bool supplement_dictionary);
+      SentenceWindow* window,
+      bool supplement_dictionary);
+  deque<an<Sentence>> RankSentences(WordGraph&& graph,
+                                    bool supplement_dictionary,
+                                    an<SentenceHistory>* history);
 
   ScriptTranslator* translator_;
   Poet* poet_;

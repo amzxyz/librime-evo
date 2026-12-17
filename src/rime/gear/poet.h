@@ -23,6 +23,7 @@ using WordGraph = map<int, map<int, DictEntryList>>;
 class Grammar;
 class Language;
 struct Line;
+struct SentenceHistory;
 
 class Poet {
  public:
@@ -40,6 +41,11 @@ class Poet {
   an<Sentence> MakeSentence(const WordGraph& graph,
                             size_t total_length,
                             const string& preceding_text);
+  // The history owns the graph for as long as a path can refer to its words.
+  an<Sentence> ContinueSentence(WordGraph&& graph,
+                                size_t total_length,
+                                const string& preceding_text,
+                                an<SentenceHistory>& history);
   deque<an<Sentence>> MakeSentences(const WordGraph& graph,
                                     size_t total_length,
                                     const string& preceding_text,
@@ -82,9 +88,12 @@ class Poet {
 
  private:
   template <class Strategy>
-  an<Sentence> MakeSentenceWithStrategy(const WordGraph& graph,
-                                        size_t total_length,
-                                        const string& preceding_text);
+  an<Sentence> MakeSentenceWithStrategy(
+      const WordGraph& graph,
+      size_t total_length,
+      const string& preceding_text,
+      map<int, typename Strategy::State>* previous = nullptr,
+      int first_end = 0);
   deque<an<Sentence>> SearchSentences(const WordGraph& graph,
                                       size_t total_length,
                                       const string& preceding_text,

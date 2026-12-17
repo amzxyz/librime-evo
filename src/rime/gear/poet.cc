@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <tuple>
 #include <utf8.h>
 #include <rime/candidate.h>
 #include <rime/config.h>
@@ -210,40 +211,135 @@ struct DynamicProgramming {
   }
 };
 
+// Score states are independent of the suffix until their incoming words change.
+// Keep the dictionary entries alive as long as a saved Line can point at them.
+struct SentenceHistory {
+  WordGraph graph;
+  map<int, LineCandidates> states;
+  int length = 0;
+  string preceding;
+
+  static bool SameWord(const an<DictEntry>& x, const an<DictEntry>& y) {
+    auto key = [](const DictEntry& w) {
+      return std::tie(w.text, w.code, w.weight, w.quality_len, w.comment,
+                      w.preedit, w.custom_code, w.commit_count,
+                      w.manual_position, w.manual_version, w.matching_code_size,
+                      w.remaining_code_length, w.abbreviated_auxiliary);
+    };
+    return x == y || key(*x) == key(*y);
+  }
+
+  // Compare each row in destination order. Only the first changed edge
+  // matters: all paths ending there or later will compete again.
+  static int ReuseRow(WordGraph::mapped_type& saved,
+                      WordGraph::mapped_type& incoming,
+                      int first) {
+    auto old = saved.begin();
+    auto next = incoming.begin();
+    while (old != saved.end() && next != incoming.end() && old->first < first &&
+           old->first == next->first &&
+           std::equal(old->second.begin(), old->second.end(),
+                      next->second.begin(), next->second.end(), SameWord)) {
+      // Preserve the entries referenced by the retained Lines.
+      old->second.swap(next->second);
+      ++old;
+      ++next;
+    }
+    if (old != saved.end())
+      first = (std::min)(first, old->first);
+    if (next != incoming.end())
+      first = (std::min)(first, next->first);
+    return first;
+  }
+
+  int Refresh(WordGraph&& next, int end, const string& context) {
+    // Appending makes the old final word an interior word. Its score and
+    // the rule excluding a single word spanning the input can both change.
+    int first = preceding == context ? (std::min)(length, end) : 0;
+    auto old = graph.begin();
+    auto incoming = next.begin();
+    while ((old != graph.end() && old->first < first) ||
+           (incoming != next.end() && incoming->first < first)) {
+      if (incoming == next.end() ||
+          (old != graph.end() && old->first < incoming->first)) {
+        if (!old->second.empty())
+          first = (std::min)(first, old->second.begin()->first);
+        ++old;
+      } else if (old == graph.end() || incoming->first < old->first) {
+        if (!incoming->second.empty())
+          first = (std::min)(first, incoming->second.begin()->first);
+        ++incoming;
+      } else {
+        first = ReuseRow(old->second, incoming->second, first);
+        ++old;
+        ++incoming;
+      }
+    }
+    states.erase(states.lower_bound(first), states.end());
+    graph = std::move(next);
+    length = end;
+    preceding = context;
+    return first;
+  }
+};
+
+an<Sentence> Poet::ContinueSentence(WordGraph&& graph,
+                                    size_t total_length,
+                                    const string& preceding_text,
+                                    an<SentenceHistory>& history) {
+  if (!grammar_)
+    return MakeSentence(graph, total_length, preceding_text);
+  if (!history)
+    history = New<SentenceHistory>();
+  const int first =
+      history->Refresh(std::move(graph), total_length, preceding_text);
+  return MakeSentenceWithStrategy<BeamSearch>(
+      history->graph, total_length, preceding_text, &history->states, first);
+}
+
 template <class Strategy>
-an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
-                                            size_t total_length,
-                                            const string& preceding_text) {
+an<Sentence> Poet::MakeSentenceWithStrategy(
+    const WordGraph& graph,
+    size_t total_length,
+    const string& preceding_text,
+    map<int, typename Strategy::State>* previous,
+    int first_end) {
   const string empty_context;
   Grammar* boundary_grammar =
       preceding_text.empty() ? nullptr : contextual_grammar_.get();
   const string& initial_context =
       boundary_grammar ? preceding_text : empty_context;
-  map<int, typename Strategy::State> states;
-  Strategy::Initiate(states[0]);
+  map<int, typename Strategy::State> fresh;
+  auto& states = previous ? *previous : fresh;
+  if (states.empty())
+    Strategy::Initiate(states[0]);
   for (const auto& sv : graph) {
     size_t start_pos = sv.first;
-    if (states.find(start_pos) == states.end())
+    if (sv.second.empty() || sv.second.rbegin()->first < first_end)
+      continue;
+    const auto source = states.find(start_pos);
+    if (source == states.end())
       continue;
     DLOG(INFO) << "start pos: " << start_pos;
-    const auto& source_state = states[start_pos];
-    const auto update = [this, &states, &sv, start_pos, total_length,
-                         &initial_context,
-                         boundary_grammar](const Line& candidate) {
+    const auto& source_state = source->second;
+    // An edge may begin in the retained prefix and end in the changed suffix.
+    const auto begin =
+        first_end ? sv.second.lower_bound(first_end) : sv.second.begin();
+    const auto update = [&](const Line& candidate) {
       const bool starts_sentence = candidate.empty();
       const string& context =
           starts_sentence ? initial_context : candidate.context();
       Grammar* scorer = starts_sentence && boundary_grammar ? boundary_grammar
                                                             : grammar_.get();
-      for (const auto& ev : sv.second) {
-        size_t end_pos = ev.first;
+      for (auto edge = begin; edge != sv.second.end(); ++edge) {
+        size_t end_pos = edge->first;
         if (start_pos == 0 && end_pos == total_length)
           continue;  // exclude single word from the result
         DLOG(INFO) << "end pos: " << end_pos;
         bool is_rear = end_pos == total_length;
         auto& target_state = states[end_pos];
         // extend candidates with dict entries on a valid edge.
-        const DictEntryList& entries = ev.second;
+        const DictEntryList& entries = edge->second;
         for (const auto& entry : entries) {
           const double step = Grammar::Evaluate(context, entry->text,
                                                 entry->weight, is_rear, scorer);

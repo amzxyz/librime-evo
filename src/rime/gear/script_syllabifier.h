@@ -57,10 +57,6 @@ class ScriptSyllabifier : public PhraseSyllabifier {
     syllabifier_.SetAuxiliaryLookup(std::move(lookup));
   }
 
-  bool CanSpellWord(const DictEntry& word, size_t begin, size_t end) const {
-    return !SyllableVertices(word.code, begin, end, word.text).empty();
-  }
-
   const string& input() const { return input_; }
   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
   bool charset_rejected_auxiliary() const {

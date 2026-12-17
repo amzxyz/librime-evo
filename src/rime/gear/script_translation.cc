@@ -199,7 +199,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   if (window && syllable_graph.has_auxiliary)
     window = nullptr;
   if (window)
-    window->cache.Refresh(syllable_graph);
+    window->Refresh(syllabifier_->input(), syllable_graph);
 
   std::optional<Dictionary::LookupCache> first_lookup;
   auto* lookup = window && !lookup_end ? &window->cache : nullptr;
@@ -326,9 +326,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
       !syllable_graph.has_auxiliary && poet_->HasExactCollocationModel();
   if (max_sentences_ && has_at_least_two_syllables &&
       (!has_reliable_match || supplement_dictionary)) {
-    const auto graph = PrepareForMakingSentence(dict, user_dict, ambiguous_runs,
-                                                lookup, window);
-    sentences_ = MakeSentences(graph, supplement_dictionary);
+    sentences_ = MakeSentences(dict, user_dict, ambiguous_runs, lookup, window,
+                               supplement_dictionary);
     if (supplement_dictionary && !sentences_.empty())
       supplements_remaining_ = max_sentences_ - 1;
   }
@@ -344,20 +343,6 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
 
   if (CheckEmpty())
     return false;
-  if (window && max_sentences_ == 1) {
-    const auto& input = syllabifier_->input();
-    if (!sentences_.empty() && !supplement_dictionary) {
-      window->Remember(input, *sentences_.front());
-    } else if (has_reliable_match && PrepareCandidate() &&
-               candidate_->end() == end_of_input_ &&
-               candidate_->is_exact_match() &&
-               !candidate_->entry().remaining_code_length) {
-      Sentence exact(translator_->language());
-      exact.Extend(candidate_->entry(), candidate_->end() - start_,
-                   candidate_->weight());
-      window->Remember(input, exact);
-    }
-  }
   return true;
 }
 

@@ -9,7 +9,6 @@
 #include <rime/context.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/engine.h>
-#include <rime/gear/script_sentence.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/schema.h>
 
@@ -17,67 +16,7 @@
 namespace rime {
 namespace {
 
-Sentence MakeWindowCandidate(const char* text,
-                             SyllableId reading,
-                             size_t first_end,
-                             size_t end) {
-  DictEntry first;
-  first.text = text;
-  first.code.push_back(reading);
-  DictEntry rest;
-  rest.text = "后文";
-  rest.code.assign(4, 3);
-  Sentence sentence(nullptr);
-  sentence.Extend(first, first_end, 0);
-  sentence.Extend(rest, end, 0);
-  return sentence;
-}
-
-TEST(SentenceWindowStateTest, RequiresAgreementOnAnAppend) {
-  Dictionary dict("sentence_window", {}, {}, nullptr);
-  SentenceWindow window(dict, 0);
-  const auto first = MakeWindowCandidate("甲", 1, 2, 6);
-  window.Remember("abcdef", first);
-  window.Remember("abcdef", first);
-  EXPECT_EQ(0u, window.stable_prefix_end);
-
-  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
-  EXPECT_EQ(2u, window.stable_prefix_end);
-  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
-  EXPECT_EQ(2u, window.stable_prefix_end);
-
-  window.Remember("abcdefgh", MakeWindowCandidate("乙", 1, 2, 8));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-  window.Remember("abcdefghi", MakeWindowCandidate("甲", 1, 2, 9));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-  window.Remember("abcdefghij", MakeWindowCandidate("甲", 1, 2, 10));
-  EXPECT_EQ(2u, window.stable_prefix_end);
-}
-
-TEST(SentenceWindowStateTest, RechecksReadingSpanAndEdits) {
-  Dictionary dict("sentence_window", {}, {}, nullptr);
-  SentenceWindow window(dict, 0);
-  window.Remember("abcdef", MakeWindowCandidate("甲", 1, 2, 6));
-  window.Remember("abcdefg", MakeWindowCandidate("甲", 1, 2, 7));
-  ASSERT_EQ(2u, window.stable_prefix_end);
-
-  window.Remember("abcdefg", MakeWindowCandidate("甲", 2, 2, 7));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-  window.Remember("abcdefgh", MakeWindowCandidate("甲", 2, 3, 8));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-  window.Remember("abcdefghi", MakeWindowCandidate("甲", 2, 3, 9));
-  ASSERT_EQ(3u, window.stable_prefix_end);
-
-  window.Remember("abcdefg", MakeWindowCandidate("甲", 2, 3, 7));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-  window.Remember("abcdefgh", MakeWindowCandidate("甲", 2, 3, 8));
-  ASSERT_EQ(3u, window.stable_prefix_end);
-
-  window.Remember("abcxefghi", MakeWindowCandidate("甲", 2, 3, 9));
-  EXPECT_EQ(0u, window.stable_prefix_end);
-}
-
-class SentenceWindowTest : public ::testing::Test {
+class SentenceWindowTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
     std::ofstream("sentence_window.dict.yaml") << R"YAML(---
@@ -131,13 +70,13 @@ translator:
   user_dict_mode: off
   enable_completion: false
   max_homophones: 8
-  max_sentences: 3
   sentence_cutoff_threshold: 100
 )YAML";
     ASSERT_TRUE(
         DictCompiler::CompileDictionaries(path{"sentence_window.schema.yaml"}));
     auto config = std::make_unique<Config>();
     ASSERT_TRUE(config->LoadFromFile(path{"sentence_window.schema.yaml"}));
+    ASSERT_TRUE(config->SetInt("translator/max_sentences", GetParam()));
     engine_.reset(Engine::Create());
     engine_->ApplySchema(new Schema("sentence_window", config.release()));
   }
@@ -155,7 +94,7 @@ translator:
   the<Engine> engine_;
 };
 
-TEST_F(SentenceWindowTest, LongerExactWordCanReplaceAnExactFiveSyllableWord) {
+TEST_P(SentenceWindowTest, LongerExactWordCanReplaceAnExactFiveSyllableWord) {
   auto* context = engine_->context();
   context->set_input("ibcde");
   auto before = context->GetSelectedCandidate();
@@ -170,7 +109,7 @@ TEST_F(SentenceWindowTest, LongerExactWordCanReplaceAnExactFiveSyllableWord) {
   EXPECT_EQ(after->text(), "长词末端整段");
 }
 
-TEST_F(SentenceWindowTest, LongDictionaryWordsContinueFromTheFrozenPrefix) {
+TEST_P(SentenceWindowTest, LongDictionaryWordsSurviveEdits) {
   auto* context = engine_->context();
   context->set_input("pqrst");
   ASSERT_TRUE(context->PushInput('u'));
@@ -202,7 +141,7 @@ TEST_F(SentenceWindowTest, LongDictionaryWordsContinueFromTheFrozenPrefix) {
   EXPECT_EQ(longer->text(), repeated->text());
 }
 
-TEST_F(SentenceWindowTest, ReopensTheWordIntersectingAnInteriorMatch) {
+TEST_P(SentenceWindowTest, ReopensTheWordIntersectingAnInteriorMatch) {
   auto* context = engine_->context();
   for (const auto& suffix : {string("i"), string("ij")}) {
     SCOPED_TRACE(suffix);
@@ -234,7 +173,7 @@ TEST_F(SentenceWindowTest, ReopensTheWordIntersectingAnInteriorMatch) {
   }
 }
 
-TEST_F(SentenceWindowTest, ExactWordCanUseAnAlternateReadingOfTheFrozenPrefix) {
+TEST_P(SentenceWindowTest, ExactWordCanUseAnAlternateReadingOfThePrefix) {
   auto* context = engine_->context();
   context->set_input("qabcde");
   auto before = context->GetSelectedCandidate();
@@ -247,6 +186,10 @@ TEST_F(SentenceWindowTest, ExactWordCanUseAnAlternateReadingOfTheFrozenPrefix) {
   EXPECT_EQ(whole->type(), "phrase");
   EXPECT_EQ(whole->text(), "竹甲乙丙丁戊己");
 }
+
+INSTANTIATE_TEST_SUITE_P(SentenceCounts,
+                         SentenceWindowTest,
+                         ::testing::Values(1, 3));
 
 }  // namespace
 }  // namespace rime

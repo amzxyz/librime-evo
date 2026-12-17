@@ -15,36 +15,18 @@ namespace rime {
 SentenceWindow::SentenceWindow(Dictionary& dictionary, size_t start)
     : cache(dictionary), start(start) {}
 
-void SentenceWindow::Remember(const string& input, const Sentence& sentence) {
-  if (sentence.code().size() < kTailSyllables) {
-    previous.reset();
-    stable_prefix_end = 0;
-    return;
+void SentenceWindow::Refresh(const string& input, const SyllableGraph& graph) {
+  cache.Refresh(graph);
+  if (input.size() <= previous_input_.size() ||
+      input.compare(0, previous_input_.size(), previous_input_) != 0) {
+    history.reset();
+    shared_initials.reset();
+    fixed_rows.clear();
+  } else if (!fixed_rows.empty()) {
+    for (auto pos : cache.ChangedWordStarts(graph.interpreted_length))
+      fixed_rows.erase(pos);
   }
-  size_t common_prefix_end = 0;
-  if (previous &&
-      input.compare(0, previous_input.size(), previous_input) == 0) {
-    const auto& old_words = previous->components();
-    const auto& new_words = sentence.components();
-    const auto& old_lengths = previous->word_lengths();
-    const auto& new_lengths = sentence.word_lengths();
-    for (size_t n = 0; n < std::min(old_words.size(), new_words.size()); ++n) {
-      if (old_lengths[n] != new_lengths[n] ||
-          old_words[n].text != new_words[n].text ||
-          old_words[n].code != new_words[n].code) {
-        break;
-      }
-      common_prefix_end += new_lengths[n];
-    }
-  }
-  // Only an append can establish stability. Re-querying the same input can
-  // invalidate a previously stable word but cannot make a new word stable.
-  stable_prefix_end = input == previous_input
-                          ? std::min(stable_prefix_end, common_prefix_end)
-                          : common_prefix_end;
-  previous_input = input;
-  previous = New<Sentence>(sentence);
-  previous->set_syllabifier(nullptr);
+  previous_input_ = input;
 }
 
 namespace {
@@ -281,100 +263,13 @@ void CollectSentenceWords(WordGraph::mapped_type& words,
 
 }  // namespace
 
-size_t ScriptTranslation::ReuseSentencePrefix(
-    Dictionary& dict,
-    SentenceWindow& window,
-    const vector<AmbiguousInitialRun>& ambiguous_runs,
-    WordGraph* graph) {
-  if (!window.previous || !window.stable_prefix_end)
-    return 0;
-
-  const auto& spellings = syllabifier_->syllable_graph();
-  const auto end = spellings.interpreted_length;
-  const auto& input = syllabifier_->input();
-  const size_t unchanged =
-      std::mismatch(input.begin(), input.end(), window.previous_input.begin(),
-                    window.previous_input.end())
-          .first -
-      input.begin();
-  constexpr size_t kTail = SentenceWindow::kTailSyllables;
-  const size_t unreachable = end + kTail + 1;
-  vector<size_t> remaining(end + 1, unreachable);
-  remaining[end] = 0;
-  for (auto pos = spellings.edges.rbegin(); pos != spellings.edges.rend();
-       ++pos) {
-    if (pos->first >= end)
-      continue;
-    for (const auto& [target, readings] : pos->second) {
-      if (target <= end && !readings.empty())
-        remaining[pos->first] =
-            std::min(remaining[pos->first], 1 + remaining[target]);
-    }
-  }
-
-  size_t boundary = 0;
-  const auto& words = window.previous->components();
-  // The window starts at a whole word. Reuse words whose spellings are still
-  // present; a changed spelling reopens its word, including any part before
-  // the nominal syllable boundary.
-  for (size_t n = 0; n < words.size(); ++n) {
-    const auto& word = words[n];
-    const size_t target = boundary + window.previous->word_lengths()[n];
-    if (target > window.stable_prefix_end || target > unchanged ||
-        target >= end || remaining[target] < kTail ||
-        remaining[target] == unreachable ||
-        !syllabifier_->CanSpellWord(word, boundary, target))
-      break;
-    const auto lookup_end = WordLookupEnd(spellings, boundary, ambiguous_runs);
-    if (lookup_end && target > lookup_end)
-      break;
-    (*graph)[boundary][target].push_back(New<DictEntry>(word));
-    boundary = target;
-  }
-
-  if (!boundary ||
-      (end <= unchanged && input.size() >= window.previous_input.size()))
-    return boundary;
-
-  // Revisit only old starts whose cached matches may have changed. A
-  // dictionary entry that has just completed across the cut reopens the
-  // whole affected word, so it can compete with the old segmentation.
-  const size_t changed_end =
-      (std::max)(boundary, (std::min)(unchanged, end - 1));
-  const auto* blacklist = &translator_->blacklist();
-  for (auto from : window.cache.ChangedWordStarts(boundary)) {
-    const auto limit = WordLookupEnd(spellings, from, ambiguous_runs);
-    if (limit && limit <= changed_end)
-      continue;
-    auto exact = limit ? dict.Lookup(PrefixForLookup(spellings, from, limit),
-                                     from, blacklist)
-                       : window.cache.Lookup(from, blacklist);
-    if (!exact)
-      continue;
-    auto bucket = exact->upper_bound(changed_end);
-    for (; bucket != exact->end(); ++bucket) {
-      if (charset_)
-        bucket->second.AddTextFilter(charset_);
-      auto word = bucket->second.Peek();
-      if (word && word->IsExactMatch())
-        break;
-    }
-    if (bucket == exact->end())
-      continue;
-    auto affected = std::prev(graph->upper_bound(from));
-    boundary = affected->first;
-    graph->erase(affected, graph->end());
-    break;
-  }
-  return boundary;
-}
-
-WordGraph ScriptTranslation::PrepareForMakingSentence(
+deque<an<Sentence>> ScriptTranslation::MakeSentences(
     Dictionary* dict,
     UserDictionary* user_dict,
     const vector<AmbiguousInitialRun>& ambiguous_runs,
     Dictionary::LookupCache* first_lookup,
-    SentenceWindow* window) {
+    SentenceWindow* window,
+    bool supplement_dictionary) {
   const auto& syllable_graph = syllabifier_->syllable_graph();
   const auto* blacklist = &translator_->blacklist();
   const size_t end = syllable_graph.interpreted_length;
@@ -383,18 +278,11 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
   auto collect = [&](const SyllableGraph& spellings,
                      Dictionary::LookupCache* first, SentenceWindow* reuse,
                      size_t initials) {
-    // Only the original graph can reuse a cached segmentation. Multiple
-    // sentences may share lookups, but must compete with distinct histories.
-    const size_t boundary =
-        reuse && max_sentences_ == 1
-            ? ReuseSentencePrefix(*dict, *reuse, ambiguous_runs, &graph)
-            : 0;
-    set<size_t> reachable{boundary};
+    set<size_t> reachable{0};
     const bool shared_tail = initials > 1 && spellings.indices.count(end - 1) &&
                              poet_->HasExactCollocationModel();
-    for (auto pos = spellings.indices.lower_bound(boundary);
-         pos != spellings.indices.end(); ++pos) {
-      const auto start = pos->first;
+    for (const auto& index : spellings.indices) {
+      const auto start = index.first;
       if (!reachable.count(start))
         continue;
       const auto lookup_end = WordLookupEnd(spellings, start, ambiguous_runs);
@@ -407,15 +295,27 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
                        ? user_dict->Lookup(lookup_graph, start,
                                            kMaxSyllablesForUserPhraseQuery)
                        : nullptr;
-      auto fixed = start == 0 && first ? first->Lookup(blacklist)
-                   : reuse && !lookup_end
-                       ? reuse->cache.Lookup(start, blacklist)
-                       : dict->Lookup(lookup_graph, start, blacklist);
-      // Only enlarge the last multi-key continuation. Different initials on
-      // a shared key would otherwise compete for one homophone allowance.
-      const bool expand = shared_tail && start && start + 1 < end;
-      CollectSentenceWords(words, fixed, users, charset_, limit, end,
-                           expand ? initials : 1);
+      // Always consult user data. Do not retain filtered rows, partial
+      // lookups, or the expanded tail from the restricted initial pass.
+      const bool can_reuse = reuse && start && !lookup_end && !users &&
+                             !charset_ && blacklist->empty() &&
+                             max_sentences_ == 1;
+      auto* rows = can_reuse ? &reuse->fixed_rows : nullptr;
+      auto saved = rows ? rows->find(start) : WordGraph::iterator{};
+      if (rows && saved != rows->end()) {
+        words = saved->second;
+      } else {
+        auto fixed = start == 0 && first ? first->Lookup(blacklist)
+                     : reuse && !lookup_end
+                         ? reuse->cache.Lookup(start, blacklist)
+                         : dict->Lookup(lookup_graph, start, blacklist);
+        // Different initials on a shared key can share the same final bucket.
+        const bool expand = shared_tail && start && start + 1 < end;
+        CollectSentenceWords(words, fixed, users, charset_, limit, end,
+                             expand ? initials : 1);
+        if (rows)
+          rows->emplace(start, words);
+      }
       for (const auto& [target, entries] : words) {
         // On the restricted pass only actual words establish a path.
         if (initials > 1 && entries.empty())
@@ -428,7 +328,7 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
   };
 
   // Whole-word lookup and manual selection retain all spellings. Try the
-  // cheaper view before reopening the sentence window on the full graph.
+  // cheaper view first. The two views keep independent search histories.
   if (ambiguous_runs.empty() && auxiliary_suffix_.empty()) {
     const auto initials = SharedInitialCount(
         syllable_graph, syllabifier_->input(), *dict->prism());
@@ -436,14 +336,16 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
       const auto preferred = PreferFewerInitials(syllable_graph);
       if (!preferred.indices.empty()) {
         if (collect(preferred, nullptr, nullptr, initials))
-          return graph;
+          return RankSentences(std::move(graph), supplement_dictionary,
+                               window ? &window->shared_initials : nullptr);
         // A legal spelling can lack a word or fail the character filter.
         graph.clear();
       }
     }
   }
   collect(syllable_graph, first_lookup, window, 1);
-  return graph;
+  return RankSentences(std::move(graph), supplement_dictionary,
+                       window ? &window->history : nullptr);
 }
 
 an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
@@ -529,18 +431,25 @@ an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
   return sentence;
 }
 
-deque<an<Sentence>> ScriptTranslation::MakeSentences(
-    const WordGraph& graph,
-    bool supplement_dictionary) {
+deque<an<Sentence>> ScriptTranslation::RankSentences(
+    WordGraph&& graph,
+    bool supplement_dictionary,
+    an<SentenceHistory>* history) {
   const auto end = syllabifier_->syllable_graph().interpreted_length;
   const auto preceding_text = translator_->GetPrecedingText(start_);
   const bool full_input = start_ + end == end_of_input_;
-  auto sentences =
-      supplement_dictionary
-          ? poet_->MakeModelSupplements(graph, end, preceding_text)
-          : poet_->MakeSentences(graph, end, preceding_text, max_sentences_,
-                                 sentence_cutoff_threshold_,
-                                 full_input && auxiliary_suffix_.empty());
+  deque<an<Sentence>> sentences;
+  if (supplement_dictionary) {
+    sentences = poet_->MakeModelSupplements(graph, end, preceding_text);
+  } else if (history && max_sentences_ == 1) {
+    if (auto first = poet_->ContinueSentence(std::move(graph), end,
+                                             preceding_text, *history))
+      sentences.push_back(std::move(first));
+  } else {
+    sentences = poet_->MakeSentences(graph, end, preceding_text, max_sentences_,
+                                     sentence_cutoff_threshold_,
+                                     full_input && auxiliary_suffix_.empty());
+  }
   for (auto& sentence : sentences) {
     sentence->Offset(start_);
     sentence->set_syllabifier(syllabifier_);
