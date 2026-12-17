@@ -1,7 +1,22 @@
 #include <gtest/gtest.h>
+
+// Must follow gtest (which declares Bool()) and precede the API headers.
 #include <rime_api_stdbool.h>
+
 #include <rime_api.h>
 #include <rime_levers_api.h>
+
+TEST(RimeApiStdboolTest, RegisterModule) {
+  auto* api = RIME_FLAVORED(rime_get_api)();
+  ASSERT_TRUE(RIME_API_AVAILABLE(api, register_module));
+  EXPECT_EQ(&RIME_FLAVORED(RimeRegisterModule), api->register_module);
+  EXPECT_FALSE(api->register_module(nullptr));
+  static RimeModule module = {};
+  RIME_STRUCT_INIT(RimeModule, module);
+  module.module_name = "test_module_stdbool";
+  ASSERT_TRUE(api->register_module(&module));
+  EXPECT_EQ(&module, RimeFindModule(module.module_name));
+}
 
 TEST(RimeApiStdboolTest, GetContext) {
   RIME_FLAVORED(RimeApi)* rime = RIME_FLAVORED(rime_get_api)();
