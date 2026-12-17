@@ -22,6 +22,30 @@ using namespace corrector;
 using Vertex = pair<size_t, SpellingType>;
 using VertexQueue = std::priority_queue<Vertex, vector<Vertex>, std::greater<>>;
 
+namespace {
+
+using Readings = vector<SpellingAccessor::Reading>;
+
+// A shared key can expand to hundreds of readings. Sort references before
+// constructing the much larger EdgeProperties in the flat map.
+void OrderReadings(Readings& readings) {
+  std::sort(readings.begin(), readings.end(), [](const auto& a, const auto& b) {
+    return std::tie(a.id, a.ordinal) < std::tie(b.id, b.ordinal);
+  });
+}
+
+void PrepareEdge(const SpellingAccessor& source,
+                 Readings& readings,
+                 SpellingMap& edge) {
+  readings.clear();
+  source.AppendReadings(&readings);
+  OrderReadings(readings);
+  if (edge.empty())
+    edge.reserve(readings.size());
+}
+
+}  // namespace
+
 // 權重階梯：
 // 1. 全拼：用戶完整輸入了所有編碼。Penalty = 0
 // 2. 簡拼：用戶輸入了縮寫，明確希望匹配某個字。Penalty ≈ -2.3
@@ -119,9 +143,15 @@ int Syllabifier::BuildSyllableGraph(
     bool keep_sequence_paths,
     SpellingType minimum_path_type,
     const WordBoundaryProvider& word_boundaries) {
+  if (!graph)
+    return 0;
+  // Discard any old index before its edge storage can move.
+  if (graph->input_length)
+    *graph = {};
   if (input.empty())
     return 0;
 
+  Readings readings;
   size_t farthest = 0;
   struct Abbreviation {
     size_t start;
@@ -242,12 +272,10 @@ int Syllabifier::BuildSyllableGraph(
           continue;
         SpellingMap& spellings(end_vertices[end_pos]);
         SpellingType end_vertex_type = kInvalidSpelling;
-        // when spelling algebra is enabled,
-        // a spelling evaluates to a set of syllables;
-        // otherwise, it resembles exactly the syllable itself.
-        while (!accessor.exhausted()) {
-          SyllableId syllable_id = accessor.syllable_id();
-          EdgeProperties props(accessor.properties());
+        PrepareEdge(accessor, readings, spellings);
+        for (const auto& reading : readings) {
+          const auto syllable_id = reading.id;
+          EdgeProperties props(reading.properties());
           if ((strict_spelling_ && matches_input &&
                props.type != kNormalSpelling) ||
               (recover_neighbors_ &&
@@ -265,20 +293,17 @@ int Syllabifier::BuildSyllableGraph(
               props.is_correction = true;
               props.credibility = kCorrectionCredibility;
             }
-            auto it = spellings.find(syllable_id);
-            if (it == spellings.end()) {
-              spellings.insert({syllable_id, props});
-            } else {
-              it->second.type = (std::min)(it->second.type, props.type);
-            }
             // let end_vertex_type be the best (smaller) type of spelling
             // that ends at the vertex
             if (end_vertex_type > props.type &&
                 (!props.is_correction || neighbor)) {
               end_vertex_type = props.type;
             }
+            const auto type = props.type;
+            auto it = spellings.emplace_hint(spellings.end(), syllable_id,
+                                             std::move(props));
+            it->second.type = (std::min)(it->second.type, type);
           }
-          accessor.Next();
         }
         if (spellings.empty()) {
           DLOG(INFO) << "not spelled.";
@@ -339,11 +364,12 @@ int Syllabifier::BuildSyllableGraph(
   if (last_type >= kAbbreviation) {
     for (const auto& edge : abbreviations) {
       auto& spellings = graph->edges[edge.start][edge.end];
-      for (auto reading = prism.QuerySpelling(edge.spelling, fuzzy_mask_, view);
-           !reading.exhausted(); reading.Next()) {
+      PrepareEdge(prism.QuerySpelling(edge.spelling, fuzzy_mask_, view),
+                  readings, spellings);
+      for (const auto& reading : readings) {
         auto props = reading.properties();
         props.end_pos = edge.end;
-        spellings.emplace(reading.syllable_id(), std::move(props));
+        spellings.emplace_hint(spellings.end(), reading.id, std::move(props));
       }
     }
   }
@@ -363,27 +389,27 @@ int Syllabifier::BuildSyllableGraph(
       // remove disqualified syllables (eg. matching abbreviated spellings)
       // when there is a path of more favored type
       SpellingType edge_type = kInvalidSpelling;
-      for (auto k = j->second.begin(); k != j->second.end();) {
-        if (k->second.is_correction) {
-          ++k;
-          continue;  // Don't care correction edges
-        }
+      // Compact once. Erasing individual readings shifts the entire suffix
+      // repeatedly for shared keys with many disqualified abbreviations.
+      auto kept = j->second.begin();
+      for (auto k = kept; k != j->second.end(); ++k) {
         auto& props = k->second;
-        if (!keep_sequence_paths && props.type > last_type &&
-            !props.auxiliary_chars) {
-          if (props.alternatives.empty()) {
-            j->second.erase(k++);
+        if (!props.is_correction && !keep_sequence_paths &&
+            props.type > last_type && !props.auxiliary_chars) {
+          if (props.alternatives.empty())
             continue;
-          }
           auto alternatives = std::move(props.alternatives);
           props = std::move(alternatives.back());
           alternatives.pop_back();
           props.alternatives = std::move(alternatives);
         }
-        if (!props.auxiliary_chars)
+        if (!props.is_correction && !props.auxiliary_chars)
           edge_type = (std::min)(edge_type, props.type);
-        ++k;
+        if (kept != k)
+          *kept = std::move(*k);
+        ++kept;
       }
+      j->second.erase(kept, j->second.end());
       if (j->second.empty()) {
         j = ends.erase(j);
       } else {
@@ -438,19 +464,28 @@ bool Syllabifier::AddCompletions(const string& input,
     return false;
   auto& ends = graph->edges[start];
   auto& spellings = ends[input.length()];
+  Readings readings;
+  readings.reserve(keys.size());
   for (const auto& match : keys) {
-    if (match.length < remaining)
-      continue;
-    for (auto accessor = prism.QuerySpelling(match.value, fuzzy_mask_, view);
-         !accessor.exhausted(); accessor.Next()) {
-      auto props = accessor.properties();
-      if (props.type < kAbbreviation) {
-        props.type = kCompletion;
-        props.credibility += kCompletionPenalty;
-        props.end_pos = input.length();
-        spellings.emplace(accessor.syllable_id(), props);
-      }
-    }
+    if (match.length >= remaining)
+      prism.QuerySpelling(match.value, fuzzy_mask_, view)
+          .AppendReadings(&readings, kWeakSpelling);
+  }
+  // Multiple completions can resolve to the same syllable. Keep the first
+  // eligible one in the original ExpandSearch order, as emplace did.
+  OrderReadings(readings);
+  readings.erase(
+      std::unique(readings.begin(), readings.end(),
+                  [](const auto& a, const auto& b) { return a.id == b.id; }),
+      readings.end());
+  if (spellings.empty())
+    spellings.reserve(readings.size());
+  for (const auto& reading : readings) {
+    auto props = reading.properties();
+    props.type = kCompletion;
+    props.credibility += kCompletionPenalty;
+    props.end_pos = input.length();
+    spellings.emplace_hint(spellings.end(), reading.id, std::move(props));
   }
   if (spellings.empty()) {
     ends.erase(input.length());
@@ -486,8 +521,13 @@ void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
 }
 
 void Syllabifier::Transpose(SyllableGraph* graph) {
+  graph->indices.reserve(graph->edges.size());
   for (const auto& start : graph->edges) {
     auto& index(graph->indices[start.first]);
+    size_t count = 0;
+    for (const auto& end : start.second)
+      count += end.second.size();
+    index.reserve(count);
     for (const auto& end : boost::adaptors::reverse(start.second)) {
       for (const auto& spelling : end.second) {
         auto& readings = index[spelling.first];

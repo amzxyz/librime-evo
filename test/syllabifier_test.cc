@@ -152,6 +152,54 @@ TEST(RimeSyllabifierAbbreviationTest, WeakInitialsYieldButAbbrevSurvives) {
   prism.Remove();
 }
 
+TEST(RimeSyllabifierAbbreviationTest, SharedReadingsKeepPriorityAfterPruning) {
+  Prism prism(path{"shared_reading_order.prism.bin"});
+  Script script;
+  auto& readings = script["2"];
+  readings = {Spelling("d"), Spelling("c"), Spelling("a"), Spelling("b"),
+              Spelling("d")};
+  readings[0].properties.tips = "first";
+  readings[0].properties.type = kAbbreviation;
+  readings[1].properties.type = kAbbreviation;
+  readings[2].properties.type = kAbbreviation;
+  readings[4].properties.tips = "last";
+  ASSERT_TRUE(prism.Build({"a", "b", "c", "d"}, &script));
+
+  SyllableGraph graph;
+  ASSERT_EQ(1, Syllabifier().BuildSyllableGraph("2", prism, &graph));
+  const auto& edge = graph.edges.at(0).at(1);
+  ASSERT_EQ(2u, edge.size());
+  EXPECT_EQ(1, edge.begin()->first);
+  EXPECT_EQ(kNormalSpelling, edge.at(3).type);
+  EXPECT_EQ("first", edge.at(3).tips);
+  const auto& index = graph.indices.at(0);
+  EXPECT_EQ(&edge.at(1), index.at(1).at(0));
+  EXPECT_EQ(&edge.at(3), index.at(3).at(0));
+  prism.Remove();
+}
+
+TEST(RimeSyllabifierAbbreviationTest, CompletionKeepsFirstEligibleReading) {
+  Prism prism(path{"completion_reading_order.prism.bin"});
+  Script script;
+  script["xa"] = {Spelling("b"), Spelling("a")};
+  script["xb"] = {Spelling("a"), Spelling("b")};
+  script["xa"][0].properties.tips = "first b";
+  script["xa"][1].properties.type = kAbbreviation;
+  script["xb"][0].properties.tips = "eligible a";
+  script["xb"][1].properties.tips = "second b";
+  ASSERT_TRUE(prism.Build({"a", "b"}, &script));
+
+  Syllabifier syllabifier(" '", true);
+  SyllableGraph graph;
+  ASSERT_EQ(1, syllabifier.BuildSyllableGraph("x", prism, &graph));
+  const auto& edge = graph.edges.at(0).at(1);
+  ASSERT_EQ(2u, edge.size());
+  EXPECT_EQ("eligible a", edge.at(0).tips);
+  EXPECT_EQ("first b", edge.at(1).tips);
+  EXPECT_EQ(kCompletion, edge.at(1).type);
+  prism.Remove();
+}
+
 TEST_F(RimeSyllabifierTest, CaseChangan) {
   Syllabifier s;
   SyllableGraph g;
@@ -233,6 +281,38 @@ TEST_F(RimeSyllabifierTest, TransposedSyllableGraph) {
   ASSERT_EQ(1, g.indices[0][syllable_id_["chan"]].size());
   ASSERT_FALSE(nullptr == g.indices[0][syllable_id_["chan"]][0]);
   EXPECT_EQ(4, g.indices[0][syllable_id_["chan"]][0]->end_pos);
+}
+
+TEST_F(RimeSyllabifierTest, MoveAndRebuildGraphWithAuxiliaryAlternatives) {
+  Syllabifier syllabifier;
+  const auto id = syllable_id_.at("chan");
+  auto allowed = std::make_shared<const set<string>>(set<string>{"产"});
+  syllabifier.SetAuxiliaryLookup([&](std::string_view input,
+                                     const vector<Prism::Match>&,
+                                     vector<AuxGraphMatch>* matches) {
+    if (input == "changan")
+      matches->push_back({4, id, allowed});
+  });
+  SyllableGraph graph;
+  ASSERT_EQ(7, syllabifier.BuildSyllableGraph("changan", *prism_, &graph));
+  SyllableGraph moved = std::move(graph);
+  ASSERT_TRUE(moved.has_auxiliary);
+  const auto& edge = moved.edges.at(0).at(4).at(id);
+  const auto& readings = moved.indices.at(0).at(id);
+  ASSERT_EQ(1u, edge.alternatives.size());
+  ASSERT_EQ(2u, readings.size());
+  EXPECT_EQ(&edge, readings[0]);
+  EXPECT_EQ(&edge.alternatives.front(), readings[1]);
+
+  ASSERT_EQ(2, syllabifier.BuildSyllableGraph("tu", *prism_, &moved));
+  EXPECT_FALSE(moved.has_auxiliary);
+  ASSERT_EQ(1u, moved.indices.size());
+  EXPECT_EQ(0u, moved.indices.at(0).count(id));
+  const auto tu = syllable_id_.at("tu");
+  EXPECT_EQ(&moved.edges.at(0).at(2).at(tu), moved.indices.at(0).at(tu).at(0));
+  EXPECT_EQ(0, syllabifier.BuildSyllableGraph("", *prism_, &moved));
+  EXPECT_TRUE(moved.edges.empty());
+  EXPECT_TRUE(moved.indices.empty());
 }
 
 TEST_F(RimeSyllabifierTest, PruneDisconnectedExternalWordBoundaries) {

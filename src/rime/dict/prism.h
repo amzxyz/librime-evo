@@ -141,6 +141,17 @@ class SpellingAccessor {
   SpellingType type() const;
   RIME_DLL SpellingProperties properties() const;
 
+  // Descriptors are borrowed while the Prism is mapped. The ordinal keeps
+  // the first reading first even when a batch combines several keys.
+  struct Reading {
+    SyllableId id;
+    uint32_t ordinal;
+    const prism::SpellingDescriptor* descriptor;
+    SpellingProperties properties() const;
+  };
+  void AppendReadings(vector<Reading>* readings,
+                      SpellingType max_type = kInvalidSpelling) const;
+
  protected:
   SyllableId spelling_id_;
   prism::SpellingDescriptor* iter_;

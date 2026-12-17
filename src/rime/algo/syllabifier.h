@@ -11,6 +11,8 @@
 #include <stdint.h>
 #include <functional>
 #include <set>
+#include <boost/container/flat_map.hpp>
+#include <boost/container/small_vector.hpp>
 #include <rime_api.h>
 #include <rime/common.h>
 #include <rime/dict/prism.h>
@@ -38,14 +40,19 @@ struct EdgeProperties : SpellingProperties {
   vector<EdgeProperties> alternatives;
 };
 
-using SpellingMap = map<SyllableId, EdgeProperties>;
-using VertexMap = map<size_t, SpellingType>;
-using EndVertexMap = map<size_t, SpellingMap>;
-using EdgeMap = map<size_t, EndVertexMap>;
+// Build the edges in contiguous storage before taking pointers to them.
+// Keep a lone reading inline. Shared keys reserve their whole batch at once.
+using SpellingMap =
+    boost::container::small_flat_map<SyllableId, EdgeProperties, 1>;
+using VertexMap = boost::container::flat_map<size_t, SpellingType>;
+using EndVertexMap = boost::container::flat_map<size_t, SpellingMap>;
+using EdgeMap = boost::container::flat_map<size_t, EndVertexMap>;
 
-using SpellingPropertiesList = vector<const EdgeProperties*>;
-using SpellingIndex = map<SyllableId, SpellingPropertiesList>;
-using SpellingIndices = map<size_t, SpellingIndex>;
+using SpellingPropertiesList =
+    boost::container::small_vector<const EdgeProperties*, 2>;
+using SpellingIndex =
+    boost::container::flat_map<SyllableId, SpellingPropertiesList>;
+using SpellingIndices = boost::container::flat_map<size_t, SpellingIndex>;
 
 struct AuxGraphMatch {
   size_t length = 0;
@@ -70,6 +77,13 @@ using AuxMatchProvider = std::function<void(std::string_view,
 using WordBoundaryProvider = std::function<void(size_t, vector<size_t>*)>;
 
 struct SyllableGraph {
+  // Transpose() stores pointers into edges. Never copy them into another owner.
+  SyllableGraph() = default;
+  SyllableGraph(const SyllableGraph&) = delete;
+  SyllableGraph& operator=(const SyllableGraph&) = delete;
+  SyllableGraph(SyllableGraph&&) = default;
+  SyllableGraph& operator=(SyllableGraph&&) = default;
+
   bool has_auxiliary = false;
   size_t input_length = 0;
   size_t interpreted_length = 0;

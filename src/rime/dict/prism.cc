@@ -319,18 +319,32 @@ SpellingType SpellingAccessor::type() const {
              : kNormalSpelling;
 }
 
+void SpellingAccessor::AppendReadings(vector<Reading>* readings,
+                                      SpellingType max_type) const {
+  for (auto source = *this; !source.exhausted(); source.Next()) {
+    if (max_type != kInvalidSpelling && source.type() > max_type)
+      continue;
+    readings->push_back({source.syllable_id(),
+                         static_cast<uint32_t>(readings->size()),
+                         source.iter_});
+  }
+}
+
 SpellingProperties SpellingAccessor::properties() const {
+  return Reading{spelling_id_, 0, iter_ && iter_ < end_ ? iter_ : nullptr}
+      .properties();
+}
+
+SpellingProperties SpellingAccessor::Reading::properties() const {
   SpellingProperties props;
-  if (iter_ && iter_ < end_) {
-    const uint32_t packed_type = iter_->flags;
+  if (descriptor) {
+    const uint32_t packed_type = descriptor->flags;
     props.type = static_cast<SpellingType>(packed_type & kSpellingTypeMask);
     props.is_correction = (packed_type & kTypeIsCorrectionMask) != 0;
     props.fuzzy_mask = RequiredFuzzy(packed_type);
-    props.credibility = iter_->credibility;
-    if (!iter_->tips.empty()) {
-      string hints = iter_->tips.c_str();
-      props.tips = std::move(hints);
-    }
+    props.credibility = descriptor->credibility;
+    if (!descriptor->tips.empty())
+      props.tips = descriptor->tips.c_str();
   }
   return props;
 }
