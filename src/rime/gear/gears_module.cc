@@ -12,6 +12,7 @@
 #include <rime/gear/ascii_composer.h>
 #include <rime/gear/ascii_segmentor.h>
 #include <rime/gear/chord_composer.h>
+#include <rime/gear/contextual_code.h>
 #include <rime/gear/echo_translator.h>
 #include <rime/gear/english_translator.h>
 #include <rime/gear/editor.h>
@@ -49,6 +50,7 @@ static void rime_gears_initialize() {
   // processors
   r.Register("ascii_composer", new Component<AsciiComposer>);
   r.Register("chord_composer", new ChordComposerComponent);
+  r.Register("contextual_code", new Component<ContextualCode>);
   r.Register("express_editor", new Component<ExpressEditor>);
   r.Register("fluid_editor", new Component<FluidEditor>);
   r.Register("fluency_editor", new Component<FluidEditor>);  // alias

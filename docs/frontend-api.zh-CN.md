@@ -11,6 +11,7 @@
 | `switcher/fix_schema_list_order` | 传统配置；下一会话的实际初始方案通过 get_initial_schema 获取 |
 | `translator/dictionary`、`translator/prism`、`prisms`、`build` | 内核资源工厂解释；前端不推导编译文件名 |
 | `grammar/language` | 模型插件解析；预热返回实际映射文件路径 |
+| `contextual_code/rules` | 内核按光标前文和未确认原码处理指定字符，前端照常发送按键 |
 | 候选编辑 | 通过 edit_candidate 直接调用内核的候选编辑动作 |
 | `runtime_settings` | 使用 get_settings / get_setting / select_setting，无需解析配置组 |
 
@@ -46,6 +47,32 @@
 - 前端编译时使用对应特性宏，运行时使用 RIME_API_AVAILABLE 检查函数可用性；不得仅凭引擎名称认定功能。
 - 内核重构、上游同步、第三方代码移植及发布前检查公共 C ABI。确需破坏时先说明原因、影响与迁移方案。
 - 公共 C ABI 兼容不代表内部 C++ 插件 ABI 或数据格式兼容。
+
+## 上下文字符处理
+
+在 `engine/processors` 中将 `contextual_code` 放在 `recognizer`、快捷键处理器之后，`speller` 和 `punctuator` 之前。在方案顶层的 `contextual_code/rules` 中配置按键和对应的输出。
+
+```yaml
+contextual_code:
+  rules:
+    - {accept: ':', before: ['http', 'https', 'ftp'], output: '://'}
+    - accept: '.'
+      before: ['@qq', '@vip.qq', '@gmail', '@163']
+      output: '.'
+      direct_suffixes: [com, cn]
+```
+
+输入 `@` 后仍可打字选「群主」。如果 `qq` 还在组合，空格照常选词，按句号键才提交原码 `qq.`。如果 `@qq` 已上屏，句号键只提交 `.`。整串仍在组合的邮箱继续由 `recognizer` 处理。
+
+- `accept` 是一个可打印的 ASCII 字符，可以是字母、数字或标点。按顺序使用第一条命中规则的 `output`，未命中时继续正常处理。
+- `before` 数组按字面后缀匹配，忽略 ASCII 字母大小写。单个字符串按正则表达式匹配。匹配必须止于光标，覆盖全部未确认原码和至少一部分已上屏的前文。
+- 可选的 `direct_suffixes` 让后续按键在匹配时逐个按原样上屏。上例中打完 `com` 或 `cn` 即可接着输入中文，此时空格会输入空格。中途打错时，不匹配的键照常处理，已上屏的字母可用退格删除。去掉这一行即可保留句号转换、关闭后缀直输。
+
+前端通过 `set_editor_context` 提供组合区外的光标前文。已知行首或存在选区时不会借用历史。前文未知时只回看当前会话连续上屏的记录，最多 256 字节。未报告光标位置的前端无法辨认应用内的粘贴和鼠标移光标等外部编辑。
+
+动态键帽仍用 `get_property` 查询 `contextual_punctuation/.`，末尾的 `.` 可换成其他已配置的按键。这个只读属性返回当前按键的输出，不含未确认原码。未命中、旧内核不支持或缓冲区不足时沿用原键帽。查询不会模拟按键、触发属性通知或改变候选和提交历史，实际按键仍走正常处理顺序。
+
+符号盘或剪贴板可以直接向编辑器写入 `@`。在下次查询或按键前，通过 `set_editor_context` 更新前文即可。不要把已上屏的文字重发为按键。切换编辑器、手动移动光标或外部改写文本后，应更新上下文标识并丢弃过期的异步读取结果。
 
 ## 普通开关记忆
 

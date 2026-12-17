@@ -18,6 +18,7 @@
 #include <rime/key_event.h>
 #include <rime/menu.h>
 #include <rime/module.h>
+#include <rime/punctuation_preview.h>
 #include <rime/registry.h>
 #include <rime/schema.h>
 #include <rime/service.h>
@@ -466,12 +467,25 @@ RIME_DEPRECATED Bool RimeGetProperty(RimeSessionId session_id,
                                      const char* prop,
                                      char* value,
                                      size_t buffer_size) {
+  if (!prop || !value || !buffer_size)
+    return False;
   an<Session> session(Service::instance().GetSession(session_id));
   if (!session)
     return False;
   Context* ctx = session->context();
   if (!ctx)
     return False;
+  constexpr std::string_view prefix = "contextual_punctuation/";
+  const std::string_view name(prop);
+  if (name.size() == prefix.size() + 1 &&
+      name.substr(0, prefix.size()) == prefix) {
+    const auto output =
+        PunctuationPreview::Query(session->engine(), name.back());
+    if (output.empty() || output.size() >= buffer_size)
+      return False;
+    memcpy(value, output.c_str(), output.size() + 1);
+    return True;
+  }
   string str_value(ctx->get_property(prop));
   if (str_value.empty())
     return False;

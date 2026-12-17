@@ -29,6 +29,7 @@
 #include <rime/key_event.h>
 #include <rime/menu.h>
 #include <rime/processor.h>
+#include <rime/punctuation_preview.h>
 #include <rime/schema.h>
 #include <rime/segmentation.h>
 #include <rime/segmentor.h>
@@ -109,6 +110,7 @@ inline void UpdateComponentConditions(vector<ComponentEntry<T>>& components,
 
 class ConcreteEngine : public Engine {
  public:
+  friend class PunctuationPreview;
   ConcreteEngine();
   ~ConcreteEngine() override;
   bool ProcessKey(const KeyEvent& key_event) override {
@@ -193,6 +195,20 @@ class ConcreteEngine : public Engine {
 
 Engine* Engine::Create() {
   return new ConcreteEngine;
+}
+
+string PunctuationPreview::Query(Engine* engine, char key) {
+  auto* active = dynamic_cast<ConcreteEngine*>(engine->active_engine());
+  if (!active)
+    return {};
+  for (const auto& entry : active->processors_) {
+    if (!entry.enabled)
+      continue;
+    if (auto* preview =
+            dynamic_cast<const PunctuationPreview*>(entry.component.get()))
+      return preview->PreviewPunctuation(key);
+  }
+  return {};
 }
 
 void Engine::GetCodeChoiceDetails(vector<CodeChoiceDetail>* result) {
