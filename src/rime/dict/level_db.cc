@@ -6,6 +6,7 @@
 //
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include <leveldb/write_batch.h>
 #include <rime/common.h>
 #include <rime/service.h>
+#include <rime/algo/cooldown.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/user_db.h>
 
@@ -151,8 +153,13 @@ struct LevelDbWrapper {
   leveldb::WriteBatch batch;
   an<LevelDbSnapshot> snapshot;
   an<LevelDbChanges> changes = New<LevelDbChanges>();
+  Cooldown cache_retry{std::chrono::seconds(1)};
 
   bool BuildQueryCache() {
+    // Both cold queries and compaction can trigger a full scan. On failure,
+    // keep the previous snapshot and overlay, or fall back to a direct cursor.
+    if (cache_retry.active())
+      return false;
     auto next = New<LevelDbSnapshot>();
     leveldb::ReadOptions options;
     options.fill_cache = false;
@@ -164,8 +171,10 @@ struct LevelDbWrapper {
       next->data.append(key.data(), key.size());
       next->data.append(value.data(), value.size());
     }
-    if (!it->status().ok())
+    if (!it->status().ok()) {
+      cache_retry.Start();
       return false;
+    }
     snapshot = std::move(next);
     changes = New<LevelDbChanges>();
     return true;
@@ -346,7 +355,13 @@ bool LevelDb::EnableQueryCache() {
 }
 
 bool LevelDb::RebuildQueryCache() {
-  return loaded() && (!query_cache_enabled_ || db_->BuildQueryCache());
+  if (!loaded())
+    return false;
+  if (!query_cache_enabled_)
+    return true;
+  // Explicit reloads must observe repairs immediately.
+  db_->cache_retry.Cancel();
+  return db_->BuildQueryCache();
 }
 
 bool LevelDb::Fetch(const string& key, string* value) {

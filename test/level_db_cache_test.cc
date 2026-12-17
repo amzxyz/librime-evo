@@ -2,11 +2,13 @@
 // Distributed under the BSD License
 //
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <random>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <gtest/gtest.h>
+#include <rime/algo/cooldown.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/user_db.h>
 #include <rime/dict/user_dictionary.h>
@@ -14,6 +16,26 @@
 using namespace rime;
 
 namespace {
+struct CacheTestClock : std::chrono::steady_clock {
+  inline static time_point time{};
+  static time_point now() { return time; }
+};
+
+TEST(RimeCacheRetryTest, ExpiresAndAllowsExplicitReload) {
+  using namespace std::chrono_literals;
+  BasicCooldown<CacheTestClock> retry(1s);
+  EXPECT_FALSE(retry.active());
+  retry.Start();
+  CacheTestClock::time += 999ms;
+  EXPECT_TRUE(retry.active());
+  CacheTestClock::time += 1ms;
+  EXPECT_FALSE(retry.active());
+  retry.Start();
+  EXPECT_TRUE(retry.active());
+  retry.Cancel();
+  EXPECT_FALSE(retry.active());
+}
+
 class FaultInjectingUserDb : public UserDbWrapper<LevelDb> {
  public:
   using UserDbWrapper<LevelDb>::UserDbWrapper;
