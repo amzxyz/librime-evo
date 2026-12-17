@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <cstring>
 #include <memory>
+#include <vector>
 #include <rime/algo/syllabifier.h>
 #include <rime/dict/table.h>
 
@@ -418,3 +419,93 @@ TEST_F(RimeTableTest, QueryWithSyllableGraph) {
   EXPECT_STREQ("lia", Text(result[4].front()).c_str());
   EXPECT_FALSE(result[4].front().Next());
 }
+
+namespace {
+
+rime::SyllableGraph MakeGraph(const std::vector<std::vector<int>>& readings) {
+  rime::SyllableGraph graph;
+  graph.input_length = graph.interpreted_length = readings.size();
+  for (size_t pos = 0; pos < readings.size(); ++pos) {
+    for (int id : readings[pos])
+      graph.edges[pos][pos + 1][id].end_pos = pos + 1;
+  }
+  // Finish building the flat maps before taking addresses of their edges.
+  for (auto& [pos, ends] : graph.edges) {
+    for (auto& [id, edge] : ends.begin()->second)
+      graph.indices[pos][id].push_back(&edge);
+  }
+  return graph;
+}
+
+}  // namespace
+
+TEST_F(RimeTableTest, WideSharedKeysKeepEveryReadingAndExactPrefix) {
+  // A combined spelling index can contain IDs absent from this table.
+  std::vector<int> wide;
+  for (int id = 0; id < 32; ++id)
+    wide.push_back(id);
+  auto graph = MakeGraph({{0}, {1}, wide, wide, {2}, {1}});
+  rime::TableQueryResult result;
+  ASSERT_TRUE(table_->Query(graph, 1, &result));
+  ASSERT_EQ(1u, result[2].size());
+  EXPECT_EQ("yi", Text(result[2].front()));
+  ASSERT_EQ(2u, result[4].size());
+  EXPECT_EQ("yi-er-san", Text(result[4].front()));
+  auto& tails = result[4].back();
+  EXPECT_EQ("yi-er-san-si", Text(tails));
+  ASSERT_TRUE(tails.Next());
+  EXPECT_EQ("yi-er-san-er-yi", Text(tails));
+}
+
+TEST_F(RimeTableTest, RemappedChildrenUseGlobalReadings) {
+  rime::SyllableIdMap ids;
+  ids.to_local = {4, 3, 2, 1, 0};
+  ids.to_global = {4, 3, 2, 1, 0};
+  auto graph = MakeGraph({{3}, {2}, {1}, {0}});
+  rime::TableQueryResult result;
+  ASSERT_TRUE(table_->Query(graph, 0, &result, &ids));
+  ASSERT_EQ(2u, result[3].size());
+  EXPECT_EQ("yi-er-san", Text(result[3].front()));
+  EXPECT_EQ("yi-er-san-si", Text(result[3].back()));
+  const auto code = result[3].back().code();
+  ASSERT_EQ(4u, code.size());
+  EXPECT_EQ(0, code.back());
+}
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeTableTest, ASecondTailCanMatchWhenTheFirstCannot) {
+  auto graph = MakeGraph({{1}, {2}, {3}, {2}, {1}});
+  rime::TableQueryResult result;
+  ASSERT_TRUE(table_->Query(graph, 0, &result, nullptr,
+                            rime::Table::TailMode::kMatchInput, nullptr));
+  ASSERT_EQ(2u, result[3].size());
+  auto& tails = result[3].back();
+  ASSERT_TRUE(tails.Next());
+  EXPECT_EQ("yi-er-san-er-yi", Text(tails));
+}
+
+TEST_F(RimeTableTest, MissingThirdSyllableStillTracksItsPosition) {
+  auto graph = MakeGraph({{1}, {2}, {4}});
+  rime::TableQueryResult result;
+  size_t dependency = 0;
+  ASSERT_TRUE(table_->Query(graph, 0, &result, nullptr,
+                            rime::Table::TailMode::kMatchInput, &dependency));
+  EXPECT_EQ(2u, dependency);
+  ASSERT_EQ(1u, result.size());
+  ASSERT_EQ(1u, result[1].size());
+  EXPECT_EQ("yi", Text(result[1].front()));
+}
+
+TEST_F(RimeTableTest, PrefixCompletionsDoNotNeedAnotherInputEdge) {
+  auto graph = MakeGraph({{1}, {2}});
+  rime::TableQueryResult result;
+  std::vector<rime::TablePrefixMatch> completions;
+  ASSERT_TRUE(table_->Query(graph, 0, &result, nullptr,
+                            rime::Table::TailMode::kMatchInput, nullptr, 0,
+                            &completions));
+  ASSERT_EQ(2u, completions.size());
+  EXPECT_EQ(2u, completions.front().matched_code_size);
+  EXPECT_EQ("yi-er-san", Text(completions.front().entries));
+  EXPECT_EQ("yi-er-san-si", Text(completions.back().entries));
+}
+#endif

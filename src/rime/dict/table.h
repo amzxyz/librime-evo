@@ -294,6 +294,17 @@ class Table : public MappedFile {
              size_t* last_dependency,
              size_t required_end,
              vector<TablePrefixMatch>* completions = nullptr);
+  // Raw queries expose the entire tail bucket. Dictionary lookups can
+  // discard a bucket when no entry can continue on the input graph.
+  enum class TailMode { kAll, kMatchInput };
+  bool Query(const SyllableGraph& syll_graph,
+             size_t start_pos,
+             TableQueryResult* result,
+             const SyllableIdMap* code_map,
+             TailMode tail_mode,
+             size_t* last_dependency,
+             size_t required_end = 0,
+             vector<TablePrefixMatch>* completions = nullptr);
   RIME_DLL string GetEntryText(const table::Entry& entry);
   // Entry text IDs are local to this table.
   StringId FindTextId(std::string_view text) const {

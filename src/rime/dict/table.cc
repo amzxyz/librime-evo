@@ -783,10 +783,120 @@ void Table::AddPrefixCompletions(const TableQuery& query,
   }
 }
 
+namespace {
+
+// Many paths through a shared key visit the same input position. Index its
+// edges once, without copying the readings or retaining graph pointers between
+// queries. Narrow rows still use the graph's sorted index.
+class QuerySpellings {
+ public:
+  using Slots = vector<const SpellingPropertiesList*>;
+
+  QuerySpellings(const SyllableGraph& graph, size_t start, size_t syllables)
+      : indices_(graph.indices), start_(start), syllables_(syllables) {
+    // Bound even a long input with a large syllabary. Positions outside
+    // this window simply use the ordinary merge or binary search.
+    constexpr size_t kBudget = 128 * 1024;
+    const uint64_t bytes =
+        sizeof(Row) + uint64_t(syllables) * sizeof(Slots::value_type);
+    if (syllables)
+      span_ =
+          (std::min)(graph.interpreted_length - start, size_t(kBudget / bytes));
+  }
+
+  bool CanFollow(size_t pos, const table::TrunkIndex& children) {
+    const auto* row = Get(pos);
+    if (!row || (row->slots.empty() && children.size > 1))
+      return true;
+    return std::any_of(
+        children.begin(), children.end(),
+        [&](const auto& child) { return row->Contains(child.key); });
+  }
+
+  bool CanFollow(size_t pos, const table::TailIndex& tail) {
+    if (!tail.size || !tail.at[0].extra_code.size)
+      return true;
+    const auto* row = Get(pos);
+    const auto first = tail.at[0].extra_code.at[0];
+    if (!row || row->Contains(first))
+      return true;
+    // Only reject a whole bucket if all its entries require the same
+    // missing syllable. The dictionary still matches each distinct suffix.
+    return std::any_of(tail.begin() + 1, tail.end(), [first](const auto& item) {
+      return !item.extra_code.size || item.extra_code.at[0] != first;
+    });
+  }
+
+  const Slots* ForScan(size_t pos, size_t spellings, size_t children) {
+    // Scanning a very wide trunk costs more than searching for each key.
+    if (spellings < kMinDense || children >= 4 * spellings)
+      return nullptr;
+    const auto* row = Get(pos);
+    return row && !row->slots.empty() ? &row->slots : nullptr;
+  }
+
+ private:
+  static constexpr size_t kMinDense = 24;
+  struct Row {
+    const SpellingIndex* index = nullptr;
+    Slots slots;
+
+    bool Contains(SyllableId id) const {
+      if (slots.empty())
+        return index->find(id) != index->end();
+      return static_cast<size_t>(id) < slots.size() && slots[id];
+    }
+  };
+
+  const Row* Get(size_t pos) {
+    if (pos - start_ >= span_)
+      return nullptr;
+    if (rows_.empty())
+      rows_.resize(span_);
+    auto& row = rows_[pos - start_];
+    if (!row.index) {
+      const auto it = indices_.find(pos);
+      if (it == indices_.end())
+        return nullptr;
+      row.index = &it->second;
+      // Most positions reached by a single path never need a dense index.
+      return &row;
+    }
+    if (row.slots.empty() && row.index->size() >= kMinDense) {
+      row.slots.resize(syllables_);
+      for (const auto& [id, edges] : *row.index) {
+        if (static_cast<size_t>(id) < syllables_)
+          row.slots[id] = &edges;
+      }
+    }
+    return &row;
+  }
+
+  const SpellingIndices& indices_;
+  const size_t start_;
+  const size_t syllables_;
+  size_t span_ = 0;
+  vector<Row> rows_;
+};
+
+}  // namespace
+
 bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
                   TableQueryResult* result,
                   const SyllableIdMap* code_map,
+                  size_t* last_dependency,
+                  size_t required_end,
+                  vector<TablePrefixMatch>* completions) {
+  return Query(syll_graph, start_pos, result, code_map, TailMode::kAll,
+               last_dependency, required_end, completions);
+}
+
+bool Table::Query(const SyllableGraph& syll_graph,
+                  size_t start_pos,
+                  TableQueryResult* result,
+                  const SyllableIdMap* code_map,
+                  TailMode tail_mode,
                   size_t* last_dependency,
                   size_t required_end,
                   vector<TablePrefixMatch>* completions) {
@@ -795,6 +905,12 @@ bool Table::Query(const SyllableGraph& syll_graph,
   result->clear();
   if (completions)
     completions->clear();
+  // A remapped table must be visited in global id order. Completions can
+  // legitimately extend beyond the last input edge.
+  const bool direct =
+      !completions && (!code_map || (code_map->to_local.empty() &&
+                                     code_map->to_global.empty()));
+  QuerySpellings lookup(syll_graph, start_pos, direct ? index_->size : 0);
   struct QueryState {
     size_t position;
     TableQuery query;
@@ -802,11 +918,11 @@ bool Table::Query(const SyllableGraph& syll_graph,
   };
   std::queue<QueryState> q;
   TableQuery initial_state(index_, code_map);
+  if (last_dependency)
+    *last_dependency = (std::max)(*last_dependency, start_pos);
   q.push({start_pos, initial_state, nullptr});
   while (!q.empty()) {
     size_t current_pos = q.front().position;
-    if (last_dependency)
-      *last_dependency = (std::max)(*last_dependency, current_pos);
     TableQuery query(std::move(q.front().query));
     auto auxiliary_path = std::move(q.front().auxiliary_path);
     q.pop();
@@ -861,17 +977,24 @@ bool Table::Query(const SyllableGraph& syll_graph,
         }
         if (!next_index)
           continue;
-        if (!completions && end_pos >= syll_graph.interpreted_length) {
-          if (last_dependency)
-            *last_dependency = (std::max)(*last_dependency, end_pos);
+        // A missing continuation can become valid on the next keystroke.
+        // Track the dependency even when it never enters the queue.
+        if (last_dependency)
+          *last_dependency = (std::max)(*last_dependency, end_pos);
+        if (!completions && end_pos >= syll_graph.interpreted_length)
           continue;
-        }
-        if (query.level() == 0)
+        if (query.level() == 0) {
           query.lv2_index_ = &next_index->trunk();
-        else if (query.level() == 1)
+        } else if (query.level() == 1) {
+          if (direct && !lookup.CanFollow(end_pos, next_index->trunk()))
+            continue;
           query.lv3_index_ = &next_index->trunk();
-        else
+        } else {
+          if (direct && tail_mode == TailMode::kMatchInput &&
+              !lookup.CanFollow(end_pos, next_index->tail()))
+            continue;
           query.lv4_index_ = &next_index->tail();
+        }
         query.Push(id, credibility, quality_len, current_pos,
                    abbreviated_auxiliary);
         q.push({end_pos, query, std::move(path)});
@@ -899,6 +1022,14 @@ bool Table::Query(const SyllableGraph& syll_graph,
             find_node(trunk->begin(), trunk->end(), code_map->Local(id));
         if (node != trunk->end())
           visit(id, options, node->entries, node->next_level.get());
+      }
+    } else if (const auto* slots =
+                   lookup.ForScan(current_pos, spellings.size(), trunk->size)) {
+      for (const auto& node : *trunk) {
+        if (static_cast<size_t>(node.key) >= slots->size())
+          continue;
+        if (const auto* options = (*slots)[node.key])
+          visit(node.key, *options, node.entries, node.next_level.get());
       }
     } else if (trunk->size < spellings.size()) {
       for (const auto& node : *trunk) {

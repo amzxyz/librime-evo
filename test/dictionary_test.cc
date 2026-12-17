@@ -196,6 +196,41 @@ TEST_F(RimeDictionaryTest, CachedScriptLookupKeepsPredictiveAndExactOrder) {
   }
 }
 
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeDictionaryTest, PrunedTailIsRecheckedAfterEditingItsFirstSyllable) {
+  rime::SyllableGraph missing;
+  rime::SyllableGraph matching;
+  rime::Syllabifier syllabifier;
+  ASSERT_EQ(9u, syllabifier.BuildSyllableGraph("buhaoyiba", *dict_->prism(),
+                                               &missing));
+  ASSERT_EQ(9u, syllabifier.BuildSyllableGraph("buhaoyisi", *dict_->prism(),
+                                               &matching));
+  const auto& table = dict_->primary_table();
+  rime::TableQueryResult raw;
+  ASSERT_TRUE(table->Query(missing, 0, &raw));
+  ASSERT_FALSE(raw[7].empty());
+  ASSERT_NE(nullptr, raw[7].back().extra_code());
+
+  rime::TableQueryResult filtered;
+  size_t dependency = 0;
+  ASSERT_TRUE(table->Query(missing, 0, &filtered, nullptr,
+                           rime::Table::TailMode::kMatchInput, &dependency));
+  EXPECT_EQ(7u, dependency);
+  EXPECT_EQ(0u, filtered.count(7));
+  EXPECT_EQ(1u, filtered.count(5));
+
+  rime::Dictionary::LookupCache cache(*dict_);
+  auto has_word = [&](const rime::SyllableGraph& graph) {
+    cache.Refresh(graph);
+    auto entries = cache.Lookup(nullptr);
+    return entries && entries->count(9) != 0;
+  };
+  EXPECT_FALSE(has_word(missing));
+  EXPECT_TRUE(has_word(matching));
+  EXPECT_FALSE(has_word(missing));
+}
+#endif
+
 TEST(RimeAuxiliaryCompilationTest, SingleCharacterTableUsesPureCode) {
   rime::DictSettings settings;
   std::istringstream header(

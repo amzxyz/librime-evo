@@ -860,8 +860,8 @@ static an<DictEntryCollector> lookup_tables(
       continue;
     TableQueryResult result;
     vector<TablePrefixMatch> completions;
-    if (table->Query(syllable_graph, start_pos, &result, &code_maps[i], nullptr,
-                     required_end,
+    if (table->Query(syllable_graph, start_pos, &result, &code_maps[i],
+                     Table::TailMode::kMatchInput, nullptr, required_end,
                      english_completion ? &completions : nullptr)) {
       collect_table_entries(
           table.get(), result, collector.get(), syllable_graph, predict_word,
@@ -1001,7 +1001,8 @@ an<DictEntryCollector> Dictionary::LookupCache::Lookup(
       start.tables[i].clear();
       if (table->IsOpen()) {
         table->Query(*state.graph, pos, &start.tables[i],
-                     &dictionary.code_maps_[i], &start.table_dependency);
+                     &dictionary.code_maps_[i], Table::TailMode::kMatchInput,
+                     &start.table_dependency);
       }
     }
     start.exact.dirty = start.predictive.dirty = true;
