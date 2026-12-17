@@ -37,6 +37,8 @@ class ScriptCorrectionTest : public ::testing::Test {
 )YAML";
   }
 
+  virtual const char* AdditionalSpellings() const { return ""; }
+
   void SetUp() override {
     std::ofstream("script_correction.dict.yaml")
         << "---\nname: script_correction\nversion: '1.0'\n...\n"
@@ -48,7 +50,7 @@ class ScriptCorrectionTest : public ::testing::Test {
       $plain:
         - xform/^qian[12]$/qm/
         - derive/^pq$/qp/
-  $script_correction_aux:
+)YAML" << AdditionalSpellings() << R"YAML(  $script_correction_aux:
     type: auxiliary
     aux:
       $script_correction_aux:
@@ -1136,6 +1138,89 @@ TEST_F(ScriptHomophoneModelTest, DictionaryOrderAndSentencePruning) {
       break;
     EXPECT_NE("逻辑服用", candidate->text());
   }
+}
+
+class SharedKeySentenceTest : public ScriptCorrectionModelTest {
+ protected:
+  // 'uu' and 'pp' each have a full spelling as well as two initials.
+  // 'q' is shared by four initials. Its ninth continuation needs the model.
+  const char* AdditionalSpellings() const override {
+    return R"YAML(        - weak/^([abwxyz]).+$/$1/
+        - derive/^[ab]$/u/shared_key/
+        - derive/^[ab]$/p/shared_key/
+        - derive/^an$/uu/shared_key/
+        - derive/^rr$/pp/shared_key/
+        - weak/^sh$/gg/
+        - derive/^zz$/gg/shared_key/
+        - derive/^[wxyz]$/q/shared_key/
+)YAML";
+  }
+
+  const char* Entries() const override {
+    return R"YAML(安	an	100
+神	sh	100
+安神	an sh	1000
+安置	an zz	2000
+歧路	aa bb	100000
+简拼词	aa bb yy	1000
+缺字	rr ee	100
+时光	tt xx	900
+时刻	tt ww	800
+时候	tt zz	700
+时长	tt xx	600
+时机	tt ww	500
+时空	tt zz	400
+时效	tt xx	300
+时钟	tt ww	200
+时间	tt yy	100
+)YAML";
+  }
+};
+
+TEST_F(SharedKeySentenceTest, SharedTailCompetesBeforeHomophonePruning) {
+  Open(false);
+  auto* context = engine_->context();
+  context->set_input("uushtt");
+  ASSERT_TRUE(context->PushInput('q'));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安神时间", CandidateAt(0)->text());
+  ASSERT_TRUE(context->PopInput());
+  ASSERT_TRUE(context->PushInput("yy"));
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安神时间", CandidateAt(0)->text());
+}
+
+TEST_F(SharedKeySentenceTest, AWeakTailDoesNotSplitEarlierFullSpellings) {
+  Open(false);
+  engine_->context()->set_input("uuttq");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安时光", CandidateAt(0)->text());
+}
+
+TEST_F(SharedKeySentenceTest, MultiKeyInitialKeepsItsModelReading) {
+  Open(false);
+  // 'gg' can mean a full syllable or an explicitly typed two-key initial.
+  engine_->context()->set_input("uuggttq");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安神时间", CandidateAt(0)->text());
+}
+
+TEST_F(SharedKeySentenceTest, WholeAbbreviatedWordsRemainSelectable) {
+  Open(false);
+  engine_->context()->set_input("uuq");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("安置", CandidateAt(0)->text());
+  ASSERT_TRUE(CandidateAt(1));
+  EXPECT_EQ("简拼词", CandidateAt(1)->text());
+  EXPECT_EQ("phrase", CandidateAt(1)->type());
+}
+
+TEST_F(SharedKeySentenceTest, MissingWordReopensAbbreviations) {
+  Open(false);
+  // 'rr' exists only in a compound whose second syllable is absent.
+  engine_->context()->set_input("ppttq");
+  ASSERT_TRUE(CandidateAt(0));
+  EXPECT_EQ("歧路时光", CandidateAt(0)->text());
 }
 
 TEST_F(ScriptCorrectionModelTest, DifferentHistoryCanWinAfterSharedWord) {

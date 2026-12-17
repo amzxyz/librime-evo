@@ -131,6 +131,69 @@ SyllableGraph PrefixForLookup(const SyllableGraph& graph,
 
 namespace {
 
+// Count same-key initials in the Prism, not their longer refinements.
+// An ordinary initial such as 'n' has no peers on the same key.
+size_t SharedInitialCount(const SyllableGraph& graph,
+                          const string& input,
+                          const Prism& prism) {
+  const size_t end = graph.interpreted_length;
+  if (!end || end != input.size() || graph.has_auxiliary ||
+      graph.vertices.empty() ||
+      graph.vertices.rbegin()->second != kAbbreviation)
+    return 0;
+  const auto choices =
+      prism.QueryCodeChoices(std::string_view(input).substr(end - 1));
+  size_t count = 0;
+  for (size_t i = 0; i < choices.size(); ++i)
+    count += choices[i].size() == 1;
+  return count;
+}
+
+// A single unfinished key can reopen fallback initials throughout the graph.
+// Minimize one-key fallbacks across the whole path, preserving all ties and
+// multi-key initials (e.g. "sh"). A greedy longest prefix can dead-end.
+SyllableGraph PreferFewerInitials(const SyllableGraph& graph) {
+  const size_t end = graph.interpreted_length;
+  vector<size_t> cost(end + 1, end + 1);
+  cost[end] = 0;
+  auto step = [&](size_t start, const EdgeProperties* p) {
+    return cost[p->end_pos] +
+           (p->type == kAbbreviation && p->end_pos == start + 1);
+  };
+  for (auto it = graph.indices.rbegin(); it != graph.indices.rend(); ++it) {
+    auto& best = cost[it->first];
+    for (const auto& [id, options] : it->second) {
+      for (const auto* p : options) {
+        if (p->is_correction || p->type > kAbbreviation)
+          return {};
+        best = std::min(best, step(it->first, p));
+      }
+    }
+  }
+  if (!cost.front() || cost.front() >= end)
+    return {};
+
+  // Borrow readings from the original graph, just as PrefixForLookup does.
+  SyllableGraph view;
+  view.input_length = view.interpreted_length = end;
+  vector<bool> reachable(end + 1);
+  reachable[0] = true;
+  for (const auto& [start, index] : graph.indices) {
+    if (!reachable[start])
+      continue;
+    auto& kept = view.indices[start];
+    for (const auto& [id, options] : index) {
+      for (const auto* p : options) {
+        if (step(start, p) == cost[start]) {
+          kept[id].push_back(p);
+          reachable[p->end_pos] = true;
+        }
+      }
+    }
+  }
+  return view;
+}
+
 auto WordReading(const DictEntry& entry) {
   return std::tie(entry.text, entry.code);
 }
@@ -189,7 +252,12 @@ void CollectSentenceWords(WordGraph::mapped_type& words,
                           const an<DictEntryCollector>& system_results,
                           const an<UserDictEntryCollector>& user_results,
                           const DictTextFilter& charset,
-                          size_t limit) {
+                          size_t limit,
+                          size_t tail = 0,
+                          size_t initials = 1) {
+  auto budget = [&](size_t end) {
+    return end == tail ? limit * initials : limit;
+  };
   if (system_results) {
     for (auto& [end, fixed] : *system_results) {
       if (charset)
@@ -200,13 +268,13 @@ void CollectSentenceWords(WordGraph::mapped_type& words,
         if (it != user_results->end())
           users = &it->second;
       }
-      CollectHomophones(words[end], &fixed, users, limit);
+      CollectHomophones(words[end], &fixed, users, budget(end));
     }
   }
   if (user_results) {
     for (auto& [end, users] : *user_results) {
       if (!words.count(end))
-        CollectHomophones(words[end], nullptr, &users, limit);
+        CollectHomophones(words[end], nullptr, &users, budget(end));
     }
   }
 }
@@ -308,45 +376,73 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     Dictionary::LookupCache* first_lookup,
     SentenceWindow* window) {
   const auto& syllable_graph = syllabifier_->syllable_graph();
-  WordGraph graph;
-  // A previous first choice is not a confirmed prefix. In multi-sentence
-  // mode reuse the dictionary lookup cache, not the winning word sequence:
-  // a different history may still win or become a valid alternative.
-  const size_t boundary =
-      window && max_sentences_ == 1
-          ? ReuseSentencePrefix(*dict, *window, ambiguous_runs, &graph)
-          : 0;
-  set<size_t> reachable{boundary};
   const auto* blacklist = &translator_->blacklist();
-  for (auto pos = syllable_graph.edges.lower_bound(boundary);
-       pos != syllable_graph.edges.end(); ++pos) {
-    const auto start = pos->first;
-    if (!reachable.count(start))
-      continue;
-    const auto lookup_end =
-        WordLookupEnd(syllable_graph, start, ambiguous_runs);
-    const auto prefix = lookup_end
-                            ? PrefixForLookup(syllable_graph, start, lookup_end)
-                            : SyllableGraph{};
-    const auto& lookup_graph = lookup_end ? prefix : syllable_graph;
-    auto& same_start_pos = graph[start];
-    auto user_results = user_dict
-                            ? user_dict->Lookup(lookup_graph, start,
-                                                kMaxSyllablesForUserPhraseQuery)
-                            : nullptr;
-    auto system_results =
-        start == 0 && first_lookup ? first_lookup->Lookup(blacklist)
-        : window && !lookup_end ? window->cache.Lookup(start, blacklist)
-                                : dict->Lookup(lookup_graph, start, blacklist);
-    CollectSentenceWords(same_start_pos, system_results, user_results, charset_,
-                         translator_->max_homophones());
-    // Match Poet's state creation, including empty buckets after filtering.
-    for (const auto& [end, entries] : same_start_pos) {
-      if (start != 0 ||
-          static_cast<size_t>(end) != syllable_graph.interpreted_length)
-        reachable.insert(end);
+  const size_t end = syllable_graph.interpreted_length;
+  const size_t limit = translator_->max_homophones();
+  WordGraph graph;
+  auto collect = [&](const SyllableGraph& spellings,
+                     Dictionary::LookupCache* first, SentenceWindow* reuse,
+                     size_t initials) {
+    // Only the original graph can reuse a cached segmentation. Multiple
+    // sentences may share lookups, but must compete with distinct histories.
+    const size_t boundary =
+        reuse && max_sentences_ == 1
+            ? ReuseSentencePrefix(*dict, *reuse, ambiguous_runs, &graph)
+            : 0;
+    set<size_t> reachable{boundary};
+    const bool shared_tail = initials > 1 && spellings.indices.count(end - 1) &&
+                             poet_->HasExactCollocationModel();
+    for (auto pos = spellings.indices.lower_bound(boundary);
+         pos != spellings.indices.end(); ++pos) {
+      const auto start = pos->first;
+      if (!reachable.count(start))
+        continue;
+      const auto lookup_end = WordLookupEnd(spellings, start, ambiguous_runs);
+      const auto prefix = lookup_end
+                              ? PrefixForLookup(spellings, start, lookup_end)
+                              : SyllableGraph{};
+      const auto& lookup_graph = lookup_end ? prefix : spellings;
+      auto& words = graph[start];
+      auto users = user_dict
+                       ? user_dict->Lookup(lookup_graph, start,
+                                           kMaxSyllablesForUserPhraseQuery)
+                       : nullptr;
+      auto fixed = start == 0 && first ? first->Lookup(blacklist)
+                   : reuse && !lookup_end
+                       ? reuse->cache.Lookup(start, blacklist)
+                       : dict->Lookup(lookup_graph, start, blacklist);
+      // Only enlarge the last multi-key continuation. Different initials on
+      // a shared key would otherwise compete for one homophone allowance.
+      const bool expand = shared_tail && start && start + 1 < end;
+      CollectSentenceWords(words, fixed, users, charset_, limit, end,
+                           expand ? initials : 1);
+      for (const auto& [target, entries] : words) {
+        // On the restricted pass only actual words establish a path.
+        if (initials > 1 && entries.empty())
+          continue;
+        if (start || static_cast<size_t>(target) != end)
+          reachable.insert(target);
+      }
+    }
+    return reachable.count(end) != 0;
+  };
+
+  // Whole-word lookup and manual selection retain all spellings. Try the
+  // cheaper view before reopening the sentence window on the full graph.
+  if (ambiguous_runs.empty() && auxiliary_suffix_.empty()) {
+    const auto initials = SharedInitialCount(
+        syllable_graph, syllabifier_->input(), *dict->prism());
+    if (initials > 1) {
+      const auto preferred = PreferFewerInitials(syllable_graph);
+      if (!preferred.indices.empty()) {
+        if (collect(preferred, nullptr, nullptr, initials))
+          return graph;
+        // A legal spelling can lack a word or fail the character filter.
+        graph.clear();
+      }
     }
   }
+  collect(syllable_graph, first_lookup, window, 1);
   return graph;
 }
 
