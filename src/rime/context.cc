@@ -40,9 +40,23 @@ bool Context::Commit() {
     return false;
   // notify the engine and interesting components
   commit_notifier_(this);
+  if (editor_context_) {
+    // The frontend will report what the editor actually accepted.
+    editor_context_->text_before.reset();
+    editor_context_->text_after.reset();
+    editor_context_->has_selection.reset();
+  }
   // start over
   Clear();
   return true;
+}
+
+void Context::SetEditorContext(std::optional<EditorContext> context) {
+  if (editor_context_.has_value() != context.has_value() ||
+      (context && editor_context_->id != context->id)) {
+    ++editor_context_generation_;
+  }
+  editor_context_ = std::move(context);
 }
 
 string Context::GetCommitText() const {

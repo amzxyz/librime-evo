@@ -19,7 +19,9 @@
 #include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
+#include <rime/service.h>
 #include <rime/ticket.h>
+#include <rime_api.h>
 
 using namespace rime;
 
@@ -827,4 +829,62 @@ TEST_F(RimeEnglishCompositionTest, EnglishSpacingUsesTheCommittedContext) {
   next = Query(*engine, "am");
   ASSERT_FALSE(next.empty());
   EXPECT_EQ("am", next.front()->text());
+}
+
+TEST_F(RimeEnglishCompositionTest,
+       EnglishSpacingChecksTheEditorInsertionPoint) {
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  ASSERT_TRUE(config->SetString("translator/english_spacing", "smart"));
+  struct ScopedSession {
+    RimeApi* api = rime_get_api();
+    RimeSessionId id = api->create_session();
+    ~ScopedSession() { api->destroy_session(id); }
+  } session;
+  ASSERT_NE(0u, session.id);
+  auto* engine = Service::instance().GetSession(session.id)->engine();
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  RIME_STRUCT(RimeEditorContext, editor);
+  editor.id = 1;
+  editor.text_before = {"", 0};
+  editor.text_after = {"", 0};
+  editor.selection = RIME_EDITOR_SELECTION_CARET;
+  ASSERT_TRUE(session.api->set_editor_context(session.id, &editor));
+  ASSERT_FALSE(Query(*engine, "linux").empty());
+  ASSERT_TRUE(context->Commit());
+  ASSERT_TRUE(context->editor_context());
+  EXPECT_FALSE(context->editor_context()->text_before);
+
+  const auto check_spacing = [&](const char* expected) {
+    const auto candidates = Query(*engine, "am");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(expected, candidates.front()->text());
+  };
+  check_spacing(" am");
+  editor.text_before = {"nux", 3};
+  ASSERT_TRUE(session.api->set_editor_context(session.id, &editor));
+  check_spacing(" am");
+  editor.text_before = {"\xff", 1};
+  EXPECT_FALSE(session.api->set_editor_context(session.id, &editor));
+  check_spacing(" am");
+  editor.text_before = {"Linux ", 6};
+  ASSERT_TRUE(session.api->set_editor_context(session.id, &editor));
+  check_spacing("am");
+  editor.text_before = {"", 0};
+  editor.text_after = {"Linux", 5};
+  editor.selection = RIME_EDITOR_SELECTION_RANGE;
+  ASSERT_TRUE(session.api->set_editor_context(session.id, &editor));
+  check_spacing("am");
+  editor.id = 2;
+  editor.text_before = {};
+  editor.text_after = {};
+  editor.selection = RIME_EDITOR_SELECTION_UNKNOWN;
+  ASSERT_TRUE(session.api->set_editor_context(session.id, &editor));
+  check_spacing("am");
+  EXPECT_EQ("Linux", context->commit_history().latest_text());
+
+  ASSERT_TRUE(context->Commit());
+  ASSERT_TRUE(session.api->set_editor_context(session.id, nullptr));
+  check_spacing("am");
 }

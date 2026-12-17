@@ -300,6 +300,28 @@ typedef struct rime_string_slice_t {
   size_t length;
 } RimeStringSlice;
 
+#define RIME_EVO_EDITOR_CONTEXT 1
+#define RIME_EDITOR_CONTEXT_MAX_BYTES 256
+
+typedef enum rime_editor_selection_t {
+  RIME_EDITOR_SELECTION_UNKNOWN = 0,
+  RIME_EDITOR_SELECTION_CARET,
+  RIME_EDITOR_SELECTION_RANGE,
+} RimeEditorSelection;
+
+//! Text next to the editor's insertion, selection or preedit range.
+typedef struct rime_editor_context_t {
+  int data_size;
+  // Keep this ID for continuous input. Change it on focus, an external cursor
+  // move or an external edit that breaks the current input continuation.
+  uint64_t id;
+  // Bounded UTF-8 fragments outside the range. A null slice means unknown;
+  // a non-null zero-length slice confirms the corresponding editor boundary.
+  RimeStringSlice text_before;
+  RimeStringSlice text_after;
+  RimeEditorSelection selection;
+} RimeEditorContext;
+
 /*!
  * - on loading schema:
  *   + message_type="schema", message_value="luna_pinyin/Luna Pinyin"
@@ -741,6 +763,11 @@ typedef struct RIME_FLAVORED(rime_api_t) {
 
   //! route log records to a handler; NULL restores the built-in backend
   void (*set_log_handler)(RimeLogHandler handler, void* user_data);
+
+  //! Copy the current editor context without changing the in-engine caret or
+  //! issuing a notification. NULL clears the context on focus loss.
+  Bool (*set_editor_context)(RimeSessionId session_id,
+                             const RimeEditorContext* context);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

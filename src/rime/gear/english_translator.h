@@ -5,6 +5,7 @@
 #define RIME_ENGLISH_TRANSLATOR_H_
 
 #include <chrono>
+#include <cstdint>
 #include <rime/gear/table_translator.h>
 
 namespace rime {
@@ -35,6 +36,7 @@ class EnglishTranslator : public TableTranslator {
   Spacing spacing_ = Spacing::kOff;
   double spacing_timeout_ = 0.;
   std::chrono::steady_clock::time_point last_commit_;
+  uint64_t last_commit_editor_generation_ = 0;
   boost::signals2::scoped_connection spacing_commit_;
   boost::signals2::scoped_connection spacing_option_;
 };

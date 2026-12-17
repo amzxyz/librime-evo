@@ -7,6 +7,8 @@
 #ifndef RIME_CONTEXT_H_
 #define RIME_CONTEXT_H_
 
+#include <cstdint>
+#include <optional>
 #include <rime/common.h>
 #include <rime/commit_history.h>
 #include <rime/composition.h>
@@ -78,6 +80,20 @@ class RIME_DLL Context {
   CommitHistory& commit_history() { return commit_history_; }
   const CommitHistory& commit_history() const { return commit_history_; }
 
+  struct EditorContext {
+    uint64_t id;
+    std::optional<string> text_before;
+    std::optional<string> text_after;
+    std::optional<bool> has_selection;
+  };
+  void SetEditorContext(std::optional<EditorContext> context);
+  const std::optional<EditorContext>& editor_context() const {
+    return editor_context_;
+  }
+  uint64_t editor_context_generation() const {
+    return editor_context_generation_;
+  }
+
   void set_option(const string& name, bool value);
   bool get_option(const string& name) const;
   void set_property(const string& name, const string& value);
@@ -145,6 +161,8 @@ class RIME_DLL Context {
   size_t caret_pos_ = 0;
   Composition composition_;
   CommitHistory commit_history_;
+  std::optional<EditorContext> editor_context_;
+  uint64_t editor_context_generation_ = 0;
   map<string, bool> options_;
   map<string, SettingSelection> settings_;
   map<string, SettingGroupConfig> setting_groups_;

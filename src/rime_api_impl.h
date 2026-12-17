@@ -4,6 +4,7 @@
 #include "rime_api.h"
 
 #include <algorithm>
+#include <utf8.h>
 
 #include <rime/common.h>
 #include <rime/composition.h>
@@ -1440,6 +1441,45 @@ static Bool RimeSetInputWithCaret(RimeSessionId session_id,
               session->context()->SetInputWithCaret(input, caret));
 }
 
+static Bool RimeSetEditorContext(RimeSessionId session_id,
+                                 const RimeEditorContext* editor) {
+  auto session = Service::instance().GetSession(session_id);
+  auto* context = session ? session->context() : nullptr;
+  if (!context)
+    return False;
+  if (!editor) {
+    context->SetEditorContext(std::nullopt);
+    return True;
+  }
+  constexpr int minimum_size = offsetof(RimeEditorContext, selection) +
+                               sizeof(RimeEditorSelection) - sizeof(int);
+  if (editor->data_size < minimum_size ||
+      editor->selection < RIME_EDITOR_SELECTION_UNKNOWN ||
+      editor->selection > RIME_EDITOR_SELECTION_RANGE) {
+    return False;
+  }
+  const auto copy = [](const RimeStringSlice& slice,
+                       std::optional<string>& output) {
+    if (!slice.str)
+      return slice.length == 0;
+    if (slice.length > RIME_EDITOR_CONTEXT_MAX_BYTES ||
+        !utf8::is_valid(slice.str, slice.str + slice.length)) {
+      return false;
+    }
+    output.emplace(slice.str, slice.length);
+    return true;
+  };
+  Context::EditorContext value{editor->id, {}, {}, {}};
+  if (!copy(editor->text_before, value.text_before) ||
+      !copy(editor->text_after, value.text_after)) {
+    return False;
+  }
+  if (editor->selection != RIME_EDITOR_SELECTION_UNKNOWN)
+    value.has_selection = editor->selection == RIME_EDITOR_SELECTION_RANGE;
+  context->SetEditorContext(std::move(value));
+  return True;
+}
+
 static Bool RimeGetCandidatePreview(RimeSessionId session_id,
                                     RimeCandidatePreview* preview) {
   if (!preview || preview->data_size <= 0)
@@ -1898,6 +1938,7 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.free_code_choice_graph = &RimeFreeCodeChoiceGraph;
     s_api.set_input_with_caret = &RimeSetInputWithCaret;
     s_api.set_log_handler = &RimeSetLogHandler;
+    s_api.set_editor_context = &RimeSetEditorContext;
   }
   return &s_api;
 }

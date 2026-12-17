@@ -193,8 +193,10 @@ EnglishTranslator::EnglishTranslator(const Ticket& ticket)
   if (spacing_ == Spacing::kSmart) {
     config->GetDouble(name_space_ + "/spacing_timeout", &spacing_timeout_);
     auto* context = engine_->context();
-    spacing_commit_ = context->commit_notifier().connect(
-        [this](Context*) { last_commit_ = std::chrono::steady_clock::now(); });
+    spacing_commit_ = context->commit_notifier().connect([this](Context* ctx) {
+      last_commit_ = std::chrono::steady_clock::now();
+      last_commit_editor_generation_ = ctx->editor_context_generation();
+    });
     spacing_option_ = context->option_update_notifier().connect(
         [this](Context*, const string& option) {
           if (option == "ascii_mode")
@@ -234,9 +236,20 @@ EnglishTranslator::Spacing EnglishTranslator::SpacingFor(size_t start) const {
                : Spacing::kOff;
   const auto& history = context->commit_history();
   if (last_commit_ == std::chrono::steady_clock::time_point{} ||
+      last_commit_editor_generation_ != context->editor_context_generation() ||
       history.empty() || history.back().type == "thru" ||
       history.back().type == "raw" || !CanContinueEnglish(history.back().text))
     return Spacing::kOff;
+  const auto& editor = context->editor_context();
+  if (editor && editor->text_before) {
+    const std::string_view before = *editor->text_before;
+    const std::string_view previous = history.back().text;
+    const size_t overlap = (std::min)(before.size(), previous.size());
+    if (overlap == 0 || before.substr(before.size() - overlap) !=
+                            previous.substr(previous.size() - overlap)) {
+      return Spacing::kOff;
+    }
+  }
   const auto elapsed = std::chrono::steady_clock::now() - last_commit_;
   return spacing_timeout_ <= 0. ||
                  elapsed <= std::chrono::duration<double>(spacing_timeout_)
