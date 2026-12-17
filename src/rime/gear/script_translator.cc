@@ -466,11 +466,9 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary = MergeFallback(std::move(ordinary), words);
     }
   }
-  auto with_english = [&](an<Translation> candidates) -> an<Translation> {
-    auto* english = english_translator_.get();
-    if (!english || !english->AppliesTo(segment) || english->IsShortCode(input))
-      return candidates;
-    auto words = english->Query(input, segment);
+  auto* english = english_translator_.get();
+  auto merge_english = [&](an<Translation> candidates) -> an<Translation> {
+    auto words = english->QueryWords(input, segment);
     const auto english_head = words ? words->Peek() : nullptr;
     if (english_head && english_head->type() == "english_literal") {
       return words;
@@ -590,6 +588,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
     if (show_short_completion)
       return InsertEnglishCandidate(std::move(merged), english_head, false);
     return New<DistinctTranslation>(merged);
+  };
+  auto with_english = [&](an<Translation> candidates) -> an<Translation> {
+    if (!english || !english->AppliesTo(segment) || english->IsShortCode(input))
+      return candidates;
+    return english->ApplySpacing(merge_english(std::move(candidates)), input,
+                                 segment.start);
   };
   auto with_key_correction = [&]() -> an<Translation> {
     if (try_key_edits) {

@@ -1016,6 +1016,219 @@ TEST_F(RimeEnglishCompositionTest, EnglishSpacingUsesTheCommittedContext) {
   EXPECT_EQ("am", next.front()->text());
 }
 
+TEST_F(RimeEnglishCompositionTest, SmartSpacingRecognizesEditorTokens) {
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  ASSERT_TRUE(config->SetString("translator/english_spacing", "smart"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->SetEditorContext(Context::EditorContext{1, "", "", false});
+  ASSERT_FALSE(Query(*engine, "linux").empty());
+  ASSERT_TRUE(context->Commit());
+  auto check = [&](string before, string after, bool selected,
+                   const char* expected) {
+    SCOPED_TRACE(before + "|" + after);
+    context->SetEditorContext(
+        Context::EditorContext{1, before, after, selected});
+    const auto candidates = Query(*engine, "am");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(expected, candidates.front()->text());
+  };
+  for (const auto& text :
+       {"Linux.", "Linux，", "Linux/", "Linux\\", "https://example.org/Linux",
+        "www.Linux", "mail@Linux", "/usr/Linux", "C:\\Users\\Linux",
+        "\\\\server\\Linux", "git+ssh://host/repo?ref=Linux", "#Linux",
+        "foo_Linux", "user-Linux"}) {
+    check(text, "", false, "am");
+  }
+  check("Linux", ".org", false, "am");
+  check("Linux", "@example.org", false, "am");
+  check("Linux", "User@example.org", false, "am");
+  check("Linux", "/bin", false, "am");
+  check("Linux", "", true, "am");
+  check("Linux", ".", false, " am");
+  check("Linux", ". Next", false, " am");
+  check("Linux", ", next", false, " am");
+  check("visit https://example.org/ Linux", "", false, " am");
+  check("C:\\path\nLinux", "", false, " am");
+  check("https://example.org，Linux", "", false, " am");
+  check("我用Linux", "", false, " am");
+}
+
+TEST_F(RimeEnglishCompositionTest, SmartSpacingKeepsPathAcrossCommits) {
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/english_spacing", "smart"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  auto commit = [&](const char* input, const char* expected) {
+    const auto candidates = Query(*engine, input);
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(expected, candidates.front()->text());
+    ASSERT_TRUE(context->Commit());
+  };
+  // Only the initial snapshot is available while the editor refreshes.
+  context->SetEditorContext(Context::EditorContext{1, "/usr/", "", false});
+  commit("linux", "Linux");
+  commit("hello", "hello");
+  commit("help", "help");
+  context->SetEditorContext(Context::EditorContext{1, "lohelp", "", false});
+  commit("howareyou", "howareyou");
+  // A changed editor must discard path state even without an intervening
+  // space or a new snapshot of the surrounding text.
+  context->SetEditorContext(Context::EditorContext{2, {}, {}, false});
+  commit("linux", "Linux");
+  commit("hello", " hello");
+  context->SetEditorContext(
+      Context::EditorContext{2, "/usr/Linuxhellohelp ", "", false});
+  commit("linux", "Linux");
+  commit("hello", " hello");
+  // Frontends without surrounding text can still send the separator to Rime.
+  context->SetEditorContext(std::nullopt);
+  engine->CommitText("\\");
+  commit("linux", "Linux");
+  commit("hello", "hello");
+  engine->CommitText(" ");
+  commit("linux", "Linux");
+  commit("hello", " hello");
+  engine->CommitText("@");
+  commit("linux", "Linux");
+  engine->ProcessKey(KeyEvent(XK_Return, 0));
+  commit("linux", "Linux");
+  commit("hello", " hello");
+}
+
+TEST_F(RimeEnglishCompositionTest, SmartSpacingUsesOnePolicyForEnglishPhrases) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  for (bool standalone : {true, false}) {
+    SCOPED_TRACE(standalone);
+    auto config = ReadConfig();
+    if (standalone) {
+      ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+    }
+    ASSERT_TRUE(config->SetString(
+        standalone ? "translator/english_spacing"
+                   : "translator/mixed_english/english_spacing",
+        "smart"));
+    the<Engine> engine(Engine::Create());
+    engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+    auto* context = engine->context();
+    context->set_option("english", true);
+    for (const auto& [code, phrase] : vector<pair<string, string>>{
+             {"howareyou", "how are you"}, {"ilike", "I like"}}) {
+      SCOPED_TRACE(code);
+      context->SetEditorContext(Context::EditorContext{1, "/usr/", "", false});
+      auto candidates = Query(*engine, code);
+      ASSERT_FALSE(candidates.empty());
+      EXPECT_EQ(code, candidates.front()->text());
+      EXPECT_EQ("english_raw", candidates.front()->type());
+      EXPECT_EQ(code, candidates.front()->preedit());
+      EXPECT_TRUE(Contains(candidates, phrase));
+      ASSERT_TRUE(context->Commit());
+      context->SetEditorContext(
+          Context::EditorContext{1, "/usr/" + code + " ", "", false});
+      ASSERT_FALSE(Query(*engine, "linux").empty());
+      ASSERT_TRUE(context->Commit());
+      candidates = Query(*engine, code);
+      ASSERT_FALSE(candidates.empty());
+      EXPECT_EQ(" " + phrase, candidates.front()->text());
+      EXPECT_FALSE(Contains(candidates, code));
+    }
+    context->SetEditorContext(Context::EditorContext{1, "", ".org", false});
+    auto candidates = Query(*engine, "howareyou");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ("howareyou", candidates.front()->text());
+    if (!standalone) {
+      candidates = Query(*engine, "woyonglinux");
+      ASSERT_FALSE(candidates.empty());
+      EXPECT_EQ("我用Linux", candidates.front()->text());
+    }
+    for (const auto* before : {"hello?", "say:", "你好，", "hello! "}) {
+      SCOPED_TRACE(before);
+      context->SetEditorContext(Context::EditorContext{1, before, "", false});
+      candidates = Query(*engine, "ilike");
+      ASSERT_FALSE(candidates.empty());
+      EXPECT_EQ("I like", candidates.front()->text());
+    }
+  }
+}
+
+TEST_F(RimeEnglishCompositionTest, SmartSpacingLearnsOnlySelectedWords) {
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  ASSERT_TRUE(config->SetString("translator/english_spacing", "smart"));
+  ASSERT_TRUE(
+      config->SetString("translator/user_dict", "composition_english_learn"));
+  ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->SetEditorContext(Context::EditorContext{1, "C:\\dir\\", "", false});
+  auto candidates = Query(*engine, "ilike");
+  ASSERT_FALSE(candidates.empty());
+  ASSERT_EQ("ilike", candidates.front()->text());
+  ASSERT_TRUE(context->Commit());
+
+  context->SetEditorContext(Context::EditorContext{2, "", "", false});
+  ASSERT_FALSE(Query(*engine, "linux").empty());
+  ASSERT_TRUE(context->Commit());
+  for (const auto* type : {"table", "user_table"}) {
+    candidates = Query(*engine, "ilike");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(" I like", candidates.front()->text());
+    const auto genuine = Candidate::GetGenuineCandidate(candidates.front());
+    ASSERT_TRUE(genuine);
+    EXPECT_EQ(type, genuine->type());
+    EXPECT_EQ("I like", genuine->text());
+    if (genuine->type() == "user_table") {
+      const auto learned = As<Phrase>(genuine);
+      ASSERT_TRUE(learned);
+      EXPECT_EQ("ilike ", learned->entry().custom_code);
+    }
+    ASSERT_TRUE(context->Commit());
+  }
+}
+
+TEST_F(RimeEnglishCompositionTest, SmartSpacingRechecksCaretAfterFocusChanges) {
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnglish(*config));
+  ASSERT_TRUE(config->SetString("translator/english_spacing", "smart"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  const auto check = [&](uint64_t id, string before, string after,
+                         bool selected, const char* expected) {
+    SCOPED_TRACE(before + "|" + after);
+    context->SetEditorContext(
+        Context::EditorContext{id, before, after, selected});
+    const auto candidates = Query(*engine, "hello");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(expected, candidates.front()->text());
+  };
+  check(1, "I am", "", false, " hello");
+  ASSERT_TRUE(context->Commit());
+  check(1, "I am hello", "there", false, "hello");
+  check(2, "/usr/local/", "", false, "hello");
+  ASSERT_TRUE(context->Commit());
+  check(1, "I am hello", ".", false, " hello");
+  check(3, "我用Linux", "", false, " hello");
+  check(4, "Linux", "Kernel", false, "hello");
+  check(5, "Linux", ".org", false, "hello");
+  check(6, "mail@Linux", "", false, "hello");
+  check(7, "C:\\Linux", "", false, "hello");
+  check(8, "Linux ", "", false, "hello");
+  check(9, "Linux，", "", false, "hello");
+  check(10, "Linux", "", true, "hello");
+  check(11, "", "Linux", false, "hello");
+  check(12, "www", "", false, "hello");
+  context->SetEditorContext(std::nullopt);
+  check(1, "Linux", "", false, " hello");
+}
+
 TEST_F(RimeEnglishCompositionTest,
        EnglishSpacingChecksTheEditorInsertionPoint) {
   auto config = ReadConfig();

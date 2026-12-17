@@ -3,6 +3,7 @@
 //
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <rime/context.h>
 #include <rime/engine.h>
 #include <rime/schema.h>
@@ -34,6 +35,48 @@ bool CanContinueEnglish(std::string_view text) {
   static const hash_set<string> address_prefixes{
       "http", "https", "www", "ftp", "ssh", "mailto", "file", "tel"};
   return !address_prefixes.contains(LowercaseEnglish(Trim(text, " ")));
+}
+
+bool IsWordCharacter(char c) {
+  return IsEnglishLetter(c) || (c >= '0' && c <= '9') || c == '\'';
+}
+
+bool FollowsEnglishWord(std::string_view before) {
+  const auto it =
+      std::find_if_not(before.rbegin(), before.rend(), IsWordCharacter);
+  return CanContinueEnglish(before.substr(it.base() - before.begin()));
+}
+
+bool IsJoiner(char c) {
+  return std::string_view("/\\@._-+#").find(c) != std::string_view::npos;
+}
+
+// Query parameters can continue a URL, but a question mark or a colon
+// by itself should not turn ordinary prose into a path.
+bool EndsInJoinedToken(std::string_view text, bool joined = false) {
+  for (auto it = text.rbegin(); it != text.rend(); ++it) {
+    if (IsWordCharacter(*it) ||
+        std::string_view("?&=%:~").find(*it) != std::string_view::npos)
+      continue;
+    return IsJoiner(*it);
+  }
+  return !text.empty() && joined;
+}
+
+bool JoinsOnRight(std::string_view after) {
+  const auto it = std::find_if_not(after.begin(), after.end(), IsWordCharacter);
+  if (it == after.end() || !IsJoiner(*it))
+    return false;
+  // A sentence-final period is not a file extension or a domain suffix.
+  if (*it == '.')
+    return std::next(it) != after.end() && IsWordCharacter(*std::next(it));
+  return true;
+}
+
+bool MatchesPrevious(std::string_view before, std::string_view previous) {
+  const size_t overlap = (std::min)(before.size(), previous.size());
+  return overlap && before.substr(before.size() - overlap) ==
+                        previous.substr(previous.size() - overlap);
 }
 
 class EnglishCandidate : public ShadowCandidate {
@@ -86,17 +129,13 @@ class EnglishPresentation : public CacheTranslation {
                       std::string_view code,
                       size_t end,
                       size_t limit,
-                      double initial_quality,
-                      bool space_before,
-                      bool space_after)
+                      double initial_quality)
       : CacheTranslation(std::move(underlying)),
         input_(std::move(input)),
         code_size_(code.size()),
         end_(end),
         limit_(limit),
-        initial_quality_(initial_quality),
-        space_before_(space_before),
-        space_after_(space_after) {}
+        initial_quality_(initial_quality) {}
 
   bool Next() override {
     if (exhausted())
@@ -123,10 +162,6 @@ class EnglishPresentation : public CacheTranslation {
     if (phrase)
       PreserveTypedEnglishCase(text,
                                std::string_view(input_).substr(0, code_size_));
-    if (!text.empty() && space_before_ && text.front() != ' ')
-      text.insert(text.begin(), ' ');
-    if (!text.empty() && space_after_ && text.back() != ' ')
-      text += ' ';
     cache_ = New<EnglishCandidate>(
         inner, type, text,
         phrase ? FormatEnglishPreedit(input_, inner->text()) : string(), end_);
@@ -143,8 +178,35 @@ class EnglishPresentation : public CacheTranslation {
   size_t limit_;
   double initial_quality_;
   size_t count_ = 0;
-  bool space_before_;
-  bool space_after_;
+};
+
+bool IsEnglishOutput(const an<Candidate>& candidate) {
+  return candidate && (candidate->type() == "english_sentence" ||
+                       Is<EnglishCandidate>(candidate));
+}
+
+// Wrap only the displayed text. The original entries, preedit and word
+// boundaries must remain available to both translators for learning.
+class SpacedTranslation : public CacheTranslation {
+ public:
+  SpacedTranslation(an<Translation> candidates, bool before)
+      : CacheTranslation(std::move(candidates)), before_(before) {}
+
+  an<Candidate> Peek() override {
+    if (exhausted() || cache_)
+      return cache_;
+    cache_ = translation_->Peek();
+    if (IsEnglishOutput(cache_)) {
+      const auto& text = cache_->text();
+      if (!text.empty() && (before_ ? text.front() : text.back()) != ' ')
+        cache_ = New<ShadowCandidate>(cache_, cache_->type(),
+                                      before_ ? " " + text : text + " ");
+    }
+    return cache_;
+  }
+
+ private:
+  bool before_;
 };
 
 an<Translation> Letters(const string& input, size_t start, double quality) {
@@ -194,13 +256,21 @@ EnglishTranslator::EnglishTranslator(const Ticket& ticket)
     config->GetDouble(name_space_ + "/spacing_timeout", &spacing_timeout_);
     auto* context = engine_->context();
     spacing_commit_ = context->commit_notifier().connect([this](Context* ctx) {
+      // The engine has already appended this commit to the history. Keep
+      // only the token state when the editor clears its snapshot on commit.
+      const auto& history = ctx->commit_history();
+      last_commit_joined_ =
+          !history.empty() &&
+          EndsInJoinedToken(history.back().text, JoinedAtCaret(*ctx, true));
       last_commit_ = std::chrono::steady_clock::now();
       last_commit_editor_generation_ = ctx->editor_context_generation();
     });
     spacing_option_ = context->option_update_notifier().connect(
         [this](Context*, const string& option) {
-          if (option == "ascii_mode")
+          if (option == "ascii_mode") {
             last_commit_ = {};
+            last_commit_joined_ = false;
+          }
         });
   }
 }
@@ -226,30 +296,63 @@ UserDictionary* EnglishTranslator::UserWords(const string& input) const {
              : nullptr;
 }
 
+bool EnglishTranslator::JoinedAtCaret(const Context& ctx,
+                                      bool committing) const {
+  const auto& editor = ctx.editor_context();
+  if (editor && editor->text_after && JoinsOnRight(*editor->text_after))
+    return true;
+  const auto& history = ctx.commit_history();
+  auto previous = history.rbegin();
+  if (committing && previous != history.rend())
+    ++previous;
+  const bool same_editor =
+      last_commit_editor_generation_ == ctx.editor_context_generation();
+  const bool continued = same_editor && last_commit_joined_;
+  if (editor && editor->text_before) {
+    const auto& before = *editor->text_before;
+    return EndsInJoinedToken(before,
+                             continued && previous != history.rend() &&
+                                 MatchesPrevious(before, previous->text));
+  }
+  return previous != history.rend() && (!editor || same_editor) &&
+         EndsInJoinedToken(previous->text, continued);
+}
+
 EnglishTranslator::Spacing EnglishTranslator::SpacingFor(size_t start) const {
   if (spacing_ != Spacing::kSmart)
     return spacing_;
   const auto* context = engine_->context();
-  if (start != 0)
-    return CanContinueEnglish(context->composition().GetTextBefore(start))
+  const auto& editor = context->editor_context();
+  if (editor && editor->has_selection.value_or(false))
+    return Spacing::kOff;
+  const bool joined = JoinedAtCaret(*context, false);
+  if (start != 0) {
+    const auto previous = context->composition().GetTextBefore(start);
+    if (EndsInJoinedToken(previous, joined))
+      return Spacing::kJoined;
+    return CanContinueEnglish(previous) ? Spacing::kBefore : Spacing::kOff;
+  }
+  if (joined)
+    return Spacing::kJoined;
+  // Inserting inside a word must not split it. After a focus or caret
+  // change only the text at the new insertion point is relevant.
+  if (editor && editor->text_after && !editor->text_after->empty() &&
+      IsWordCharacter(editor->text_after->front()))
+    return Spacing::kOff;
+  if (last_commit_editor_generation_ != context->editor_context_generation()) {
+    return editor && editor->text_before &&
+                   FollowsEnglishWord(*editor->text_before)
                ? Spacing::kBefore
                : Spacing::kOff;
+  }
   const auto& history = context->commit_history();
   if (last_commit_ == std::chrono::steady_clock::time_point{} ||
-      last_commit_editor_generation_ != context->editor_context_generation() ||
       history.empty() || history.back().type == "thru" ||
       history.back().type == "raw" || !CanContinueEnglish(history.back().text))
     return Spacing::kOff;
-  const auto& editor = context->editor_context();
-  if (editor && editor->text_before) {
-    const std::string_view before = *editor->text_before;
-    const std::string_view previous = history.back().text;
-    const size_t overlap = (std::min)(before.size(), previous.size());
-    if (overlap == 0 || before.substr(before.size() - overlap) !=
-                            previous.substr(previous.size() - overlap)) {
-      return Spacing::kOff;
-    }
-  }
+  if (editor && editor->text_before &&
+      !MatchesPrevious(*editor->text_before, history.back().text))
+    return Spacing::kOff;
   const auto elapsed = std::chrono::steady_clock::now() - last_commit_;
   return spacing_timeout_ <= 0. ||
                  elapsed <= std::chrono::duration<double>(spacing_timeout_)
@@ -272,6 +375,35 @@ std::string_view EnglishTranslator::StripTrigger(std::string_view input,
 
 an<Translation> EnglishTranslator::Query(const string& input,
                                          const Segment& segment) {
+  return ApplySpacing(QueryWords(input, segment), input, segment.start);
+}
+
+an<Translation> EnglishTranslator::ApplySpacing(an<Translation> candidates,
+                                                const string& input,
+                                                size_t start) const {
+  if (!candidates)
+    return nullptr;
+  const auto spacing = SpacingFor(start);
+  if (spacing == Spacing::kBefore || spacing == Spacing::kAfter)
+    return New<SpacedTranslation>(std::move(candidates),
+                                  spacing == Spacing::kBefore);
+  if (spacing == Spacing::kJoined) {
+    // In a path or address, offer the unbroken spelling first. Leave the
+    // learned phrase or composed sentence intact as an explicit alternative.
+    const auto first = candidates->Peek();
+    if (IsEnglishOutput(first) && first->text().find(' ') != string::npos &&
+        std::all_of(input.begin(), input.end(), IsEnglishLetter)) {
+      auto raw = New<SimpleCandidate>("english_raw", start,
+                                      start + input.size(), input, "", input);
+      raw->set_quality(first->quality());
+      return InsertEnglishCandidate(std::move(candidates), raw, true);
+    }
+  }
+  return candidates;
+}
+
+an<Translation> EnglishTranslator::QueryWords(const string& input,
+                                              const Segment& segment) {
   if (input.empty() || !AppliesTo(segment))
     return nullptr;
   size_t marker_count = 0;
@@ -351,10 +483,8 @@ an<Translation> EnglishTranslator::Query(const string& input,
   }
   if (!words)
     return nullptr;
-  const auto spacing = SpacingFor(segment.start);
   return New<DistinctTranslation>(New<EnglishPresentation>(
-      words, input, code, end, max_candidates_, initial_quality_,
-      spacing == Spacing::kBefore, spacing == Spacing::kAfter));
+      words, input, code, end, max_candidates_, initial_quality_));
 }
 
 bool EnglishTranslator::LearnFromCommit(Context* ctx, Memory* writer) {
