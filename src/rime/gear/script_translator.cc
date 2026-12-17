@@ -9,6 +9,7 @@
 #include <rime/gear/script_translator.h>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <tuple>
 #include <boost/algorithm/string/join.hpp>
 #include <utf8.h>
@@ -27,57 +28,79 @@
 namespace rime {
 namespace {
 
-struct InputRange {
-  size_t begin;
-  size_t end;
+bool IsSingleCharacter(const DictEntry& word) {
+  return word.code.size() == 1 &&
+         utf8::distance(word.text.begin(), word.text.end()) == 1;
+}
 
-  bool Overlaps(InputRange other) const {
-    return begin < other.end && other.begin < end;
-  }
-};
-
-bool HasAdjacentCharacters(const Sentence& sentence,
-                           InputRange range,
-                           InputRange anchor) {
-  size_t word_end = sentence.start();
-  size_t previous_begin = word_end;
-  bool previous_is_character = false;
-  for (size_t i = 0; i < sentence.size(); ++i) {
-    const auto word_begin = word_end;
-    word_end += sentence.word_lengths()[i];
-    if (word_end <= range.begin)
-      continue;
-    if (word_begin >= range.end)
-      break;
-    const auto& word = sentence.components()[i];
-    const bool is_character =
-        word.code.size() == 1 &&
-        utf8::distance(word.text.begin(), word.text.end()) == 1;
-    if (is_character && previous_is_character &&
-        anchor.Overlaps({previous_begin, word_end}))
-      return true;
-    previous_begin = word_begin;
-    previous_is_character = is_character;
-  }
-  return false;
+bool IsLongEnglishCode(std::string_view code) {
+  return std::count_if(code.begin(), code.end(), IsEnglishLetter) >=
+         kLongEnglishWordLength;
 }
 
 struct EnglishRun {
-  InputRange spelling;
-  InputRange with_neighboring_words;
+  size_t begin;
+  size_t end;
   bool complete;
+  bool has_long_word = false;
 
-  bool CoversAbbreviatedWord(const Sentence& sentence) const {
+  // A short code or weak AUX elsewhere in the sentence says nothing about
+  // this run. Compare only the Chinese components it would replace.
+  bool BeatsChinese(const Sentence& sentence,
+                    bool higher_score,
+                    const ScriptTranslation& spelling) const {
+    if (!complete)
+      return false;
+    if (has_long_word && higher_score)
+      return true;
     size_t word_end = sentence.start();
-    for (size_t i = 0; i < sentence.size(); ++i) {
-      const auto word_begin = word_end;
-      const auto length = sentence.word_lengths()[i];
-      word_end += length;
-      if (word_end > spelling.end)
-        break;
-      if (word_begin >= spelling.begin &&
-          sentence.components()[i].quality_len < length)
+    for (size_t i = 0; i < sentence.size() && word_end < end; ++i) {
+      const size_t word_begin = word_end;
+      word_end += sentence.word_lengths()[i];
+      if (word_end <= begin)
+        continue;
+      const auto& word = sentence.components()[i];
+      if (higher_score && IsSingleCharacter(word))
         return true;
+      if (word.code.size() < 2 || word.abbreviated_auxiliary ||
+          word.quality_len >= word_end - word_begin)
+        continue;
+      // At a language boundary an abbreviated syllable may belong to a
+      // longer word, e.g. linux|xi tong vs li nu|x xi|ton g. Check whether
+      // the Chinese path needs the abbreviation inside this run.
+      if (begin <= word_begin && word_end <= end)
+        return true;
+      const auto vertices = spelling.SpellingVertices(sentence);
+      if (vertices.size() != sentence.code().size() + 1)
+        continue;
+      const auto& edges = spelling.syllable_graph().edges;
+      for (size_t j = 1; j < vertices.size(); ++j) {
+        if (vertices[j - 1] < std::max(begin, word_begin) ||
+            vertices[j] > std::min(end, word_end))
+          continue;
+        // These vertices and syllable IDs were recovered from this graph.
+        const auto& edge = edges.at(vertices[j - 1] - sentence.start())
+                               .at(vertices[j] - sentence.start())
+                               .at(sentence.code()[j - 1]);
+        if (!edge.auxiliary_chars && !edge.is_correction &&
+            (edge.type == kWeakSpelling || edge.type == kAbbreviation))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  bool CoversLoosePair(const Sentence& sentence) const {
+    size_t word_end = sentence.start();
+    bool previous = false;
+    for (size_t i = 0; i < sentence.size() && word_end < end; ++i) {
+      word_end += sentence.word_lengths()[i];
+      if (word_end <= begin)
+        continue;
+      const bool single = IsSingleCharacter(sentence.components()[i]);
+      if (single && previous)
+        return true;
+      previous = single;
     }
     return false;
   }
@@ -86,7 +109,8 @@ struct EnglishRun {
 struct EnglishEvidence {
   size_t start;
   size_t end;
-  double weight;
+  // Direct dictionary words have no sentence score.
+  std::optional<double> sentence_weight;
   vector<EnglishRun> runs;
 
   bool ConflictsWith(const Candidate& candidate,
@@ -95,34 +119,32 @@ struct EnglishEvidence {
     const auto* sentence = dynamic_cast<const Sentence*>(&candidate);
     if (!sentence || sentence->start() != start || sentence->end() > end)
       return false;
-    const bool full = sentence->end() == end;
-    const bool whole_english = full && runs.size() == 1 &&
-                               runs.front().complete &&
-                               runs.front().spelling.begin == start &&
-                               runs.front().spelling.end == end;
-    const bool conflict =
-        (whole_english &&
-         !spelling.HasUncorrectedFullSpelling(*sentence, true)) ||
-        std::any_of(runs.begin(), runs.end(), [&](const EnglishRun& run) {
-          if (!full) {
-            // A partial guess can end in the middle of an exact English run.
-            return run.complete && run.spelling.begin < sentence->end() &&
-                   sentence->end() < run.spelling.end &&
-                   HasAdjacentCharacters(*sentence, run.spelling, run.spelling);
-          }
-          if (run.complete) {
-            return run.CoversAbbreviatedWord(*sentence) ||
-                   HasAdjacentCharacters(*sentence, run.with_neighboring_words,
-                                         run.spelling);
-          }
-          return weight > sentence->weight() &&
-                 HasAdjacentCharacters(*sentence, run.spelling, run.spelling);
-        });
+    bool conflict;
+    if (sentence->end() != end) {
+      // A partial guess can end in the middle of an exact English run.
+      conflict =
+          std::any_of(runs.begin(), runs.end(), [&](const EnglishRun& run) {
+            return run.complete && run.begin < sentence->end() &&
+                   sentence->end() < run.end && run.CoversLoosePair(*sentence);
+          });
+    } else if (!sentence_weight) {
+      conflict = !spelling.HasUncorrectedFullSpelling(*sentence, true) ||
+                 runs.front().CoversLoosePair(*sentence);
+    } else {
+      // Compare paths over the same input. A single convincing English run
+      // cannot justify unrelated fragments in the rest of the sentence.
+      const bool higher_score = *sentence_weight > sentence->weight();
+      conflict =
+          std::all_of(runs.begin(), runs.end(), [&](const EnglishRun& run) {
+            return run.BeatsChinese(*sentence, higher_score, spelling);
+          });
+    }
     return conflict && !poet.HasExactSentence(sentence->text());
   }
 };
 
-EnglishEvidence CompositionEvidence(const ComposedSentence& sentence) {
+EnglishEvidence CompositionEvidence(const ComposedSentence& sentence,
+                                    std::string_view input) {
   EnglishEvidence evidence{
       sentence.start(), sentence.end(), sentence.weight(), {}};
   const auto& words = sentence.words();
@@ -133,19 +155,17 @@ EnglishEvidence CompositionEvidence(const ComposedSentence& sentence) {
     }
     const size_t first = i;
     bool complete = true;
+    bool has_long_word = false;
     do {
+      const auto raw = input.substr(words[i].start - sentence.start(),
+                                    words[i].end - words[i].start);
+      has_long_word |= IsLongEnglishCode(raw);
       complete &= words[i].entry->remaining_code_length == 0;
       ++i;
     } while (i < words.size() && words[i].english);
-    const InputRange spelling{words[first].start, words[i - 1].end};
-    // A neighboring Chinese dictionary word can replace loose characters
-    // on the far side of a language boundary, e.g. Linux|系统 vs 狸奴|蝎|同.
-    InputRange with_neighbors = spelling;
-    if (first && words[first - 1].entry->code.size() > 1)
-      with_neighbors.begin = words[first - 1].start;
-    if (i < words.size() && words[i].entry->code.size() > 1)
-      with_neighbors.end = words[i].end;
-    evidence.runs.push_back({spelling, with_neighbors, complete});
+    const auto begin = words[first].start;
+    const auto end = words[i - 1].end;
+    evidence.runs.push_back({begin, end, complete, has_long_word});
   }
   return evidence;
 }
@@ -217,10 +237,12 @@ class ChineseMatches : public CacheTranslation {
   ChineseMatches(an<Translation> translation,
                  double initial_quality,
                  double first_word_margin,
+                 bool long_english_word,
                  an<ScriptTranslation> short_auxiliary)
       : CacheTranslation(std::move(translation)),
         initial_quality_(initial_quality),
         first_word_margin_(first_word_margin),
+        long_english_word_(long_english_word),
         short_auxiliary_(std::move(short_auxiliary)) {}
 
   bool Next() override {
@@ -249,8 +271,12 @@ class ChineseMatches : public CacheTranslation {
       return -1;
     if (auto sentence = As<Sentence>(Candidate::GetGenuineCandidate(han));
         sentence && sentence->size() > 0) {
-      const double score = initial_quality_ + 1. +
-                           std::exp(sentence->weight() / sentence->size());
+      // Compare a complete long word with the probability of the whole
+      // competing path. Averaging by word count rewards fragmented readings.
+      const double weight = long_english_word_ && english->type() == "english"
+                                ? sentence->weight()
+                                : sentence->weight() / sentence->size();
+      const double score = initial_quality_ + 1. + std::exp(weight);
       return score < english->quality() ? 1 : -1;
     }
     return han->compare(*english);
@@ -259,6 +285,7 @@ class ChineseMatches : public CacheTranslation {
  private:
   double initial_quality_;
   double first_word_margin_;
+  bool long_english_word_;
   an<ScriptTranslation> short_auxiliary_;
 };
 
@@ -461,12 +488,11 @@ an<Translation> ScriptTranslator::Query(const string& input,
                                IsUserPhraseCandidateType(phrase->type()));
 
     if (whole_english && candidates && !chinese_word && input.size() > 2) {
-      const InputRange range{english_head->start(), english_head->end()};
       EnglishEvidence evidence{
-          range.begin,
-          range.end,
-          whole_english->weight() + poet_->ScoreWord({}, {}, 0., false),
-          {{range, range, true}}};
+          english_head->start(),
+          english_head->end(),
+          std::nullopt,
+          {{english_head->start(), english_head->end(), true, false}}};
       candidates = New<ChineseSentenceFilter>(std::move(candidates), result,
                                               std::move(evidence), *poet_);
     } else if (compose_mixed_english_ && !whole_english && input.size() > 1 &&
@@ -474,14 +500,18 @@ an<Translation> ScriptTranslator::Query(const string& input,
       const bool full_spelling =
           full_coverage && result->HasUncorrectedFullSpelling(*phrase);
       const auto han_sentence = As<Sentence>(phrase);
-      const InputRange range{segment.start, segment.end};
-      const bool has_adjacent_characters =
-          han_sentence && HasAdjacentCharacters(*han_sentence, range, range);
+      const bool keep_chinese =
+          full_spelling || (full_coverage && han_sentence);
       const bool uppercase =
           std::any_of(input.begin(), input.end(),
                       [](char key) { return key >= 'A' && key <= 'Z'; });
-      if (!full_spelling || has_adjacent_characters ||
-          allow_ambiguous_mixed_english_ || uppercase) {
+      // A complete English word can also overlap several Chinese words.
+      // Skip the search if an attested reading cannot be displaced and
+      // the user did not ask for an alternative.
+      const bool try_mixed =
+          !keep_chinese || allow_ambiguous_mixed_english_ || uppercase ||
+          (han_sentence && !poet_->HasExactSentence(han_sentence->text()));
+      if (try_mixed) {
         EnglishWordLookup lookup(
             *english->dict(), input, delimiters_, std::max(1, max_homophones_),
             true, english->blacklist(), english->UserWords(input),
@@ -489,16 +519,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
         auto sentence = result->ComposeMixedSentence(
             *dict_, user_dict_available ? user_dict_.get() : nullptr, lookup);
         if (sentence) {
-          auto filtered = candidates
-                              ? New<ChineseSentenceFilter>(
-                                    candidates, result,
-                                    CompositionEvidence(*sentence), *poet_)
-                              : nullptr;
-          const bool replaces_guess = filtered && filtered->Peek() != head;
-          if (!full_spelling || replaces_guess ||
-              allow_ambiguous_mixed_english_ || sentence->uppercase()) {
+          auto filtered =
+              candidates ? New<ChineseSentenceFilter>(
+                               candidates, result,
+                               CompositionEvidence(*sentence, input), *poet_)
+                         : nullptr;
+          const bool prefer_english =
+              sentence->uppercase() || (filtered && filtered->Peek() != head);
+          if (!keep_chinese || prefer_english ||
+              allow_ambiguous_mixed_english_) {
             const bool full_auxiliary =
-                !replaces_guess && !full_spelling && full_coverage &&
+                !prefer_english && !keep_chinese && full_coverage &&
                 result->syllable_graph().has_auxiliary &&
                 result->HasUncorrectedFullSpelling(*phrase, true);
             sentence->set_languages(
@@ -509,8 +540,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
                      : initial_quality_);
             candidates = InsertEnglishCandidate(
                 std::move(filtered), sentence,
-                replaces_guess || sentence->uppercase() ||
-                    !(full_spelling || full_auxiliary));
+                prefer_english || !(keep_chinese || full_auxiliary));
           }
         }
       }
@@ -533,6 +563,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
         !result->HasUncorrectedFullSpelling(*phrase, true);
     if (show_short_completion)
       words->Next();
+    const bool long_english_word = whole_english && IsLongEnglishCode(input);
     double first_word_margin = 0.;
     if (first_chinese_word_margin_ > 0. && whole_english) {
       // Reserve the margin for the leading multi-syllable dictionary match
@@ -542,14 +573,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
       if (phrase && phrase->code().size() > 1 &&
           (phrase->type() == "phrase" ||
            IsUserPhraseCandidateType(phrase->type())) &&
-          first == candidates->Peek()) {
+          first == candidates->Peek() &&
+          (!long_english_word ||
+           result->HasUncorrectedFullSpelling(*phrase, true))) {
         first_word_margin = first_chinese_word_margin_;
       }
     }
     static const CandidateList empty;
     auto merged = New<MergedTranslation>(empty);
     *merged += New<ChineseMatches>(std::move(candidates), initial_quality_,
-                                   first_word_margin, short_auxiliary);
+                                   first_word_margin, long_english_word,
+                                   short_auxiliary);
     *merged += std::move(words);
     // Keep the leading Chinese reading. Place one English completion beside
     // it when the Chinese spelling still relies on an abbreviation.

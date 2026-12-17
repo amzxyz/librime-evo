@@ -37,7 +37,34 @@ struct CompositionPath {
   double score = 0.;
   size_t english_words = 0;
   bool uppercase = false;
+  double english_backoff = 0.;
 };
+
+// The Chinese model charges one unknown-word cost per English run. A long
+// dictionary match can remove that cost, never earn a bonus per letter.
+double EnglishRunBackoff(const CompositionPath& line,
+                         const EnglishSpan& span,
+                         const vector<EnglishSpan>& alternatives,
+                         double backoff) {
+  const auto& last = span.second ? *span.second : span.first;
+  if (last.entry->remaining_code_length)
+    return backoff;
+  if (last.length >= kLongEnglishWordLength) {
+    // A short prefix paired with a long word must not claim the same
+    // advantage as an exact unsplit spelling (e.g. I + phone vs iPhone).
+    if (span.second && std::any_of(alternatives.begin(), alternatives.end(),
+                                   [&](const EnglishSpan& other) {
+                                     return !other.second &&
+                                            other.end() == last.end;
+                                   }))
+      return backoff;
+    return 0.;
+  }
+  // Only independently valid words can carry the preceding match forward.
+  if (line.english_words && !span.second && !span.requires_previous_word)
+    return line.english_backoff;
+  return backoff;
+}
 
 using Beams = std::array<vector<CompositionPath>, kChinese + kEnglish + 1>;
 
@@ -377,8 +404,10 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
     return nullptr;
   vector<Beams> states(input.size() + 1);
   states[0][0].emplace_back();
-  // Score an English run as one unknown token at the language boundary.
   const double english_backoff = poet ? poet->ScoreWord({}, {}, 0., false) : 0.;
+  // Without a model this is the normal per-token segmentation penalty.
+  const bool adjust_backoff =
+      english_backoff < 0. && poet && poet->HasExactCollocationModel();
   for (size_t pos = 0; pos < input.size(); ++pos) {
     const auto& current = states[pos];
     if (std::all_of(current.begin(), current.end(),
@@ -398,14 +427,17 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
           const size_t end = span.end();
           if (pos == 0 && end == input.size() && !span.second)
             return;
-          const double weight = line.score +
-                                (line.english_words ? 0. : english_backoff) +
+          const double backoff =
+              adjust_backoff
+                  ? EnglishRunBackoff(line, span, spans, english_backoff)
+                  : english_backoff;
+          const double weight = line.score + (backoff - line.english_backoff) +
                                 span.first.entry->weight +
                                 (span.second ? span.second->entry->weight : 0.);
           Retain(states[end][languages | kEnglish],
                  {&line, span.first.entry, span.second, end, span.first.end,
                   weight, line.english_words + span.word_count(),
-                  line.uppercase || span.uppercase()},
+                  line.uppercase || span.uppercase(), backoff},
                  beam_width);
         };
         for (const auto& span : spans) {

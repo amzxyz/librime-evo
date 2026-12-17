@@ -19,6 +19,7 @@ class Translation;
 class UserDictionary;
 
 inline constexpr size_t kShortEnglishPrefixLength = 3;
+inline constexpr int kLongEnglishWordLength = 5;
 
 bool IsEnglishLetter(char key);
 bool CanCompleteEnglishWord(std::string_view code);

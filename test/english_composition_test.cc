@@ -16,6 +16,8 @@
 #include <rime/dict/prism.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/engine.h>
+#include <rime/gear/english_composition.h>
+#include <rime/gear/exact_collocation.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
@@ -269,6 +271,172 @@ TEST_F(RimeEnglishCompositionTest, CanOfferAmbiguousLowercaseReading) {
   ASSERT_GE(candidates.size(), 2);
   EXPECT_EQ("我用完", candidates[0]->text());
   EXPECT_EQ("我用WAN", candidates[1]->text());
+}
+
+TEST_F(RimeEnglishCompositionTest, ScoresCompleteReadingsOverTheSameInput) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << R"YAML(拆	il	100
+超额	ik ee	100
+能力	ng li	100
+桑	sh	100
+打出来	da iu ll	10000
+的	de	100000
+不是	bu ui	10000
+我想	wo xd	10000
+要	yk	10000
+数	uu	10
+欻	iw	1
+)YAML";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << R"YAML(English	english	17700
+deb	deb	30
+ox	ox	141
+dy	dy	7
+kde	kde	4
+)YAML";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto config = ReadConfig();
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  const string latin = "ilikeenglish";
+  const string han = "daiulldebuuiwoxdykde";
+  const string chinese = "打出来的不是我想要的";
+  auto first = [&](const string& input) {
+    const auto candidates = Query(*engine, input);
+    EXPECT_FALSE(candidates.empty()) << input;
+    return candidates.empty() ? string{} : candidates.front()->text();
+  };
+  EXPECT_EQ("拆超额能力桑", first(latin));
+  EXPECT_EQ(chinese, first(han));
+  engine->context()->set_option("english", true);
+  EXPECT_EQ("I like English", first(latin));
+  EXPECT_EQ(chinese, first(han));
+  EXPECT_EQ("我用I like English", first("woyong" + latin));
+  EXPECT_EQ("I like English" + chinese, first(latin + han));
+}
+
+TEST_F(RimeEnglishCompositionTest, KeepsStrongerChineseBesideEnglishReadings) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "好\thao\t90000000\n了\tle\t90000000\n";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "haole\thaole\t1\n";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/allow_ambiguous", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  auto candidates = Query(*engine, "wohaole");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("我好了", candidates[0]->text());
+  EXPECT_EQ("我haole", candidates[1]->text());
+  candidates = Query(*engine, "woHAOLE");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我HAOLE", candidates.front()->text());
+}
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeEnglishCompositionTest, ChargesAtMostOneBackoffPerEnglishRun) {
+  class Model : public ExactCollocationGrammar {
+   public:
+    double Query(const string&, const string&, bool) override { return -6.; }
+    bool HasExactCollocationModel() const override { return true; }
+    std::optional<double> LookupExactCollocation(const string&,
+                                                 const string&) const override {
+      return std::nullopt;
+    }
+  };
+  class Component : public Grammar::Component {
+   public:
+    Grammar* Create(Config*) override { return new Model; }
+    Grammar* CreateContextual(Config*) override { return nullptr; }
+  };
+  auto config = ReadConfig();
+  ConfigureEnglish(*config);
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* dictionaries = Dictionary::Require("dictionary");
+  ASSERT_TRUE(dictionaries);
+  the<Dictionary> dictionary(
+      dictionaries->Create(Ticket(engine.get(), "translator")));
+  ASSERT_TRUE(dictionary && dictionary->Load());
+
+  // The poet owns its grammar. Restore the registry before querying it.
+  void (*restore)() = nullptr;
+  if (Grammar::Require("grammar")) {
+    const auto* module = RimeFindModule("grammar");
+    if (!module || !module->initialize)
+      GTEST_SKIP() << "Cannot restore the registered grammar component";
+    restore = module->initialize;
+  }
+  Registry::instance().Register("grammar", new Component);
+  Poet poet(nullptr, nullptr);
+  if (restore)
+    restore();
+  else
+    Registry::instance().Unregister("grammar");
+
+  WordGraph graph;
+  auto prefix = New<DictEntry>();
+  prefix->text = "我";
+  graph[0][2].push_back(prefix);
+  const string delimiters = " '";
+  const hash_set<string> blacklist;
+  auto check = [&](const string& input, const string& text, double cost) {
+    SCOPED_TRACE(input);
+    EnglishWordLookup words(*dictionary, input, delimiters, 4, true, blacklist);
+    const auto result =
+        ComposeEnglishSentence(input, 0, words, &graph, &poet, 4);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(text, result->text());
+    double expected = poet.ScoreWord({}, prefix->text, 0., false) + cost;
+    for (const auto& word : result->words())
+      expected += word.entry->weight;
+    EXPECT_NEAR(expected, result->weight(), 1e-9);
+  };
+  const double backoff = poet.ScoreWord({}, {}, 0., false);
+  check("wolike", "我like", backoff);
+  check("woilike", "我I like", backoff);
+  check("wogames", "我games", 0.);
+  check("wogamesgames", "我games games", 0.);
+  check("wogamesyou", "我games you", 0.);
+  check("wogameshe", "我games he", backoff);
+}
+#endif
+
+TEST_F(RimeEnglishCompositionTest, ChecksAbbreviationAtTheLanguageBoundary) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "合理\the li\t9000000\n"
+      << "寻隙\txun xi\t9000000\n"
+      << "袭用\txi yong\t9000000\n"
+      << "义\tiy\t100\n";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "helix\thelix\t5\n";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto config = ReadConfig();
+  ASSERT_TRUE(
+      config->SetBool("translator/mixed_english/allow_ambiguous", true));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+
+  // In he li | x xi | tong, the x abbreviated from xun is inside helix.
+  auto candidates = Query(*engine, "helixxitong");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("合理寻隙同", candidates.front()->text());
+  engine->context()->set_option("english", true);
+  candidates = Query(*engine, "helixxitong");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("helix系统", candidates.front()->text());
+
+  // In he li | xi y, only y is abbreviated. It lies outside helix.
+  candidates = Query(*engine, "helixiy");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("合理袭用", candidates.front()->text());
+  EXPECT_TRUE(Contains(candidates, "helix义"));
 }
 
 TEST_F(RimeEnglishCompositionTest, EnglishLookupKeepsItsPrismInDoublePinyin) {
@@ -621,6 +789,12 @@ TEST_F(RimeEnglishCompositionTest, FullEnglishWordsCompeteByWeight) {
 
 TEST_F(RimeEnglishCompositionTest,
        FirstChineseWordMarginKeepsOtherEnglishRanks) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "我们\two men\t1000\n";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "women\twomen\t30000\n";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(
+      path{"composition_mixed_test.schema.yaml"}));
   auto config = ReadConfig();
   ASSERT_TRUE(config->SetDouble(
       "translator/mixed_english/first_chinese_word_margin", 0.34));
@@ -651,6 +825,17 @@ TEST_F(RimeEnglishCompositionTest,
   ASSERT_GE(candidates.size(), 2);
   EXPECT_EQ("蛙泳", candidates[0]->text());
   EXPECT_EQ("ways", candidates[1]->text());
+
+  // A complete Chinese word keeps its margin. An abbreviation (linu + x
+  // for linu + xun) must earn its rank against the complete English word.
+  candidates = Query(*engine, "women");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("我们", candidates[0]->text());
+  EXPECT_EQ("women", candidates[1]->text());
+  candidates = Query(*engine, "linux");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("Linux", candidates[0]->text());
+  EXPECT_EQ("嶙峋", candidates[1]->text());
 
   candidates = Query(*engine, "hello");
   ASSERT_FALSE(candidates.empty());
