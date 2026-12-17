@@ -266,6 +266,12 @@ class Table : public MappedFile {
                       size_t num_entries,
                       uint32_t dict_file_checksum = 0);
 
+  // Takes ownership so entry storage can be released before trie construction.
+  RIME_DLL bool Build(const Syllabary& syllabary,
+                      CompactVocabulary&& entries,
+                      size_t num_entries,
+                      uint32_t dict_file_checksum = 0);
+
   bool GetSyllabary(Syllabary* syllabary);
   RIME_DLL string GetSyllableById(int syllable_id);
   RIME_DLL TableAccessor QueryWords(int syllable_id,
@@ -306,30 +312,29 @@ class Table : public MappedFile {
   void AddPrefixCompletions(const TableQuery& query,
                             size_t matched_prefix,
                             vector<TablePrefixMatch>* result) const;
-  // Common file/metadata/syllabary setup shared by both Build() overloads.
+  // Common file/metadata/syllabary setup shared by the Build() overloads.
   bool BeginBuild(const Syllabary& syllabary,
                   size_t num_entries,
                   uint32_t dict_file_checksum);
   bool FinishBuild();
-  table::Index* BuildIndex(const Vocabulary& vocabulary, size_t num_syllables);
-  table::Index* BuildIndex(const CompactDictEntryList& entries,
+  table::Index* BuildIndex(const CompactVocabulary& entries,
                            size_t num_syllables);
-  table::HeadIndex* BuildHeadIndex(const Vocabulary& vocabulary,
+  table::HeadIndex* BuildHeadIndex(const CompactVocabulary& entries,
                                    size_t num_syllables);
-  table::TrunkIndex* BuildTrunkIndex(const Code& prefix,
-                                     const Vocabulary& vocabulary);
-  table::TailIndex* BuildTailIndex(const Code& prefix,
-                                   const Vocabulary& vocabulary);
-  bool BuildPhraseIndex(Code code,
-                        const Vocabulary& vocabulary,
-                        map<string, int>* index_data);
-  Array<table::Entry>* BuildEntryArray(const ShortDictEntryList& entries);
-  bool BuildEntryList(const ShortDictEntryList& src, List<table::Entry>* dest);
-  bool BuildEntryList(const CompactDictEntryList& src,
+  table::TrunkIndex* BuildTrunkIndex(const CompactVocabulary& entries,
+                                     size_t begin,
+                                     size_t end,
+                                     size_t depth);
+  table::TailIndex* BuildTailIndex(const CompactVocabulary& entries,
+                                   size_t begin,
+                                   size_t end);
+  bool BuildEntryList(const CompactVocabulary& src,
                       size_t begin,
                       size_t end,
                       List<table::Entry>* dest);
-  bool BuildEntry(const ShortDictEntry& dict_entry, table::Entry* entry);
+  bool BuildEntry(const CompactVocabulary& src,
+                  const CompactEntry& entry,
+                  table::Entry* dest);
 
   string GetString(const table::StringType& x);
   bool AddString(const string& src, table::StringType* dest, double weight);

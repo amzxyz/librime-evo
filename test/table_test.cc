@@ -149,6 +149,86 @@ TEST(TableBuilder, CompactSingleSyllableOutputMatchesVocabulary) {
   compare_outputs(true, "sorted");
 }
 
+TEST(TableBuilder, CompactIndexKeepsExactAndTailOrder) {
+  const rime::Syllabary syllabary{"a", "b", "c", "d"};
+  rime::Table table(rime::path{"table_compact_phrases.bin"});
+  table.Remove();
+  rime::CompactVocabulary compact;
+  compact.text = "ABCD";
+  compact.codes = {0, 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 1, 0};
+  compact.entries = {{0, 1, 0, 1, 1.0},
+                     {1, 1, 1, 3, 2.0},
+                     {2, 1, 4, 4, 4.0},
+                     {3, 1, 8, 5, 3.0}};
+  ASSERT_TRUE(table.Build(syllabary, std::move(compact), 4, 17));
+  ASSERT_TRUE(table.Save());
+  ASSERT_TRUE(table.Load());
+  EXPECT_EQ(17u, table.dict_file_checksum());
+  auto single = table.QueryWords(0);
+  ASSERT_EQ(1u, single.remaining());
+  EXPECT_EQ("A", table.GetEntryText(*single.entry()));
+  rime::Code code;
+  code.assign({0, 1, 2});
+  auto exact = table.QueryPhrases(code);
+  ASSERT_EQ(1u, exact.remaining());
+  EXPECT_EQ("B", table.GetEntryText(*exact.entry()));
+  code.push_back(3);
+  auto tail = table.QueryPhrases(code);
+  ASSERT_EQ(2u, tail.remaining());
+  EXPECT_EQ("C", table.GetEntryText(*tail.entry()));
+  EXPECT_EQ(code, tail.code());
+  ASSERT_TRUE(tail.Next());
+  EXPECT_EQ("D", table.GetEntryText(*tail.entry()));
+  code.assign({0, 1, 2, 1, 0});
+  EXPECT_EQ(code, tail.code());
+  EXPECT_FALSE(tail.Next());
+  table.Close();
+  table.Remove();
+}
+
+TEST(TableBuilder, RejectsMalformedCompactVocabulary) {
+  rime::Syllabary syllabary{"0"};
+  rime::Table table(rime::path{"table_malformed.bin"});
+  table.Remove();
+
+  auto make_vocabulary = [] {
+    rime::CompactVocabulary compact;
+    compact.text = "ab";
+    compact.codes = {0};
+    rime::CompactEntry entry;
+    entry.text_length = 1;
+    entry.code_length = 1;
+    entry.weight = 1.0;
+    compact.entries.push_back(entry);
+    return compact;
+  };
+
+  auto compact = make_vocabulary();
+  compact.entries[0].text_offset = 2;  // past the text blob
+  EXPECT_FALSE(table.Build(syllabary, std::move(compact), 1));
+
+  compact = make_vocabulary();
+  compact.entries[0].code_offset = 1;  // past the code blob
+  EXPECT_FALSE(table.Build(syllabary, std::move(compact), 1));
+
+  compact = make_vocabulary();
+  compact.entries[0].code_length = 0;  // empty code
+  EXPECT_FALSE(table.Build(syllabary, std::move(compact), 1));
+
+  compact = make_vocabulary();
+  compact.codes.push_back(1);  // invalid syllable below the head index
+  compact.entries[0].code_length = 2;
+  EXPECT_FALSE(table.Build(syllabary, std::move(compact), 1));
+
+  compact = make_vocabulary();
+  compact.codes.push_back(0);
+  compact.entries.push_back(compact.entries.front());
+  compact.entries[0].code_length = 2;  // exact code after a longer code
+  EXPECT_FALSE(table.Build(syllabary, std::move(compact), 2));
+
+  table.Remove();
+}
+
 void RimeTableTest::PrepareSampleVocabulary(rime::Syllabary& syll,
                                             rime::Vocabulary& voc) {
   rime::ShortDictEntry d;
