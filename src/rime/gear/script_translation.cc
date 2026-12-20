@@ -61,6 +61,82 @@ static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
   return entry && entry->IsExactMatch();
 }
 
+static bool HasSingleLetterCompletion(const SyllableGraph& graph,
+                                      std::string_view input) {
+  const size_t end = graph.input_length;
+  if (end < 2 || graph.interpreted_length != end || input.back() < 'a' ||
+      input.back() > 'z')
+    return false;
+  const auto from = graph.edges.find(end - 1);
+  if (from == graph.edges.end())
+    return false;
+  const auto to = from->second.find(end);
+  return to != from->second.end() &&
+         std::any_of(to->second.begin(), to->second.end(),
+                     [](const auto& spelling) {
+                       return spelling.second.type == kCompletion;
+                     });
+}
+
+bool ScriptTranslation::HasCompleteDictionaryTail(size_t end) const {
+  auto has_exact_tail = [&](const auto& collector) {
+    if (!collector)
+      return false;
+    const auto bucket = collector->find(end);
+    if (bucket == collector->end())
+      return false;
+    auto entries = bucket->second;
+    for (; !entries.exhausted(); entries.Next()) {
+      const auto entry = entries.Peek();
+      if (!entry || !entry->IsExactMatch())
+        break;
+      if (!entry->abbreviated_auxiliary &&
+          syllabifier_->HasCompleteTail(*entry, 0, end))
+        return true;
+    }
+    return false;
+  };
+  return has_exact_tail(phrase_) || has_exact_tail(user_phrase_);
+}
+
+an<Translation> ScriptTranslation::RecoverTailCompletion(
+    Dictionary& dict,
+    UserDictionary* user_dict) {
+  const auto& input = syllabifier_->input();
+  const auto& graph = syllabifier_->syllable_graph();
+  const auto end = graph.interpreted_length;
+  if (!max_sentences_ || !translator_->enable_completion() ||
+      !graph.has_auxiliary || input.size() < 2 || end != input.size() ||
+      start_ + end != end_of_input_ || input.back() < 'a' ||
+      input.back() > 'z' || !poet_->HasExactCollocationModel())
+    return nullptr;
+  auto sentence = As<Sentence>(Peek());
+  if (!sentence || sentence->end() != end_of_input_ ||
+      HasUncorrectedFullSpelling(*sentence) ||
+      !HasUncorrectedFullSpelling(*sentence, true) ||
+      HasCompleteDictionaryTail(end))
+    return nullptr;
+
+  // Only this alternative ignores AUX. Keep the ordinary graph and the
+  // dictionary candidates it produced intact.
+  auto literal = New<ScriptTranslation>(
+      translator_, nullptr, poet_, input, start_, end_of_input_, max_sentences_,
+      sentence_cutoff_threshold_, false, string{}, charset_);
+  literal->syllabifier_->BuildSyllableGraph(*dict.prism(),
+                                            dict.spelling_view());
+  const auto& syllables = literal->syllable_graph();
+  if (!HasSingleLetterCompletion(syllables, input))
+    return nullptr;
+
+  literal->phrase_ =
+      dict.Lookup(syllables, 0, &translator_->blacklist(), false, 0., end - 1);
+  literal->user_phrase_ = user_dict ? user_dict->Lookup(syllables, 0) : nullptr;
+  literal->sentences_ = literal->CompleteFromDictionaryPrefix(dict, user_dict);
+  literal->phrase_.reset();
+  literal->user_phrase_.reset();
+  return literal->CheckEmpty() ? nullptr : literal;
+}
+
 template <class Collector>
 static void FilterAuxiliarySuffixEntries(
     const an<Collector>& collector,
@@ -324,7 +400,15 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
       has_reliable_match && max_sentences_ > 1 &&
       start_ + consumed == end_of_input_ && auxiliary_suffix_.empty() &&
       !syllable_graph.has_auxiliary && poet_->HasExactCollocationModel();
-  if (max_sentences_ && has_at_least_two_syllables &&
+  const bool try_tail_completion =
+      purpose == LookupPurpose::kOrdinary && max_sentences_ &&
+      auxiliary_suffix_.empty() && start_ + consumed == end_of_input_ &&
+      HasSingleLetterCompletion(syllable_graph, syllabifier_->input()) &&
+      poet_->HasExactCollocationModel();
+  if (try_tail_completion && !HasCompleteDictionaryTail(consumed)) {
+    sentences_ = CompleteFromDictionaryPrefix(*dict, user_dict);
+  }
+  if (sentences_.empty() && max_sentences_ && has_at_least_two_syllables &&
       (!has_reliable_match || supplement_dictionary)) {
     sentences_ = MakeSentences(dict, user_dict, ambiguous_runs, lookup, window,
                                supplement_dictionary);

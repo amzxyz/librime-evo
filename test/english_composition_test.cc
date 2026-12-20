@@ -683,6 +683,177 @@ TEST_F(RimeEnglishCompositionTest, SharesLearnedCodesAcrossKeyLayouts) {
   EXPECT_EQ("hello ", learned->entry().custom_code);
 }
 
+TEST_F(RimeEnglishCompositionTest, MarkedEnglishWordKeepsChineseHomophones) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "好\thk\t100\n号\thk\t90\n秋\tqq\t20\n";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "QQ\tqq\t1\nHK\thk\t20\n";
+  for (const bool letter_codes : {false, true}) {
+    SCOPED_TRACE(letter_codes);
+    if (letter_codes) {
+      ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+    } else {
+      ASSERT_TRUE(DictCompiler::CompileDictionaries(
+          path{"composition_mixed_test.schema.yaml"}));
+    }
+    auto config = ReadConfig();
+    ASSERT_TRUE(
+        config->SetString("translator/mixed_english/prism", "$mixed_letters"));
+    the<Engine> engine(Engine::Create());
+    engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+    auto candidates = Query(*engine, "qq/hk");
+    EXPECT_FALSE(Contains(candidates, "QQ号"));
+
+    engine->context()->set_option("english", true);
+    candidates = Query(*engine, "qq/");
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ("QQ", candidates.front()->text());
+
+    candidates = Query(*engine, "qq/hk");
+    ASSERT_GE(candidates.size(), 2);
+    EXPECT_EQ("QQ好", candidates[0]->text());
+    EXPECT_EQ("QQ号", candidates[1]->text());
+    EXPECT_EQ(5, candidates[1]->end());
+    EXPECT_EQ("qq/ hk", candidates[1]->preedit());
+    EXPECT_FALSE(Contains(candidates, "QQ HK"));
+    string committed;
+    auto connection =
+        engine->sink().connect([&](const string& text) { committed = text; });
+    ASSERT_TRUE(engine->context()->Highlight(1));
+    ASSERT_TRUE(engine->context()->Commit());
+    EXPECT_EQ("QQ号", committed);
+    connection.disconnect();
+    EXPECT_TRUE(Contains(Query(*engine, "woqq/hk"), "我QQ号"));
+    EXPECT_FALSE(Contains(Query(*engine, "qqhk"), "QQ号"));
+    EXPECT_FALSE(Contains(Query(*engine, "qq//hk"), "QQ号"));
+
+    config = ReadConfig();
+    engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+    engine->context()->set_option("english", true);
+    EXPECT_FALSE(Contains(Query(*engine, "qq/hk"), "QQ号"));
+  }
+}
+
+TEST_F(RimeEnglishCompositionTest, KeepsChineseBeforeUnseparatedShortWords) {
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "可以\tke yi\t4000\n";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "key\tkey\t10000\nid\tid\t1000\nai\tai\t1000\n";
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  auto config = ReadConfig();
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  auto candidates = Query(*engine, "keyidai");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("可以", candidates[0]->text());
+  EXPECT_EQ("key id ai", candidates[1]->text());
+  EXPECT_EQ(4, candidates[0]->end());
+
+  candidates = Query(*engine, "key'id'ai");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("key id ai", candidates.front()->text());
+}
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeEnglishCompositionTest, UsesModelForUnfinishedTailBesideAuxiliary) {
+  class Model : public ExactCollocationGrammar {
+   public:
+    double Query(const string& context, const string& word, bool) override {
+      return LookupExactCollocation(context, word).value_or(-6.);
+    }
+    bool HasExactCollocationModel() const override { return true; }
+    std::optional<double> LookupExactCollocation(
+        const string& context,
+        const string& word) const override {
+      if ((context == "可以" && word == "打出") ||
+          (context == "可以打" && word == "出") ||
+          (context == "可以" && word == "大厂")) {
+        return 8.;
+      }
+      return std::nullopt;
+    }
+  };
+  class Component : public Grammar::Component {
+   public:
+    Grammar* Create(Config*) override { return new Model; }
+    Grammar* CreateContextual(Config*) override { return nullptr; }
+  };
+
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << R"YAML(以	yi	1000
+义	yi	50000
+哎	ai	1000
+打	da	1000
+达	da	1000
+大	da	1000
+出	iu	3000
+成	ig	3000
+厂	ih	3000
+可以	ke yi	4000
+可以打	ke yi da	3000
+可以达成	ke yi da ig	5000
+打出	da iu	3000
+大厂	da ih	30000
+)YAML";
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "key\tkey\t10000\nid\tid\t1000\nai\tai\t1000\n";
+  std::ofstream("composition_aux.yaml") << "义\td\n";
+  ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(
+      path{"composition_mixed_test.schema.yaml"}));
+  auto read_config = [&](const char* aux_mode) {
+    auto config = ReadConfig();
+    EXPECT_TRUE(config->SetString("translator/aux", "composition_aux"));
+    EXPECT_TRUE(config->SetString("translator/direct_aux_mode", aux_mode));
+    EXPECT_TRUE(config->SetBool("translator/enable_completion", true));
+    EXPECT_TRUE(config->SetInt("translator/max_sentences", 2));
+    return config;
+  };
+  void (*restore)() = nullptr;
+  if (Grammar::Require("grammar")) {
+    const auto* module = RimeFindModule("grammar");
+    if (!module || !module->initialize)
+      GTEST_SKIP() << "Cannot restore the registered grammar component";
+    restore = module->initialize;
+  }
+  Registry::instance().Register("grammar", new Component);
+  the<Engine> with_aux(Engine::Create());
+  the<Engine> without_aux(Engine::Create());
+  with_aux->ApplySchema(
+      new Schema("composition_mixed_test", read_config("char").release()));
+  without_aux->ApplySchema(
+      new Schema("composition_mixed_test", read_config("off").release()));
+  if (restore)
+    restore();
+  else
+    Registry::instance().Unregister("grammar");
+
+  const auto auxiliary = Query(*with_aux, "yid");
+  ASSERT_FALSE(auxiliary.empty());
+  EXPECT_EQ("义", auxiliary.front()->text());
+  EXPECT_EQ(3, auxiliary.front()->end());
+  for (auto* engine : {with_aux.get(), without_aux.get()}) {
+    SCOPED_TRACE(engine == with_aux.get());
+    for (const bool english : {false, true}) {
+      SCOPED_TRACE(english);
+      engine->context()->set_option("english", english);
+      for (const auto& [code, text] : {std::pair{"keyida", "可以打"},
+                                       {"keyidai", "可以打出"},
+                                       {"keyidaiu", "可以打出"}}) {
+        SCOPED_TRACE(code);
+        auto candidates = Query(*engine, code);
+        ASSERT_FALSE(candidates.empty());
+        EXPECT_EQ(text, candidates.front()->text());
+        EXPECT_EQ(std::char_traits<char>::length(code),
+                  candidates.front()->end());
+      }
+    }
+  }
+}
+#endif
+
 TEST_F(RimeEnglishCompositionTest, LetterCodesKeepWholeWordsInMixedPreedit) {
   ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
   auto config = ReadConfig();

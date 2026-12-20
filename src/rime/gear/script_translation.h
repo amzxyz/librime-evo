@@ -37,9 +37,12 @@ class ScriptTranslation : public Translation {
                 UserDictionary* user_dict,
                 SentenceWindow* window = nullptr);
   an<Phrase> RecoverFullInput(Dictionary* dict, UserDictionary* user_dict);
-  an<ComposedSentence> ComposeMixedSentence(Dictionary& dictionary,
-                                            UserDictionary* user_dict,
-                                            EnglishWordLookup& english);
+  an<Translation> RecoverTailCompletion(Dictionary& dict,
+                                        UserDictionary* user_dict);
+  vector<an<ComposedSentence>> ComposeMixedSentences(
+      Dictionary& dictionary,
+      UserDictionary* user_dict,
+      EnglishWordLookup& english);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }
@@ -97,6 +100,9 @@ class ScriptTranslation : public Translation {
       Dictionary::LookupCache* first_lookup,
       SentenceWindow* window,
       bool supplement_dictionary);
+  bool HasCompleteDictionaryTail(size_t end) const;
+  deque<an<Sentence>> CompleteFromDictionaryPrefix(Dictionary& dict,
+                                                   UserDictionary* user_dict);
   deque<an<Sentence>> RankSentences(WordGraph&& graph,
                                     bool supplement_dictionary,
                                     an<SentenceHistory>* history);

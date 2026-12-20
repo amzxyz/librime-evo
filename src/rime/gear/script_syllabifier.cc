@@ -244,14 +244,20 @@ bool ScriptSyllabifier::CanHaveCompleteTail() const {
 }
 
 bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {
+  return HasCompleteTail(phrase.entry(), phrase.start() - start_,
+                         phrase.end() - start_);
+}
+
+bool ScriptSyllabifier::HasCompleteTail(const DictEntry& entry,
+                                        size_t begin,
+                                        size_t end) const {
   auto push = [](SyllabifyTask*, size_t, size_t, size_t) {};
   auto pop = [](SyllabifyTask*, size_t) {};
-  const size_t target = phrase.end() - start_;
-  SyllabifyTask task{phrase.code(), syllable_graph_, target, push, pop};
+  SyllabifyTask task{entry.code, syllable_graph_, end, push, pop};
   task.require_complete_tail = true;
   if (syllable_graph_.has_auxiliary)
-    task.characters = SplitCharacters(phrase.text());
-  return syllabify_dfs(&task, 0, phrase.start() - start_);
+    task.characters = SplitCharacters(entry.text);
+  return syllabify_dfs(&task, 0, begin);
 }
 
 bool ScriptSyllabifier::HasUncorrectedFullSpelling(const Phrase& phrase,

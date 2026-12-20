@@ -38,6 +38,23 @@ bool IsLongEnglishCode(std::string_view code) {
          kLongEnglishWordLength;
 }
 
+bool HasAdjacentShortEnglishWords(const ComposedSentence& sentence,
+                                  std::string_view input) {
+  if (sentence.type() != "english_sentence" || sentence.explicit_english())
+    return false;
+  const auto is_short = [&](const ComposedWord& word) {
+    const auto raw =
+        input.substr(word.start - sentence.start(), word.end - word.start);
+    return raw.size() == 2 &&
+           std::all_of(raw.begin(), raw.end(), IsEnglishLetter);
+  };
+  const auto& words = sentence.words();
+  return std::adjacent_find(words.begin(), words.end(),
+                            [&](const auto& a, const auto& b) {
+                              return is_short(a) && is_short(b);
+                            }) != words.end();
+}
+
 struct EnglishRun {
   size_t begin;
   size_t end;
@@ -466,6 +483,11 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary = MergeFallback(std::move(ordinary), words);
     }
   }
+  if (use_direct_char_aux && !suffix && ordinary) {
+    if (auto completion = result->RecoverTailCompletion(
+            *dict_, user_dict_available ? user_dict_.get() : nullptr))
+      ordinary = New<DistinctTranslation>(completion + ordinary);
+  }
   auto* english = english_translator_.get();
   auto merge_english = [&](an<Translation> candidates) -> an<Translation> {
     auto words = english->QueryWords(input, segment);
@@ -508,37 +530,53 @@ an<Translation> ScriptTranslator::Query(const string& input,
       // the user did not ask for an alternative.
       const bool try_mixed =
           !keep_chinese || allow_ambiguous_mixed_english_ || uppercase ||
+          input.find('/') != string::npos ||
           (han_sentence && !poet_->HasExactSentence(han_sentence->text()));
       if (try_mixed) {
         EnglishWordLookup lookup(
             *english->dict(), input, delimiters_, std::max(1, max_homophones_),
             true, english->blacklist(), english->UserWords(input),
             english->enable_completion());
-        auto sentence = result->ComposeMixedSentence(
+        auto sentences = result->ComposeMixedSentences(
             *dict_, user_dict_available ? user_dict_.get() : nullptr, lookup);
-        if (sentence) {
-          auto filtered =
-              candidates ? New<ChineseSentenceFilter>(
-                               candidates, result,
-                               CompositionEvidence(*sentence, input), *poet_)
-                         : nullptr;
-          const bool prefer_english =
-              sentence->uppercase() || (filtered && filtered->Peek() != head);
+        if (!sentences.empty()) {
+          const auto& first = sentences.front();
+          // A chain of unmarked short English words has weak boundaries.
+          // Keep it available without displacing a Chinese reading.
+          const bool weak_english =
+              head && HasAdjacentShortEnglishWords(*first, input);
+          auto filtered = candidates;
+          if (filtered && !weak_english) {
+            filtered = New<ChineseSentenceFilter>(
+                candidates, result, CompositionEvidence(*first, input), *poet_);
+          }
+          const bool prefer_english = first->explicit_english() ||
+                                      (filtered && filtered->Peek() != head);
           if (!keep_chinese || prefer_english ||
               allow_ambiguous_mixed_english_) {
             const bool full_auxiliary =
                 !prefer_english && !keep_chinese && full_coverage &&
                 result->syllable_graph().has_auxiliary &&
                 result->HasUncorrectedFullSpelling(*phrase, true);
-            sentence->set_languages(
-                english->language(),
-                sentence->type() == "mixed_sentence" ? language() : nullptr);
-            sentence->set_quality(
-                head ? std::max(initial_quality_, head->quality())
-                     : initial_quality_);
-            candidates = InsertEnglishCandidate(
-                std::move(filtered), sentence,
-                prefer_english || !(keep_chinese || full_auxiliary));
+            for (const auto& sentence : sentences) {
+              sentence->set_languages(
+                  english->language(),
+                  sentence->type() == "mixed_sentence" ? language() : nullptr);
+              sentence->set_quality(
+                  head ? std::max(initial_quality_, head->quality())
+                       : initial_quality_);
+            }
+            if (sentences.size() == 1) {
+              candidates = InsertEnglishCandidate(
+                  std::move(filtered), first,
+                  prefer_english ||
+                      !(keep_chinese || full_auxiliary || weak_english));
+            } else {
+              auto marked = New<FifoTranslation>();
+              for (const auto& sentence : sentences)
+                marked->Append(sentence);
+              candidates = New<DistinctTranslation>(marked + filtered);
+            }
           }
         }
       }

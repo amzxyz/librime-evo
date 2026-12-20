@@ -33,6 +33,7 @@ struct EnglishWord {
   size_t end;
   size_t length;
   bool uppercase;
+  bool marked = false;
 };
 
 struct EnglishSpan {
@@ -40,7 +41,9 @@ struct EnglishSpan {
   std::optional<EnglishWord> second;
   bool requires_previous_word = false;
 
-  size_t end() const { return second ? second->end : first.end; }
+  const EnglishWord& last() const { return second ? *second : first; }
+  size_t end() const { return last().end; }
+  bool marked() const { return first.marked || last().marked; }
   size_t word_count() const { return second ? 2 : 1; }
   bool uppercase() const {
     return first.uppercase || (second && second->uppercase);
@@ -95,11 +98,11 @@ class ComposedSentence : public SimpleCandidate {
                    size_t start,
                    vector<ComposedWord> words,
                    double weight,
-                   bool uppercase,
+                   bool explicit_english,
                    bool mixed);
   const vector<ComposedWord>& words() const { return words_; }
   double weight() const { return weight_; }
-  bool uppercase() const { return uppercase_; }
+  bool explicit_english() const { return explicit_english_; }
   const Language* english_language() const { return english_language_; }
   const Language* chinese_language() const { return chinese_language_; }
   void set_languages(const Language* english,
@@ -111,19 +114,21 @@ class ComposedSentence : public SimpleCandidate {
  private:
   vector<ComposedWord> words_;
   double weight_;
-  bool uppercase_;
+  bool explicit_english_;
   const Language* english_language_ = nullptr;
   const Language* chinese_language_ = nullptr;
 };
 
 // Compare an English sequence and a mixed sequence when a Chinese graph is
 // available. Exact whole English words are supplied by TableTranslator.
-an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
-                                            size_t start,
-                                            EnglishWordLookup& english,
-                                            const WordGraph* chinese,
-                                            const Poet* poet,
-                                            size_t beam_width);
+an<ComposedSentence> ComposeEnglishSentence(
+    std::string_view input,
+    size_t start,
+    EnglishWordLookup& english,
+    const WordGraph* chinese,
+    const Poet* poet,
+    size_t beam_width,
+    vector<an<ComposedSentence>>* marked_alternatives = nullptr);
 
 an<Translation> InsertEnglishCandidate(an<Translation> ordinary,
                                        const an<Candidate>& candidate,

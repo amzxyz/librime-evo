@@ -348,7 +348,7 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
                        window ? &window->history : nullptr);
 }
 
-an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
+vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
     Dictionary& dictionary,
     UserDictionary* user_dict,
     EnglishWordLookup& english) {
@@ -367,8 +367,10 @@ an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
           if (span.requires_previous_word && !previous)
             continue;
           const auto end = span.end();
-          english_run[end] =
-              std::max(english_run[end], previous + span.word_count());
+          if (!span.last().marked) {
+            english_run[end] =
+                std::max(english_run[end], previous + span.word_count());
+          }
           ends->push_back(end);
         }
         if (english.CompleteAt(pos, previous))
@@ -378,7 +380,7 @@ an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
         has_english |= !ends->empty();
       });
   if (!has_english || syllables.interpreted_length != input.size())
-    return nullptr;
+    return {};
 
   // English can bridge a gap in the syllable graph. Only literal Chinese
   // spellings feed the Chinese dictionary on either side of that gap.
@@ -407,9 +409,15 @@ an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
                            : nullptr;
     CollectSentenceWords(words[start], system, users, charset_, limit);
   }
-  auto sentence =
-      ComposeEnglishSentence(input, start_, english, &words, poet_, limit);
-  if (sentence && sentence->type() == "mixed_sentence") {
+  vector<an<ComposedSentence>> sentences;
+  auto first = ComposeEnglishSentence(input, start_, english, &words, poet_,
+                                      limit, &sentences);
+  if (!first)
+    return {};
+  sentences.insert(sentences.begin(), std::move(first));
+  for (const auto& sentence : sentences) {
+    if (sentence->type() != "mixed_sentence")
+      break;
     string preedit;
     for (const auto& word : sentence->words()) {
       if (!preedit.empty() && delimiters.find(preedit.back()) == string::npos)
@@ -428,7 +436,64 @@ an<ComposedSentence> ScriptTranslation::ComposeMixedSentence(
     }
     sentence->set_preedit(preedit);
   }
-  return sentence;
+  return sentences;
+}
+
+deque<an<Sentence>> ScriptTranslation::CompleteFromDictionaryPrefix(
+    Dictionary& dict,
+    UserDictionary* user_dict) {
+  const auto& syllables = syllabifier_->syllable_graph();
+  const size_t end = syllables.interpreted_length;
+  const size_t tail = end - 1;
+  auto find_prefix = [&](const auto& phrases) -> an<DictEntry> {
+    if (!phrases)
+      return nullptr;
+    const auto bucket = phrases->find(tail);
+    if (bucket == phrases->end())
+      return nullptr;
+    auto entries = bucket->second;
+    for (; !entries.exhausted(); entries.Next()) {
+      auto entry = entries.Peek();
+      if (!entry || !entry->IsExactMatch())
+        break;
+      if (entry->code.size() > 1 && (!charset_ || charset_(entry->text)) &&
+          syllabifier_->HasUncorrectedFullSpelling(
+              Phrase(translator_->language(), "phrase", start_, start_ + tail,
+                     entry),
+              false))
+        return entry;
+    }
+    return nullptr;
+  };
+  auto prefix = find_prefix(phrase_);
+  auto user_prefix = find_prefix(user_phrase_);
+  if (user_prefix && (!prefix || PreferSentenceWord(user_prefix, prefix)))
+    prefix = std::move(user_prefix);
+  if (!prefix)
+    return {};
+
+  // A single unfinished key can extend an already complete dictionary word.
+  // Score only legal continuations of that word and require model evidence
+  // for the connection. Candidates covering a complete spelling rank as usual.
+  WordGraph graph;
+  graph[0][tail].push_back(std::move(prefix));
+  const auto system =
+      dict.Lookup(syllables, tail, &translator_->blacklist(), false, 0., end);
+  const auto users =
+      user_dict
+          ? user_dict->Lookup(syllables, tail, kMaxSyllablesForUserPhraseQuery)
+          : nullptr;
+  CollectSentenceWords(graph[tail], system, users, charset_,
+                       translator_->max_homophones());
+  auto sentences = poet_->MakeModelSupplements(
+      graph, end, translator_->GetPrecedingText(start_));
+  if (sentences.size() > static_cast<size_t>(max_sentences_))
+    sentences.resize(max_sentences_);
+  for (auto& sentence : sentences) {
+    sentence->Offset(start_);
+    sentence->set_syllabifier(syllabifier_);
+  }
+  return sentences;
 }
 
 deque<an<Sentence>> ScriptTranslation::RankSentences(

@@ -36,8 +36,12 @@ struct CompositionPath {
   size_t split = 0;
   double score = 0.;
   size_t english_words = 0;
-  bool uppercase = false;
+  bool explicit_english = false;
+  bool marked_english = false;
+  bool ends_in_marked_word = false;
   double english_backoff = 0.;
+
+  bool ends_in_english() const { return english_words || ends_in_marked_word; }
 };
 
 // The Chinese model charges one unknown-word cost per English run. A long
@@ -46,10 +50,10 @@ double EnglishRunBackoff(const CompositionPath& line,
                          const EnglishSpan& span,
                          const vector<EnglishSpan>& alternatives,
                          double backoff) {
-  const auto& last = span.second ? *span.second : span.first;
+  const auto& last = span.last();
   if (last.entry->remaining_code_length)
     return backoff;
-  if (last.length >= kLongEnglishWordLength) {
+  if (last.length - last.marked >= kLongEnglishWordLength) {
     // A short prefix paired with a long word must not claim the same
     // advantage as an exact unsplit spelling (e.g. I + phone vs iPhone).
     if (span.second && std::any_of(alternatives.begin(), alternatives.end(),
@@ -82,10 +86,10 @@ void Retain(vector<CompositionPath>& beam, CompositionPath line, size_t width) {
 }
 
 string ChineseContext(const CompositionPath& line) {
-  if (!line.entry || line.english_words)
+  if (!line.entry || line.ends_in_english())
     return {};
   const auto* previous = line.previous;
-  if (!previous || !previous->entry || previous->english_words)
+  if (!previous || !previous->entry || previous->ends_in_english())
     return line.entry->text;
   return previous->entry->text + line.entry->text;
 }
@@ -226,10 +230,15 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
   auto& words = cached.emplace();
   const size_t begin = SkipDelimiters(start);
   auto rest = std::string_view(lowercase_).substr(begin);
-  const auto stop = std::find_if_not(rest.begin(), rest.end(), IsLower);
-  rest = rest.substr(0, stop - rest.begin());
-  if (rest.empty())
+  const size_t letters =
+      std::find_if_not(rest.begin(), rest.end(), IsLower) - rest.begin();
+  if (!letters)
     return words;
+  // A trailing slash may be part of a derived spelling. It advances the
+  // boundary only when the English dictionary actually matches it.
+  const bool slash = letters < rest.size() && rest[letters] == '/' &&
+                     delimiters_.find('/') == string::npos;
+  rest = rest.substr(0, letters + slash);
   auto learned = user_dict_ ? user_dict_->LookupWordPrefixes(rest)
                             : UserDictEntryCollector{};
   auto append = [&](size_t length, auto& entries, size_t limit) {
@@ -240,7 +249,8 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
          entries.Next()) {
       auto entry = entries.Peek();
       if (!blacklist_.contains(entry->text)) {
-        words.push_back({std::move(entry), end, length, uppercase});
+        words.push_back(
+            {std::move(entry), end, length, uppercase, literal.back() == '/'});
         ++count;
       }
     }
@@ -263,13 +273,13 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
       dictionary_.BuildEnglishCodeGraph(lowercase_, delimiters_,
                                         &letter_graph_.emplace(), true);
     }
-    const auto last_letter = begin + rest.size();
-    const auto limit = SkipDelimiters(last_letter);
+    const auto code_end = begin + rest.size();
+    const auto limit = SkipDelimiters(code_end);
     if (auto matches = dictionary_.Lookup(*letter_graph_, begin, &blacklist_)) {
       for (auto& [end, entries] : *matches) {
         if (end > limit)
           break;
-        append_system((std::min)(end, last_letter) - begin, entries);
+        append_system((std::min)(end, code_end) - begin, entries);
       }
     }
     return words;
@@ -297,8 +307,8 @@ const vector<EnglishSpan>& EnglishWordLookup::At(size_t start) {
   const bool begins_at_delimiter =
       begin > 0 && delimiters_.find(input_[begin - 1]) != string::npos;
   for (const auto& word : WordsAt(start)) {
-    if (!mixed_ || word.uppercase || word.length > 2 || begins_at_delimiter ||
-        begin + word.length != word.end) {
+    if (!mixed_ || word.marked || word.uppercase || word.length > 2 ||
+        begins_at_delimiter || begin + word.length != word.end) {
       spans.push_back({word, std::nullopt});
       continue;
     }
@@ -311,7 +321,8 @@ const vector<EnglishSpan>& EnglishWordLookup::At(size_t start) {
       const bool short_lowercase_word =
           next.length == 2 && text.size() == 2 &&
           std::all_of(text.begin(), text.end(), IsLower);
-      if (next.length > 2 || next.uppercase || short_lowercase_word)
+      if (next.marked || next.length > 2 || next.uppercase ||
+          short_lowercase_word)
         spans.push_back({word, next});
     }
   }
@@ -363,7 +374,7 @@ ComposedSentence::ComposedSentence(std::string_view input,
                                    size_t start,
                                    vector<ComposedWord> words,
                                    double weight,
-                                   bool uppercase,
+                                   bool explicit_english,
                                    bool mixed)
     : SimpleCandidate(mixed ? "mixed_sentence" : "english_sentence",
                       start,
@@ -371,7 +382,7 @@ ComposedSentence::ComposedSentence(std::string_view input,
                       ""),
       words_(std::move(words)),
       weight_(weight),
-      uppercase_(uppercase) {
+      explicit_english_(explicit_english) {
   bool previous_english = false;
   for (const auto& word : words_) {
     const auto raw = input.substr(word.start - start, word.end - word.start);
@@ -394,12 +405,14 @@ ComposedSentence::ComposedSentence(std::string_view input,
   }
 }
 
-an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
-                                            size_t start,
-                                            EnglishWordLookup& english,
-                                            const WordGraph* chinese,
-                                            const Poet* poet,
-                                            size_t beam_width) {
+an<ComposedSentence> ComposeEnglishSentence(
+    std::string_view input,
+    size_t start,
+    EnglishWordLookup& english,
+    const WordGraph* chinese,
+    const Poet* poet,
+    size_t beam_width,
+    vector<an<ComposedSentence>>* marked_alternatives) {
   if (input.empty())
     return nullptr;
   vector<Beams> states(input.size() + 1);
@@ -434,11 +447,18 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
           const double weight = line.score + (backoff - line.english_backoff) +
                                 span.first.entry->weight +
                                 (span.second ? span.second->entry->weight : 0.);
-          Retain(states[end][languages | kEnglish],
-                 {&line, span.first.entry, span.second, end, span.first.end,
-                  weight, line.english_words + span.word_count(),
-                  line.uppercase || span.uppercase(), backoff},
-                 beam_width);
+          const auto marked = span.marked();
+          const auto ends_in_marked_word = span.last().marked;
+          // A marked word confirms its own spelling. It doesn't anchor an
+          // unmarked short word or a completion on the other side of '/'.
+          Retain(
+              states[end][languages | kEnglish],
+              {&line, span.first.entry, span.second, end, span.first.end,
+               weight,
+               ends_in_marked_word ? 0 : line.english_words + span.word_count(),
+               line.explicit_english || span.uppercase() || marked,
+               line.marked_english || marked, ends_in_marked_word, backoff},
+              beam_width);
         };
         for (const auto& span : spans) {
           if (!span.requires_previous_word || line.english_words)
@@ -459,7 +479,7 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
                                 static_cast<size_t>(end) == input.size());
             Retain(states[end][languages | kChinese],
                    {&line, entry, std::nullopt, static_cast<size_t>(end), 0,
-                    weight, 0, line.uppercase},
+                    weight, 0, line.explicit_english, line.marked_english},
                    beam_width);
           }
         }
@@ -474,20 +494,35 @@ an<ComposedSentence> ComposeEnglishSentence(std::string_view input,
   const auto& complete = mixed ? mixed_lines : english_lines;
   if (complete.empty())
     return nullptr;
-  const auto& best = complete.front();
-  vector<ComposedWord> words;
-  for (auto line = &best; line->entry; line = line->previous) {
-    if (line->continuation) {
-      words.push_back({line->continuation->entry, start + line->split,
-                       start + line->end, true});
+  auto make_candidate = [&](const CompositionPath& path) {
+    vector<ComposedWord> words;
+    for (auto line = &path; line->entry; line = line->previous) {
+      if (line->continuation) {
+        words.push_back({line->continuation->entry, start + line->split,
+                         start + line->end, true});
+      }
+      words.push_back({line->entry, start + line->previous->end,
+                       start + (line->continuation ? line->split : line->end),
+                       line->ends_in_english()});
     }
-    words.push_back({line->entry, start + line->previous->end,
-                     start + (line->continuation ? line->split : line->end),
-                     line->english_words != 0});
+    std::reverse(words.begin(), words.end());
+    return New<ComposedSentence>(input, start, std::move(words), path.score,
+                                 path.explicit_english, mixed);
+  };
+  const auto& best = complete.front();
+  auto first = make_candidate(best);
+  if (mixed && best.marked_english && marked_alternatives) {
+    // Retain the distinct homophones already found by the same search.
+    hash_set<string> seen{first->text()};
+    for (auto it = complete.begin() + 1; it != complete.end(); ++it) {
+      if (!it->marked_english)
+        continue;
+      auto candidate = make_candidate(*it);
+      if (seen.insert(candidate->text()).second)
+        marked_alternatives->push_back(std::move(candidate));
+    }
   }
-  std::reverse(words.begin(), words.end());
-  return New<ComposedSentence>(input, start, std::move(words), best.score,
-                               best.uppercase, mixed);
+  return first;
 }
 
 an<Translation> InsertEnglishCandidate(an<Translation> ordinary,
