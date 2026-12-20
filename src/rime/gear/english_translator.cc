@@ -403,7 +403,8 @@ an<Translation> EnglishTranslator::ApplySpacing(an<Translation> candidates,
 }
 
 an<Translation> EnglishTranslator::QueryWords(const string& input,
-                                              const Segment& segment) {
+                                              const Segment& segment,
+                                              size_t* last_manual_position) {
   if (input.empty() || !AppliesTo(segment))
     return nullptr;
   size_t marker_count = 0;
@@ -421,7 +422,8 @@ an<Translation> EnglishTranslator::QueryWords(const string& input,
 
   const string lower = LowercaseEnglish(code);
   auto lookup = [&](bool allow_completion) -> an<Translation> {
-    auto matches = QueryTable(lower, segment, allow_completion);
+    auto matches =
+        QueryTable(lower, segment, allow_completion, last_manual_position);
     if (matches && allow_completion && dict_)
       matches = New<EnglishPrefixFilter>(std::move(matches), *dict_);
     return matches && !matches->exhausted() ? matches : nullptr;

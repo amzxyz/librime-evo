@@ -170,20 +170,20 @@ bool Editor::BackToPreviousSyllable(Context* ctx) {
   return true;
 }
 
-// Editor 处理快捷键，词典层负责写入。
+// 编辑快捷键即使已到首尾也要消费，避免传给应用移动光标。
 bool Editor::ManualUp(Context* ctx) {
-  return user_rank::ApplyEditAction(engine_, ctx,
-                                    user_rank::EditAction::kMoveUp);
+  user_rank::ApplyEditAction(engine_, ctx, user_rank::EditAction::kMoveUp);
+  return true;
 }
 
 bool Editor::ManualDown(Context* ctx) {
-  return user_rank::ApplyEditAction(engine_, ctx,
-                                    user_rank::EditAction::kMoveDown);
+  user_rank::ApplyEditAction(engine_, ctx, user_rank::EditAction::kMoveDown);
+  return true;
 }
 
 bool Editor::ResetManualOrder(Context* ctx) {
-  return user_rank::ApplyEditAction(engine_, ctx,
-                                    user_rank::EditAction::kResetManual);
+  user_rank::ApplyEditAction(engine_, ctx, user_rank::EditAction::kResetManual);
+  return true;
 }
 
 bool Editor::ResetAutoLearning(Context* ctx) {

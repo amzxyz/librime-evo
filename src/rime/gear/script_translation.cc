@@ -202,6 +202,15 @@ static void PreferOrdinaryPrefixToWeakAuxiliary(
   }
 }
 
+size_t ScriptTranslation::LastManualPosition(size_t length) const {
+  if (!user_phrase_)
+    return 0;
+  auto found = user_phrase_->find(length);
+  return found == user_phrase_->end()
+             ? 0
+             : user_rank::LastManualPosition(found->second);
+}
+
 void ScriptTranslation::RankUserPhrases(Dictionary& dictionary,
                                         const an<DictEntryCollector>& system,
                                         const an<UserDictEntryCollector>& users,
@@ -482,8 +491,10 @@ bool ScriptTranslation::Next() {
       }
     }
   } while (enable_correction_ &&
-           syllabifier_->IsCorrection(candidate_->code(),
-                                      candidate_->end() - start_) &&
+           (candidate_source_ == kSentence
+                ? syllabifier_->IsCorrection(candidate_->code(),
+                                             candidate_->end() - start_)
+                : Is<CorrectedPhrase>(candidate_)) &&
            // limit the number of correction candidates
            ++correction_count_ > max_corrections_);
   if (!CheckEmpty()) {
@@ -552,6 +563,17 @@ iter_incremented:
         phrase_code_length >= user_phrase_code_length)
       phrase_iter_->second.ApplyAuxiliaryOrdering();
   }
+  // Identify repairs once. Peeking and asking for menu actions must not
+  // repeatedly retrace the spelling path.
+  auto make_word = [&](const char* type, size_t length,
+                       const an<DictEntry>& entry) -> an<Phrase> {
+    length += word_auxiliary_length();
+    if (enable_correction_ && syllabifier_->IsCorrection(entry->code, length))
+      return New<CorrectedPhrase>(translator_->language(), type, start_,
+                                  start_ + length, entry);
+    return New<Phrase>(translator_->language(), type, start_, start_ + length,
+                       entry);
+  };
   if (user_phrase_code_length > 0 &&
       prefer_user_phrase(
           user_phrase_code_length, phrase_code_length,
@@ -597,9 +619,7 @@ iter_incremented:
     const char* candidate_type = GetUserPhraseCandidateType(*entry);
     if (entry->IsPredictiveMatch())
       candidate_type = "completion";
-    candidate_ = New<Phrase>(
-        translator_->language(), candidate_type, start_,
-        start_ + user_phrase_code_length + word_auxiliary_length(), entry);
+    candidate_ = make_word(candidate_type, user_phrase_code_length, entry);
     candidate_->set_quality(std::exp(entry->weight) +
                             translator_->initial_quality() +
                             (entry->quality_len / full_code_length));
@@ -614,10 +634,8 @@ iter_incremented:
     DLOG(INFO) << "phrase '" << entry->text
                << "', code length: " << phrase_code_length;
     candidate_source_ = kSysPhrase;
-    candidate_ = New<Phrase>(
-        translator_->language(),
-        entry->IsPredictiveMatch() ? "completion" : "phrase", start_,
-        start_ + phrase_code_length + word_auxiliary_length(), entry);
+    candidate_ = make_word(entry->IsPredictiveMatch() ? "completion" : "phrase",
+                           phrase_code_length, entry);
     candidate_->set_quality(std::exp(entry->weight) +
                             translator_->initial_quality() +
                             (entry->quality_len / full_code_length));

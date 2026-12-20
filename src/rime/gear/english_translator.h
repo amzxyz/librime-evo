@@ -15,7 +15,9 @@ class EnglishTranslator : public TableTranslator {
   explicit EnglishTranslator(const Ticket& ticket);
   an<Translation> Query(const string& input, const Segment& segment) override;
   // Mixed input adds its own sentences between lookup and presentation.
-  an<Translation> QueryWords(const string& input, const Segment& segment);
+  an<Translation> QueryWords(const string& input,
+                             const Segment& segment,
+                             size_t* last_manual_position = nullptr);
   an<Translation> ApplySpacing(an<Translation> candidates,
                                const string& input,
                                size_t start) const;

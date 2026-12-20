@@ -19,6 +19,14 @@ class EnglishWordLookup;
 class FixedWordLookup;
 class ScriptTranslator;
 
+// A repaired word keeps its usual type for presentation and learning, but
+// moving it would write the corrected spelling rather than the one on screen.
+class CorrectedPhrase final : public Phrase {
+ public:
+  using Phrase::Phrase;
+  explicit CorrectedPhrase(const Phrase& word) : Phrase(word) {}
+};
+
 class ScriptTranslation : public Translation {
  public:
   ScriptTranslation(ScriptTranslator* translator,
@@ -38,6 +46,7 @@ class ScriptTranslation : public Translation {
                 UserDictionary* user_dict,
                 SentenceWindow* window = nullptr);
   an<Phrase> RecoverFullInput(Dictionary* dict, UserDictionary* user_dict);
+  size_t LastManualPosition(size_t length) const;
   an<Translation> RecoverTailCompletion(Dictionary& dict,
                                         UserDictionary* user_dict);
   vector<an<ComposedSentence>> ComposeMixedSentences(Dictionary& dictionary,

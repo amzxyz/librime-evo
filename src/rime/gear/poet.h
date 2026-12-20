@@ -52,6 +52,7 @@ class Poet {
                                     size_t count,
                                     double cutoff_threshold,
                                     bool allow_model = true);
+  bool HasGrammar() const { return grammar_ != nullptr; }
   bool HasExactCollocationModel() const;
   bool HasExactSentence(const string& text) const;
   double ScoreWord(const string& context,

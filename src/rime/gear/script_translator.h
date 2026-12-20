@@ -38,6 +38,7 @@ class ScriptTranslator : public Translator,
  public:
   ScriptTranslator(const Ticket& ticket);
   ~ScriptTranslator() override;
+  bool SharesManualOrderWith(const Memory* source) const;
 
   an<Translation> Query(const string& input, const Segment& segment) override;
   void GetCodeChoices(const string& input,

@@ -323,7 +323,11 @@ an<Phrase> ScriptTranslation::RecoverFullInput(Dictionary* dict,
     literal += !props.is_correction;
   }
   // A complete fallback still needs more typed syllables than repairs.
-  return literal > code.size() - literal ? phrase : nullptr;
+  if (literal <= code.size() - literal)
+    return nullptr;
+  if (literal < code.size() && !As<Sentence>(phrase))
+    return New<CorrectedPhrase>(*phrase);
+  return phrase;
 }
 
 an<Translation> ScriptTranslator::ApplyKeyCorrection(
@@ -708,6 +712,8 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
   if (sentence->size() > 1) {
     sentence->Offset(start);
     candidate = std::move(sentence);
+  } else {
+    candidate = New<CorrectedPhrase>(*candidate);
   }
   string preedit;
   for (size_t i = 1; i < final_vertices.size(); ++i) {

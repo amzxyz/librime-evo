@@ -10,6 +10,7 @@
 #include <rime/gear/fixed_word_lookup.h>
 #include <rime/gear/script_translation.h>
 #include <rime/gear/script_translator.h>
+#include <rime/gear/user_rank.h>
 
 namespace rime {
 
@@ -192,18 +193,24 @@ bool PreferSentenceWord(const an<DictEntry>& a, const an<DictEntry>& b) {
 void CollectHomophones(DictEntryList& words,
                        DictEntryIterator* fixed,
                        UserDictEntryIterator* users,
-                       size_t limit) {
+                       size_t limit,
+                       bool has_grammar) {
   if (words.size() >= limit)
     return;
-  // The menu positions pinned words before lookup returns. A pin applies to
-  // that menu; the sentence model needs the underlying lexical weights.
   if (users) {
+    user_rank::PromoteSentenceHead(fixed, *users);
     auto& entries = users->entries();
     if (!std::is_sorted(entries.begin(), entries.end(), PreferSentenceWord))
       std::stable_sort(entries.begin(), entries.end(), PreferSentenceWord);
   }
   auto entry = fixed ? fixed->Peek() : nullptr;
   auto user = users ? users->Peek() : nullptr;
+  // A one-word shortlist would turn the lexical preference into a forced
+  // decision. Keep one rival for the model to score against a promoted word.
+  if (limit == 1 && has_grammar && user && user->manual_position == 1 &&
+      !user->abbreviated_auxiliary && user->IsExactMatch() &&
+      !user->remaining_code_length)
+    ++limit;
   const bool merge = limit > 1 && entry && user;
   auto by_reading = [](const DictEntry* a, const DictEntry* b) {
     return WordReading(*a) < WordReading(*b);
@@ -236,6 +243,7 @@ void CollectSentenceWords(WordGraph::mapped_type& words,
                           const an<UserDictEntryCollector>& user_results,
                           const DictTextFilter& charset,
                           size_t limit,
+                          bool has_grammar,
                           size_t tail = 0,
                           size_t initials = 1) {
   auto budget = [&](size_t end) {
@@ -251,13 +259,14 @@ void CollectSentenceWords(WordGraph::mapped_type& words,
         if (it != user_results->end())
           users = &it->second;
       }
-      CollectHomophones(words[end], &fixed, users, budget(end));
+      CollectHomophones(words[end], &fixed, users, budget(end), has_grammar);
     }
   }
   if (user_results) {
     for (auto& [end, users] : *user_results) {
       if (!words.count(end))
-        CollectHomophones(words[end], nullptr, &users, budget(end));
+        CollectHomophones(words[end], nullptr, &users, budget(end),
+                          has_grammar);
     }
   }
 }
@@ -312,8 +321,8 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
                          : dict->Lookup(lookup_graph, start, blacklist);
         // Different initials on a shared key can share the same final bucket.
         const bool expand = shared_tail && start && start + 1 < end;
-        CollectSentenceWords(words, fixed, users, charset_, limit, end,
-                             expand ? initials : 1);
+        CollectSentenceWords(words, fixed, users, charset_, limit,
+                             poet_->HasGrammar(), end, expand ? initials : 1);
         if (rows)
           rows->emplace(start, words);
       }
@@ -415,7 +424,8 @@ vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
     auto users = user_dict ? user_dict->Lookup(syllables, start,
                                                kMaxSyllablesForUserPhraseQuery)
                            : nullptr;
-    CollectSentenceWords(words[start], system, users, charset_, limit);
+    CollectSentenceWords(words[start], system, users, charset_, limit,
+                         poet_->HasGrammar());
   }
   vector<an<ComposedSentence>> sentences;
   auto first = ComposeWordSequence(input, start_, english, &words, poet_, limit,
@@ -497,7 +507,7 @@ deque<an<Sentence>> ScriptTranslation::CompleteFromDictionaryPrefix(
           ? user_dict->Lookup(syllables, tail, kMaxSyllablesForUserPhraseQuery)
           : nullptr;
   CollectSentenceWords(graph[tail], system, users, charset_,
-                       translator_->max_homophones());
+                       translator_->max_homophones(), poet_->HasGrammar());
   auto sentences = poet_->MakeModelSupplements(
       graph, end, translator_->GetPrecedingText(start_));
   if (sentences.size() > static_cast<size_t>(max_sentences_))

@@ -19,7 +19,10 @@
 #include <rime/engine.h>
 #include <rime/gear/english_composition.h>
 #include <rime/gear/exact_collocation.h>
+#include <rime/gear/memory.h>
 #include <rime/gear/translator_commons.h>
+#include <rime/gear/user_rank.h>
+#include <rime/gear/user_rank_actions.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
 #include <rime/service.h>
@@ -1114,6 +1117,133 @@ TEST_F(RimeEnglishCompositionTest, FullEnglishWordsCompeteByWeight) {
   EXPECT_FALSE(Contains(candidates, "hell哦"));
   EXPECT_FALSE(Contains(Query(*engine, "woyongw"), "我拥gw"));
 }
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeEnglishCompositionTest, ManualOrderSpansAttachedEnglishOnly) {
+  using user_rank::EditAction;
+  auto config = ReadConfig();
+  ConfigureWordSources(config.get());
+  ASSERT_TRUE(config->SetDouble("latin/first_chinese_word_margin", 0.34));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  auto order = [&]() {
+    auto list = Query(*engine, "way");
+    vector<string> result;
+    for (const auto& item : list)
+      if (item->end() == 3)
+        result.push_back(item->text());
+    return result;
+  };
+  const vector<string> normal{"蛙泳", "way", "瓦窑"};
+  ASSERT_EQ(normal, order());
+  auto can = [&](size_t index, EditAction action) {
+    return user_rank::CanEdit(engine.get(), context, index, action);
+  };
+  auto edit = [&](size_t index, EditAction action) {
+    return user_rank::ApplyEditAction(engine.get(), context, action, index);
+  };
+  auto read = [&](size_t index, const string& expected_code,
+                  UserDbState* state) {
+    auto word = user_rank::EditableWord(
+        context->composition().back().GetCandidateAt(index));
+    if (!word)
+      return false;
+    auto source = Memory::FindManualSource(engine.get(), word->language());
+    if (!source)
+      return false;
+    string code;
+    if (!source->user_dict()->GetEntryCode(word->entry(), &code))
+      return false;
+    EXPECT_EQ(expected_code, code);
+    return source->user_dict()->GetUserState(word->entry(), state);
+  };
+  EXPECT_FALSE(can(0, EditAction::kMoveUp));
+  EXPECT_TRUE(can(1, EditAction::kMoveUp));
+  EXPECT_FALSE(can(1, EditAction::kResetManual));
+  EXPECT_FALSE(can(2, EditAction::kMoveDown));
+  EXPECT_EQ(0u, context->composition().back().selected_index);
+  UserDbState state;
+  EXPECT_FALSE(read(1, "way ", &state));
+  ASSERT_TRUE(edit(1, EditAction::kMoveUp));
+  EXPECT_EQ((vector<string>{"way", "蛙泳", "瓦窑"}), order());
+  ASSERT_TRUE(read(0, "way ", &state));
+  EXPECT_EQ(1, state.position);
+  EXPECT_EQ(0, state.commits);
+  EXPECT_FALSE(read(1, "wa yong ", &state));
+  ASSERT_TRUE(edit(0, EditAction::kMoveDown));
+  EXPECT_EQ(normal, order());
+  ASSERT_TRUE(edit(1, EditAction::kMoveDown));
+  EXPECT_EQ((vector<string>{"蛙泳", "瓦窑", "way"}), order());
+  ASSERT_TRUE(read(2, "way ", &state));
+  EXPECT_EQ(3, state.position);
+  // Move the Chinese word down onto an already pinned English word.
+  ASSERT_TRUE(edit(1, EditAction::kMoveDown));
+  ASSERT_EQ(normal, order());
+  ASSERT_TRUE(read(1, "way ", &state));
+  EXPECT_EQ(2, state.position);
+  ASSERT_TRUE(read(2, "wa yao ", &state));
+  EXPECT_EQ(3, state.position);
+  ASSERT_TRUE(edit(1, EditAction::kMoveDown));
+  ASSERT_EQ((vector<string>{"蛙泳", "瓦窑", "way"}), order());
+  ASSERT_TRUE(read(1, "wa yao ", &state));
+  EXPECT_EQ(2, state.position);
+  ASSERT_TRUE(edit(1, EditAction::kResetManual));
+  ASSERT_TRUE(edit(2, EditAction::kResetManual));
+  ASSERT_EQ(normal, order());
+  ASSERT_TRUE(edit(2, EditAction::kMoveUp));
+  EXPECT_EQ((vector<string>{"蛙泳", "瓦窑", "way"}), order());
+  ASSERT_TRUE(read(1, "wa yao ", &state));
+  EXPECT_EQ(2, state.position);
+  ASSERT_TRUE(edit(1, EditAction::kMoveUp));
+  EXPECT_EQ((vector<string>{"瓦窑", "蛙泳", "way"}), order());
+  context->set_option("english", false);
+  auto full = Query(*engine, "wayao");
+  ASSERT_FALSE(full.empty());
+  EXPECT_EQ("瓦窑", full.front()->text());
+  ASSERT_TRUE(user_rank::EditableWord(full.front()));
+  EXPECT_EQ(1, user_rank::EditableWord(full.front())->entry().manual_position);
+  context->set_option("english", true);
+  for (const string input : {"qqhkma", "woyonglinux"}) {
+    auto list = Query(*engine, input);
+    ASSERT_FALSE(list.empty());
+    EXPECT_FALSE(can(0, EditAction::kMoveDown)) << input;
+    EXPECT_FALSE(can(0, EditAction::kResetAuto)) << input;
+    EXPECT_FALSE(edit(0, EditAction::kMoveDown)) << input;
+  }
+}
+
+TEST_F(RimeEnglishCompositionTest, EnglishPinIsUsedInsideAMixedSentence) {
+  using user_rank::EditAction;
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "HELLO\thello\t1\n";
+  auto config = ReadConfig();
+  ConfigureWordSources(config.get());
+  ASSERT_TRUE(config->SetInt("translator/max_homophones", 1));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  auto first = [&](const string& input) {
+    auto list = Query(*engine, input);
+    return list.empty() ? string{} : list.front()->text();
+  };
+  ASSERT_EQ("我用hello", first("woyonghello"));
+  auto words = Query(*engine, "hello");
+  ASSERT_GE(words.size(), 2);
+  ASSERT_EQ("hello", words[0]->text());
+  ASSERT_EQ("HELLO", words[1]->text());
+  ASSERT_TRUE(user_rank::ApplyEditAction(engine.get(), context,
+                                         EditAction::kMoveUp, 1));
+  EXPECT_EQ("HELLO", first("hello"));
+  EXPECT_EQ("我用HELLO", first("woyonghello"));
+  ASSERT_EQ("HELLO", first("hello"));
+  ASSERT_TRUE(user_rank::ApplyEditAction(engine.get(), context,
+                                         EditAction::kResetManual, 0));
+  EXPECT_EQ("我用hello", first("woyonghello"));
+}
+#endif
 
 TEST_F(RimeEnglishCompositionTest,
        FirstChineseWordMarginKeepsOtherEnglishRanks) {

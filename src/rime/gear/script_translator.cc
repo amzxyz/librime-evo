@@ -26,6 +26,7 @@
 #include <rime/gear/english_translator.h>
 #include <rime/gear/fixed_word_lookup.h>
 #include <rime/gear/script_translation.h>
+#include <rime/gear/user_rank.h>
 
 namespace rime {
 namespace {
@@ -395,6 +396,10 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
 
 ScriptTranslator::~ScriptTranslator() = default;
 
+bool ScriptTranslator::SharesManualOrderWith(const Memory* source) const {
+  return english_translator_ && english_translator_.get() == source;
+}
+
 void ScriptTranslator::LoadSources(Config* config) {
   vector<WordSourceConfig> sources;
   if (!LoadWordSources(config, name_space_, &sources) || sources.empty())
@@ -530,7 +535,9 @@ an<Translation> ScriptTranslator::Query(const string& input,
   auto merge_sources = [&](an<Translation> candidates,
                            EnglishTranslator* english,
                            FixedWordLookup& fixed) -> an<Translation> {
-    auto words = english ? english->QueryWords(input, segment) : nullptr;
+    size_t english_last = 0;
+    auto words =
+        english ? english->QueryWords(input, segment, &english_last) : nullptr;
     const auto english_head = words ? words->Peek() : nullptr;
     if (english_head && english_head->type() == "english_literal") {
       return words;
@@ -670,6 +677,12 @@ an<Translation> ScriptTranslator::Query(const string& input,
       }
     }
     static const CandidateList empty;
+    user_rank::SharedOrder order;
+    if (whole_english) {
+      order.Extract(candidates, result->LastManualPosition(input.size()),
+                    segment.end);
+      order.Extract(words, english_last, segment.end);
+    }
     auto merged = New<MergedTranslation>(empty);
     *merged += New<ChineseMatches>(std::move(candidates), initial_quality_,
                                    first_word_margin, long_english_word,
@@ -679,7 +692,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     // it when the Chinese spelling still relies on an abbreviation.
     if (show_short_completion)
       return InsertEnglishCandidate(std::move(merged), english_head, false);
-    return New<DistinctTranslation>(merged);
+    return New<DistinctTranslation>(order.Place(merged));
   };
   auto with_sources = [&](an<Translation> candidates) -> an<Translation> {
     if (suffix || (fixed_sources_.empty() && !english_translator_) ||

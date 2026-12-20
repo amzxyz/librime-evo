@@ -6,11 +6,33 @@
 #include <rime/dict/dictionary.h>
 #include <rime/dict/user_dictionary.h>
 namespace rime {
+class Candidate;
+class Phrase;
+class Translation;
 namespace user_rank {
-// Applies transient manual weight anchors to existing UserDB query results.
-// This is NOT a filter or a translation window. Scanning a distant anchor
-// traverses dictionary chunks (not Candidate objects) and only if g > 0.
-bool HasManualPin(const UserDictEntryIterator& users);
+// A zero result keeps the normal merge lazy and requires no extra lookup.
+size_t LastManualPosition(const UserDictEntryIterator& users);
+an<Phrase> EditableWord(const an<Candidate>& candidate);
+
+// Exact words in a script translator and its English source share slots.
+// Fixed bindings, sentences, predictions and externally inserted items do not.
+class SharedOrder {
+ public:
+  void Extract(an<Translation>& source, size_t last, size_t end);
+  an<Translation> Place(an<Translation> ordinary);
+
+ private:
+  struct Slot {
+    an<Candidate> candidate;
+    int position;
+    uint64_t version;
+  };
+  vector<Slot> slots_;
+};
+// Give an explicitly promoted word the next representable lexical weight
+// above its competitors in this span, before the decoder limits homophones.
+void PromoteSentenceHead(DictEntryIterator* system,
+                         UserDictEntryIterator& users);
 void FilterPinnedStatic(DictEntryIterator* system,
                         const UserDictEntryIterator& users,
                         bool isolate_code = false);

@@ -1575,8 +1575,10 @@ static Bool RimeEditCandidate(RimeSessionId session_id,
                               const char* action) {
   if (!action)
     return False;
-  const string name(action);
-  const bool auto_delete = name == "auto_delete";
+  std::string_view name(action);
+  const bool query = name.substr(0, 4) == "can_";
+  if (query)
+    name.remove_prefix(4);
   auto edit = user_rank::EditAction::kResetManual;
   if (name == "manual_up") {
     edit = user_rank::EditAction::kMoveUp;
@@ -1584,7 +1586,9 @@ static Bool RimeEditCandidate(RimeSessionId session_id,
     edit = user_rank::EditAction::kMoveDown;
   } else if (name == "manual_delete") {
     edit = user_rank::EditAction::kResetManual;
-  } else if (!auto_delete) {
+  } else if (name == "auto_delete") {
+    edit = user_rank::EditAction::kResetAuto;
+  } else {
     return False;
   }
   auto session = Service::instance().GetSession(session_id);
@@ -1603,14 +1607,11 @@ static Bool RimeEditCandidate(RimeSessionId session_id,
       return False;
     index += seg.selected_index / page_size * page_size;
   }
-  if (index == size_t(-1) || !seg.GetCandidateAt(index))
+  if (index == size_t(-1))
     return False;
-  if (auto_delete)
-    return Bool(ctx->DeleteCandidate(index));
-  // Use the exact validated candidate, without clamping an invalid index or
-  // emitting an intermediate selection notification before the edit.
-  seg.selected_index = index;
-  return Bool(user_rank::ApplyEditAction(session->engine(), ctx, edit));
+  if (query)
+    return Bool(user_rank::CanEdit(session->engine(), ctx, index, edit));
+  return Bool(user_rank::ApplyEditAction(session->engine(), ctx, edit, index));
 }
 
 static void RimeFreeStringList(RimeStringList* list) {

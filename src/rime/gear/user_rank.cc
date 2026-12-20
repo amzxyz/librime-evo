@@ -2,6 +2,10 @@
 // Distributed under the BSD License
 #include <rime/gear/user_rank.h>
 #include <rime/gear/user_rank_math.h>
+#include <rime/gear/english_composition.h>
+#include <rime/gear/translator_commons.h>
+#include <rime/gear/script_translation.h>
+#include <rime/translation.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -103,6 +107,99 @@ void RankReading(const DictEntryIterator* system,
 }
 }  // namespace
 
+an<Phrase> EditableWord(const an<Candidate>& candidate) {
+  auto item = candidate;
+  if (auto unique = As<UniquifiedCandidate>(item))
+    item = unique->items().front();
+  if (!item)
+    return nullptr;
+  auto word = As<Phrase>(Candidate::GetGenuineCandidate(item));
+  if (!word || As<CorrectedPhrase>(word) || !word->is_exact_match() ||
+      word->entry().remaining_code_length ||
+      word->entry().abbreviated_auxiliary)
+    return nullptr;
+  const auto& type = word->type();
+  if (type == "table" || type == "user_table") {
+    // Native English presentation can change case and add spacing.
+    if (item->type() == "english") {
+      std::string_view visible(item->text());
+      if (!visible.empty() && visible.front() == ' ')
+        visible.remove_prefix(1);
+      if (!visible.empty() && visible.back() == ' ')
+        visible.remove_suffix(1);
+      if (visible == word->text() ||
+          LowercaseEnglish(visible) == LowercaseEnglish(word->text()))
+        return word;
+      return nullptr;
+    }
+  } else if (type != "phrase" && !IsUserPhraseCandidateType(type)) {
+    return nullptr;
+  }
+  return item->type() == type && item->text() == word->text() ? word : nullptr;
+}
+
+void SharedOrder::Extract(an<Translation>& source, size_t last, size_t end) {
+  if (!last || !source)
+    return;
+  auto plain = New<FifoTranslation>();
+  // Each source is already ranked. Its last requested slot bounds the
+  // prefix needed to recover its pins, even when the other source wins.
+  while (last && !source->exhausted()) {
+    auto candidate = source->Peek();
+    if (!candidate || candidate->end() != end)
+      break;
+    auto word = EditableWord(candidate);
+    if (word) {
+      --last;
+      const auto& entry = word->entry();
+      if (entry.manual_position > 0) {
+        slots_.push_back(
+            {candidate, entry.manual_position, entry.manual_version});
+        source->Next();
+        continue;
+      }
+    } else if (candidate->type() == "completion" ||
+               candidate->type() == "english_completion") {
+      break;
+    }
+    plain->Append(candidate);
+    source->Next();
+  }
+  source = plain + source;
+}
+
+an<Translation> SharedOrder::Place(an<Translation> ordinary) {
+  if (slots_.empty())
+    return ordinary;
+  std::sort(slots_.begin(), slots_.end(), [](const Slot& a, const Slot& b) {
+    if (a.position != b.position)
+      return a.position < b.position;
+    if (a.version != b.version)
+      return a.version > b.version;
+    return a.candidate->text() < b.candidate->text();
+  });
+  auto prefix = New<FifoTranslation>();
+  int position = 1;
+  for (const auto& slot : slots_) {
+    while (ordinary && !ordinary->exhausted()) {
+      const auto next = ordinary->Peek();
+      if (!next || next->end() != slot.candidate->end() ||
+          next->type() == "completion" || next->type() == "english_completion")
+        break;
+      if (EditableWord(next)) {
+        if (position >= slot.position)
+          break;
+        ++position;
+      }
+      prefix->Append(next);
+      ordinary->Next();
+    }
+    prefix->Append(slot.candidate);
+    ++position;
+  }
+  return prefix + ordinary;
+}
+
 bool PreferUser(const DictEntry& user,
                 const DictEntry& system,
                 size_t observed_position) {
@@ -113,11 +210,47 @@ bool PreferUser(const DictEntry& user,
   return true;
 }
 
-bool HasManualPin(const UserDictEntryIterator& users) {
+size_t LastManualPosition(const UserDictEntryIterator& users) {
+  int last = 0;
   for (const auto& e : users.entries())
-    if (IsVisiblePin(users, e))
-      return true;
-  return false;
+    if (e && e->manual_position > last && IsVisiblePin(users, e))
+      last = e->manual_position;
+  return static_cast<size_t>(last);
+}
+
+void PromoteSentenceHead(DictEntryIterator* system,
+                         UserDictEntryIterator& users) {
+  an<DictEntry>* head = nullptr;
+  for (auto& entry : users.entries()) {
+    if (!entry || entry->manual_position != 1 || entry->abbreviated_auxiliary ||
+        !IsVisiblePin(users, entry))
+      continue;
+    if (!head || entry->manual_version > (*head)->manual_version ||
+        (entry->manual_version == (*head)->manual_version &&
+         entry->text < (*head)->text))
+      head = &entry;
+  }
+  if (!head)
+    return;
+  double best = -std::numeric_limits<double>::infinity();
+  if (auto fixed = system ? system->Peek() : nullptr;
+      fixed && !fixed->abbreviated_auxiliary && fixed->IsExactMatch() &&
+      !fixed->remaining_code_length)
+    best = fixed->weight;
+  for (const auto& entry : users.entries()) {
+    if (entry && entry != *head && !entry->abbreviated_auxiliary &&
+        entry->IsExactMatch() && !entry->remaining_code_length &&
+        users.Allows(entry))
+      best = (std::max)(best, entry->weight);
+  }
+  if (!std::isfinite(best) || (*head)->weight > best)
+    return;
+  // Query entries may be shared with another lookup. Keep the adjustment
+  // local to this word graph, including when it is used for mixed input.
+  *head = New<DictEntry>(**head);
+  (*head)->weight =
+      WeightBetween(std::numeric_limits<double>::infinity(), best);
+  users.SortAll();
 }
 
 void FilterPinnedStatic(DictEntryIterator* system,

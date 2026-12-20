@@ -8,6 +8,7 @@
 #include <rime/dict/user_dictionary.h>
 #include <rime/gear/english_composition.h>
 #include <rime/gear/fixed_word_lookup.h>
+#include <rime/gear/user_rank.h>
 #include <rime/translation.h>
 
 namespace rime {
@@ -272,12 +273,30 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
       }
     }
   };
-  for (auto& [length, entries] : learned)
-    append(length, entries, max_homophones_);
+  const bool letters_as_codes = dictionary_.uses_english_codes();
+  auto append_users = [&](DictEntryCollector* matches) {
+    for (auto& [length, entries] : learned) {
+      if (!blacklist_.empty())
+        entries.AddFilter([this](const an<DictEntry>& entry) {
+          return !blacklist_.contains(entry->text);
+        });
+      DictEntryIterator* fixed = nullptr;
+      if (matches) {
+        // Letter graphs use absolute end positions, prefix lookup uses lengths.
+        const size_t key =
+            letters_as_codes ? SkipDelimiters(begin + length) : length;
+        auto it = matches->find(key);
+        if (it != matches->end())
+          fixed = &it->second;
+      }
+      user_rank::PromoteSentenceHead(fixed, entries);
+      append(length, entries, max_homophones_);
+    }
+  };
   auto append_system = [&](size_t length, DictEntryIterator& entries) {
     const auto user = learned.find(length);
     if (user != learned.end()) {
-      entries.AddTextFilter([&](const string& text) {
+      entries.AddTextFilter([user](const string& text) {
         return std::none_of(
             user->second.entries().begin(), user->second.entries().end(),
             [&](const auto& entry) { return entry->text == text; });
@@ -285,24 +304,28 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
     }
     append(length, entries, max_homophones_);
   };
-  if (dictionary_.uses_english_codes()) {
+  if (letters_as_codes) {
     if (!letter_graph_) {
       dictionary_.BuildEnglishCodeGraph(lowercase_, delimiters_,
                                         &letter_graph_.emplace(), true);
     }
     const auto code_end = begin + rest.size();
     const auto limit = SkipDelimiters(code_end);
-    if (auto matches = dictionary_.Lookup(*letter_graph_, begin, &blacklist_)) {
+    auto matches = dictionary_.Lookup(*letter_graph_, begin, &blacklist_);
+    append_users(matches.get());
+    if (matches) {
       for (auto& [end, entries] : *matches) {
         if (end > limit)
           break;
         append_system((std::min)(end, code_end) - begin, entries);
       }
     }
-    return words;
+  } else {
+    auto matches = dictionary_.LookupWordPrefixes(rest);
+    append_users(&matches);
+    for (auto& [length, entries] : matches)
+      append_system(length, entries);
   }
-  for (auto& [length, entries] : dictionary_.LookupWordPrefixes(rest))
-    append_system(length, entries);
   return words;
 }
 

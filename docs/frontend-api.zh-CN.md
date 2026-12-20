@@ -29,7 +29,7 @@
 | get_type_option | 获取指定方案、类型组的当前或已保存选择 |
 | get_type_options / free_type_options | 枚举 option、label、selected，保持方案定义顺序 |
 | select_type_option | 选择并保存独立的方案类型组；可在无活动会话时保存 |
-| edit_candidate | 直接处理 auto_delete、manual_delete、manual_up、manual_down；index 可为全局或当前页索引；返回已处理不等于数据库实际发生变化 |
+| edit_candidate | 通过候选索引查询可用操作或执行操作，支持全局索引和当前页索引 |
 | get_deployment_result / free_deployment_result | 获取并释放最近方案部署结果；不是运行时完整性认证 |
 | deployment_has_other_failure | 独立维护任务失败或结果未知时返回 true |
 | get_initial_schema | 获取下次会话的初始方案，无需创建会话 |
@@ -38,6 +38,21 @@
 | select_switch | 主动选择普通开关；reset 不保存，无 reset 按方案保存；单选组选择 true，false 不取消整组；未声明的选项返回 false |
 
 预热及部署细节见 [部署文档](deployment.zh-CN.md)，编码选择见 [编码选择文档](code_choice.zh-CN.md)。
+
+## 候选长按与手动排序
+
+长按时，用同一个会话、候选索引和分页方式调用 `edit_candidate`。前端只展示返回真的操作。输入、翻页或切换会话后应丢弃旧菜单。查询不会选词、移动高亮或写入用户词典，执行时内核会再次检查目标。
+
+| 查询 | 执行 | 含义 |
+| --- | --- | --- |
+| `can_manual_up` | `manual_up` | 与前一个可交换的词对调 |
+| `can_manual_down` | `manual_down` | 与后一个可交换的词对调 |
+| `can_manual_delete` | `manual_delete` | 取消该词的手动位置，保留学习记录 |
+| `can_auto_delete` | `auto_delete` | 请求重置自动调频，实际效果取决于学习记录 |
+
+同一个脚本翻译器下，覆盖相同输入范围的中文词和英文整词共享显示顺序，按词典编码分别保存到各自的用户词库。通常只写入被移动的词。如果相邻词已手动固定在目标位置，则同时交换它的位置。相邻项是固定混合词、临时组句、补全、纠错或滤镜插入的简码时，不能与它交换。
+
+手排到第一的词在组句时获得略高于同段原首词的临时词权，学习次数不变。以「拟好」为例，没有模型时它可以与后面的「好」组成「拟好好」。模型支持「你好好」时，原来的组句搜索仍能选出「你好好」。单独输入相同编码时，「拟好」仍排第一。
 
 ## 公共 C ABI 长期约束
 

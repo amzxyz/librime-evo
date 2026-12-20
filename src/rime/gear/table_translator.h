@@ -65,7 +65,8 @@ class TableTranslator : public Translator,
   TableTranslator(const Ticket& ticket, bool allow_table_sentences);
   an<Translation> QueryTable(const string& input,
                              const Segment& segment,
-                             bool allow_completion);
+                             bool allow_completion,
+                             size_t* last_manual_position = nullptr);
 
   bool enable_encoder_ = false;
   bool enable_sentence_ = true;

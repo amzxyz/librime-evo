@@ -149,7 +149,8 @@ class LazyTableTranslation : public TableTranslation {
                        size_t end,
                        const string& preedit,
                        bool user_dict_available,
-                       DictTextFilter charset);
+                       DictTextFilter charset,
+                       size_t* last_manual_position);
   bool FetchUserPhrases(TableTranslator* translator);
   bool FetchMoreUserPhrases() override;
   bool FetchMoreTableEntries() override;
@@ -170,7 +171,8 @@ LazyTableTranslation::LazyTableTranslation(TableTranslator* translator,
                                            size_t end,
                                            const string& preedit,
                                            bool user_dict_available,
-                                           DictTextFilter charset)
+                                           DictTextFilter charset,
+                                           size_t* last_manual_position)
     : TableTranslation(*translator, input, start, end, preedit),
       dict_(translator->dict()),
       blacklist_(&translator->blacklist()),
@@ -181,8 +183,10 @@ LazyTableTranslation::LazyTableTranslation(TableTranslator* translator,
   FetchUserPhrases(translator) || FetchMoreUserPhrases();
   FetchMoreTableEntries();
   // 手排位置按完整同码词库计算，不受初始候选数量限制。
-  const bool has_manual = user_rank::HasManualPin(uter_);
-  if (has_manual) {
+  const size_t last = user_rank::LastManualPosition(uter_);
+  if (last_manual_position)
+    *last_manual_position = last;
+  if (last) {
     DictEntryIterator anchors;
     if (dict_)
       dict_->LookupWords(&anchors, input_, false, 0, blacklist_);
@@ -388,7 +392,8 @@ an<Translation> TableTranslator::Query(const string& input,
 
 an<Translation> TableTranslator::QueryTable(const string& input,
                                             const Segment& segment,
-                                            bool allow_completion) {
+                                            bool allow_completion,
+                                            size_t* last_manual_position) {
   if (!segment.HasAnyTagIn(tags_))
     return nullptr;
   if (!engine_ ||
@@ -411,7 +416,7 @@ an<Translation> TableTranslator::QueryTable(const string& input,
   if (enable_completion_ && allow_completion) {
     translation = Cached<LazyTableTranslation>(
         this, code, segment.start, segment.start + input.length(), preedit,
-        user_dict_available, charset);
+        user_dict_available, charset, last_manual_position);
   } else {
     DictEntryIterator iter;
     if (dict_ && dict_->loaded()) {
@@ -425,6 +430,8 @@ an<Translation> TableTranslator::QueryTable(const string& input,
         encoder_->LookupPhrases(&uter, code, false);
       }
     }
+    if (last_manual_position)
+      *last_manual_position = user_rank::LastManualPosition(uter);
     user_rank::Apply(&iter, &uter);
     if (!iter.exhausted() || !uter.exhausted())
       translation = Cached<TableTranslation>(

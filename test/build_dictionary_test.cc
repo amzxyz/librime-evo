@@ -20,6 +20,7 @@
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/engine.h>
+#include <rime/gear/grammar.h>
 #include <rime/gear/script_translator.h>
 #include <rime/gear/table_translator.h>
 #include <rime/gear/unity_table_encoder.h>
@@ -361,8 +362,7 @@ TEST_F(RimeSequentialUserPhraseTest, ManualCreatesOnceAndUsesOrdinaryRanking) {
   EXPECT_EQ("2,0,0,0,0", state.Pack());
 }
 
-TEST_F(RimeSequentialUserPhraseTest,
-       ManualWordDoesNotDisplaceOrdinarySentence) {
+TEST_F(RimeSequentialUserPhraseTest, ExplicitFirstPlaceAppliesBeforePruning) {
   ASSERT_NO_FATAL_FAILURE(Start("manual"));
   Input("nihaohao");
   ASSERT_EQ(0u, CandidateIndex("你好好"));
@@ -379,11 +379,77 @@ TEST_F(RimeSequentialUserPhraseTest,
   engine_->context()->Highlight(1);
   ASSERT_NO_FATAL_FAILURE(Press(XK_Up, kControlMask));
   EXPECT_EQ(0u, CandidateIndex("拟好"));
+  UserDbState state;
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  ASSERT_EQ(1, state.position);
+  const auto pinned = state.Pack();
+  Input("nihaohao");
+  EXPECT_EQ(0u, CandidateIndex("拟好好"));
+  Input("haonihao");
+  EXPECT_EQ(0u, CandidateIndex("好拟好"));
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  EXPECT_EQ(pinned, state.Pack());
+
+  Input("nihao");
+  ASSERT_EQ(0u, CandidateIndex("拟好"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_Delete, kShiftMask));
+  ASSERT_TRUE(Read("ni hao", "拟好", &state));
+  EXPECT_EQ(1, state.commits);
+  EXPECT_FALSE(state.has_manual_position());
+  EXPECT_EQ(0u, reader_->tick());
   Input("nihaohao");
   EXPECT_EQ(0u, CandidateIndex("你好好"));
   Input("haonihao");
   EXPECT_EQ(0u, CandidateIndex("好你好"));
 }
+
+#if !defined(_WIN32) || !defined(RIME_IMPORTS)
+TEST_F(RimeSequentialUserPhraseTest, ModelCanOutscoreExplicitFirstPlace) {
+  class Model : public Grammar {
+   public:
+    double Query(const string& context, const string& word, bool) override {
+      return context == "你好" && word == "好" ? 0. : -6.;
+    }
+  };
+  class Component : public Grammar::Component {
+   public:
+    Grammar* Create(Config*) override { return new Model; }
+    Grammar* CreateContextual(Config*) override { return nullptr; }
+  };
+  void (*restore)() = nullptr;
+  if (Grammar::Require("grammar")) {
+    const auto* module = RimeFindModule("grammar");
+    if (!module || !module->initialize)
+      GTEST_SKIP() << "Cannot restore the registered grammar component";
+    restore = module->initialize;
+  }
+  Registry::instance().Register("grammar", new Component);
+  Start("manual");
+  if (restore)
+    restore();
+  else
+    Registry::instance().Unregister("grammar");
+  if (HasFatalFailure())
+    return;
+
+  Input("nihao");
+  ASSERT_NO_FATAL_FAILURE(Select("拟"));
+  ASSERT_NO_FATAL_FAILURE(Press(XK_space));
+  Input("nihao");
+  ASSERT_EQ(1u, CandidateIndex("拟好"));
+  engine_->context()->Highlight(1);
+  ASSERT_NO_FATAL_FAILURE(Press(XK_Up, kControlMask));
+  ASSERT_EQ(0u, CandidateIndex("拟好"));
+  // Even at max_homophones=1, the language model gets to compare both
+  // readings. The opposite word order has no corresponding model evidence.
+  Input("nihaohao");
+  EXPECT_EQ(0u, CandidateIndex("你好好"));
+  Input("haonihao");
+  EXPECT_EQ(0u, CandidateIndex("好拟好"));
+  Input("nihao");
+  EXPECT_EQ(0u, CandidateIndex("拟好"));
+}
+#endif
 
 TEST_F(RimeSequentialUserPhraseTest, CtrlDeleteCanMarkWordFromAnotherSession) {
   ASSERT_NO_FATAL_FAILURE(Start("manual"));

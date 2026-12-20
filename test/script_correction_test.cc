@@ -10,6 +10,7 @@
 #include <rime/engine.h>
 #include <rime/gear/exact_collocation.h>
 #include <rime/gear/poet.h>
+#include <rime/gear/user_rank.h>
 #include <rime/menu.h>
 #include <rime/schema.h>
 #include <rime_api.h>
@@ -254,6 +255,7 @@ TEST_F(ScriptCorrectionTest, NeighborCanFillMissingFullInputWord) {
   engine_->context()->set_input("eegg");
   ASSERT_TRUE(CandidateAt(0));
   EXPECT_EQ("邻词", CandidateAt(0)->text());
+  EXPECT_FALSE(user_rank::EditableWord(CandidateAt(0)));
 }
 
 TEST_F(ScriptCorrectionTest, CanSuggestAWordInASentenceWithoutAModel) {
