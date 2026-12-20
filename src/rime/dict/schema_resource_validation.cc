@@ -137,6 +137,11 @@ bool ValidateStandalone(Config* config,
   auto map = As<ConfigMap>(item);
   if (!map)
     return true;
+  if (map->HasKey("word_sources")) {
+    vector<WordSourceConfig> sources;
+    if (!LoadWordSources(config, path, &sources))
+      return false;
+  }
   if ((map->GetValue("dictionary") || map->GetValue("user_dict")) &&
       !ValidateTranslator(config, settings, path)) {
     LOG(ERROR) << "invalid resource binding in " << path;
@@ -164,11 +169,46 @@ string Prescription(const an<ConfigItem>& item) {
 
 }  // namespace
 
-vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config) {
-  vector<NativeTranslatorBinding> bindings;
+bool LoadWordSources(Config* config,
+                     const string& name_space,
+                     vector<WordSourceConfig>* sources) {
+  const auto path = name_space + "/word_sources";
+  auto item = config->GetItem(path);
+  if (!item) {
+    // Previously deployed schemas can still use an inline English dictionary.
+    const auto english = name_space + "/mixed_english";
+    if (config->GetItem(english + "/dictionary"))
+      sources->push_back({english, true});
+    return true;
+  }
+  const auto list = As<ConfigList>(item);
+  if (!list) {
+    LOG(ERROR) << path << " must list dictionary namespaces";
+    return false;
+  }
+  set<string> seen{name_space};
+  for (const auto& entry : *list) {
+    const auto value = As<ConfigValue>(entry);
+    const string ns = value ? value->str() : string();
+    string dictionary;
+    if (ns.empty() || ns.find_first_of("/@$") != string::npos ||
+        !seen.insert(ns).second ||
+        !config->GetRawString(ns + "/dictionary", &dictionary) ||
+        dictionary.empty()) {
+      LOG(ERROR) << "invalid or repeated word source '" << ns << "' in "
+                 << path;
+      return false;
+    }
+    sources->push_back({ns});
+  }
+  return true;
+}
+
+bool GetNativeTranslatorBindings(Config* config,
+                                 vector<NativeTranslatorBinding>* bindings) {
   auto translators = config->GetList("engine/translators");
   if (!translators)
-    return bindings;
+    return true;
   for (const auto& entry : *translators) {
     Ticket ticket(nullptr, "translator", Prescription(entry));
     const bool script = ticket.klass == "script_translator";
@@ -178,18 +218,26 @@ vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config) {
       continue;
     if (reverse && ticket.name_space == "translator")
       ticket.name_space = "reverse_lookup";
-    auto ns = std::move(ticket.name_space);
-    bindings.push_back({ns, !reverse});
+    const auto& ns = ticket.name_space;
+    bindings->push_back({ns, !reverse});
     if (script) {
-      ns += "/mixed_english";
-      if (!config->GetItem(ns + "/dictionary"))
-        continue;
-      bindings.push_back({ns, true});
+      vector<WordSourceConfig> sources;
+      if (!LoadWordSources(config, ns, &sources))
+        return false;
+      for (const auto& source : sources) {
+        const auto& name = source.name_space;
+        bindings->push_back(
+            {name, source.legacy_english ||
+                       config->GetItem(name + "/user_dict") ||
+                       config->GetItem(name + "/user_dict_mode")});
+        if (config->GetItem(name + "/literal/dictionary"))
+          bindings->push_back({name + "/literal", false});
+      }
     }
-    if ((english || script) && config->GetItem(ns + "/literal/dictionary"))
-      bindings.push_back({ns + "/literal", false});
+    if (english && config->GetItem(ns + "/literal/dictionary"))
+      bindings->push_back({ns + "/literal", false});
   }
-  return bindings;
+  return true;
 }
 
 bool ValidateSchemaResources(Config* config) {
@@ -197,7 +245,10 @@ bool ValidateSchemaResources(Config* config) {
   if (!SettingGroupConfig::LoadGroups(config, &settings))
     return false;
   if (config->GetList("engine/translators")) {
-    for (const auto& binding : GetNativeTranslatorBindings(config)) {
+    vector<NativeTranslatorBinding> bindings;
+    if (!GetNativeTranslatorBindings(config, &bindings))
+      return false;
+    for (const auto& binding : bindings) {
       if (!ValidateTranslator(config, settings, binding.name_space)) {
         LOG(ERROR) << "invalid resource binding in " << binding.name_space;
         return false;

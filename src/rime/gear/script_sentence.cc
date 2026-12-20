@@ -7,6 +7,7 @@
 #include <iterator>
 #include <tuple>
 #include <rime/gear/english_composition.h>
+#include <rime/gear/fixed_word_lookup.h>
 #include <rime/gear/script_translation.h>
 #include <rime/gear/script_translator.h>
 
@@ -351,38 +352,45 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
 vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
     Dictionary& dictionary,
     UserDictionary* user_dict,
-    EnglishWordLookup& english) {
+    EnglishWordLookup* english,
+    FixedWordLookup& fixed) {
   const auto& input = syllabifier_->input();
   const auto& delimiters = translator_->delimiters();
   const size_t limit = std::max(1, translator_->max_homophones());
   Syllabifier literal(delimiters, false, true, translator_->canonicalizer());
   SyllableGraph syllables;
-  bool has_english = false;
-  vector<size_t> english_run(input.size() + 1);
+  bool has_source = false;
+  vector<size_t> english_run(english ? input.size() + 1 : 0);
   literal.BuildSyllableGraph(
       input, *dictionary.prism(), &syllables, dictionary.spelling_view(), false,
       kNormalSpelling, [&](size_t pos, vector<size_t>* ends) {
-        const auto previous = english_run[pos];
-        for (const auto& span : english.At(pos)) {
-          if (span.requires_previous_word && !previous)
-            continue;
-          const auto end = span.end();
-          if (!span.last().marked) {
-            english_run[end] =
-                std::max(english_run[end], previous + span.word_count());
-          }
-          ends->push_back(end);
+        for (const auto& word : fixed.At(pos)) {
+          if (pos || word.end != input.size())
+            ends->push_back(word.end);
         }
-        if (english.CompleteAt(pos, previous))
-          ends->push_back(input.size());
+        if (english) {
+          const auto previous = english_run[pos];
+          for (const auto& span : english->At(pos)) {
+            if (span.requires_previous_word && !previous)
+              continue;
+            const auto end = span.end();
+            if (!span.last().marked) {
+              english_run[end] =
+                  std::max(english_run[end], previous + span.word_count());
+            }
+            ends->push_back(end);
+          }
+          if (english->CompleteAt(pos, previous))
+            ends->push_back(input.size());
+        }
         std::sort(ends->begin(), ends->end());
         ends->erase(std::unique(ends->begin(), ends->end()), ends->end());
-        has_english |= !ends->empty();
+        has_source |= !ends->empty();
       });
-  if (!has_english || syllables.interpreted_length != input.size())
+  if (!has_source || syllables.interpreted_length != input.size())
     return {};
 
-  // English can bridge a gap in the syllable graph. Only literal Chinese
+  // Extra words can bridge a gap in the syllable graph. Only literal Chinese
   // spellings feed the Chinese dictionary on either side of that gap.
   for (auto& [start, index] : syllables.indices) {
     for (auto it = index.begin(); it != index.end();) {
@@ -410,8 +418,8 @@ vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
     CollectSentenceWords(words[start], system, users, charset_, limit);
   }
   vector<an<ComposedSentence>> sentences;
-  auto first = ComposeEnglishSentence(input, start_, english, &words, poet_,
-                                      limit, &sentences);
+  auto first = ComposeWordSequence(input, start_, english, &words, poet_, limit,
+                                   &fixed, &sentences);
   if (!first)
     return {};
   sentences.insert(sentences.begin(), std::move(first));
@@ -425,10 +433,15 @@ vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
       const auto begin = word.start - start_;
       const auto end = word.end - start_;
       const auto raw = std::string_view(input).substr(begin, end - begin);
-      auto spelling = word.english ? FormatEnglishPreedit(raw, word.entry->text)
-                                   : syllabifier_->GetPreeditString(
-                                         syllables, word.entry->code, begin,
-                                         end, word.entry->text);
+      if (word.source == ComposedWord::Source::kFixed) {
+        preedit.append(raw);
+        continue;
+      }
+      auto spelling =
+          word.source == ComposedWord::Source::kEnglish
+              ? FormatEnglishPreedit(raw, word.entry->text)
+              : syllabifier_->GetPreeditString(syllables, word.entry->code,
+                                               begin, end, word.entry->text);
       if (spelling.empty())
         preedit.append(input, begin, end - begin);
       else

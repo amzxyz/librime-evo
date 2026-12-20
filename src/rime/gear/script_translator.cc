@@ -20,9 +20,11 @@
 #include <rime/schema.h>
 #include <rime/dict/corrector.h>
 #include <rime/dict/dictionary.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/gear/english_composition.h>
 #include <rime/gear/english_translator.h>
+#include <rime/gear/fixed_word_lookup.h>
 #include <rime/gear/script_translation.h>
 
 namespace rime {
@@ -60,6 +62,7 @@ struct EnglishRun {
   size_t end;
   bool complete;
   bool has_long_word = false;
+  bool fixed = false;
 
   // A short code or weak AUX elsewhere in the sentence says nothing about
   // this run. Compare only the Chinese components it would replace.
@@ -76,6 +79,10 @@ struct EnglishRun {
       word_end += sentence.word_lengths()[i];
       if (word_end <= begin)
         continue;
+      // A cut inside an exact fixed code is weaker than its dictionary
+      // boundary. Intact Chinese phrases and attested sentences are protected.
+      if (fixed && word_end < end)
+        return true;
       const auto& word = sentence.components()[i];
       if (higher_score && IsSingleCharacter(word))
         return true;
@@ -166,7 +173,13 @@ EnglishEvidence CompositionEvidence(const ComposedSentence& sentence,
       sentence.start(), sentence.end(), sentence.weight(), {}};
   const auto& words = sentence.words();
   for (size_t i = 0; i < words.size();) {
-    if (!words[i].english) {
+    if (words[i].source == ComposedWord::Source::kFixed) {
+      evidence.runs.push_back(
+          {words[i].start, words[i].end, true, false, true});
+      ++i;
+      continue;
+    }
+    if (words[i].source == ComposedWord::Source::kChinese) {
       ++i;
       continue;
     }
@@ -179,7 +192,8 @@ EnglishEvidence CompositionEvidence(const ComposedSentence& sentence,
       has_long_word |= IsLongEnglishCode(raw);
       complete &= words[i].entry->remaining_code_length == 0;
       ++i;
-    } while (i < words.size() && words[i].english);
+    } while (i < words.size() &&
+             words[i].source == ComposedWord::Source::kEnglish);
     const auto begin = words[first].start;
     const auto end = words[i - 1].end;
     evidence.runs.push_back({begin, end, complete, has_long_word});
@@ -324,20 +338,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     }
     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
     poet_ = std::make_unique<Poet>(language(), config);
-    const string mixed = name_space_ + "/mixed_english";
-    if (config->GetItem(mixed + "/dictionary")) {
-      english_translator_ =
-          std::make_unique<EnglishTranslator>(Ticket(engine_, mixed));
-      double quality =
-          initial_quality_ + 1.;  // script quality of a full spelling
-      config->GetDouble(mixed + "/initial_quality", &quality);
-      english_translator_->set_initial_quality(quality);
-      config->GetDouble(mixed + "/first_chinese_word_margin",
-                        &first_chinese_word_margin_);
-      config->GetBool(mixed + "/compose_mixed", &compose_mixed_english_);
-      config->GetBool(mixed + "/allow_ambiguous",
-                      &allow_ambiguous_mixed_english_);
-    }
+    LoadSources(config);
     if (an<ConfigList> rules = config->GetList(name_space_ + "/canonicalize")) {
       the<Projection> canonicalizer = std::make_unique<Projection>();
       if (canonicalizer->Load(rules)) {
@@ -393,6 +394,44 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
 }
 
 ScriptTranslator::~ScriptTranslator() = default;
+
+void ScriptTranslator::LoadSources(Config* config) {
+  vector<WordSourceConfig> sources;
+  if (!LoadWordSources(config, name_space_, &sources) || sources.empty())
+    return;
+  auto* factory =
+      dynamic_cast<DictionaryComponent*>(Dictionary::Require("dictionary"));
+  if (!factory)
+    return;
+  for (const auto& source : sources) {
+    const auto& ns = source.name_space;
+    Ticket ticket(engine_, ns);
+    // Keep the shared table pinned while the source binds its own Prism.
+    const auto tables = factory->LoadTables(ticket);
+    if (tables.empty())
+      continue;
+    if (!source.legacy_english && !tables.front()->uses_english_codes()) {
+      the<Dictionary> dictionary(factory->Create(ticket));
+      if (dictionary && dictionary->Load())
+        fixed_sources_.push_back(
+            std::make_unique<FixedWordSource>(ticket, std::move(dictionary)));
+      continue;
+    }
+    if (english_translator_) {
+      LOG(ERROR) << name_space_ << " already has an English source; ignoring "
+                 << ns;
+      continue;
+    }
+    english_translator_ = std::make_unique<EnglishTranslator>(ticket);
+    double quality = initial_quality_ + 1.;  // quality of a full spelling
+    config->GetDouble(ns + "/initial_quality", &quality);
+    english_translator_->set_initial_quality(quality);
+    config->GetDouble(ns + "/first_chinese_word_margin",
+                      &first_chinese_word_margin_);
+    config->GetBool(ns + "/compose_mixed", &compose_mixed_english_);
+    config->GetBool(ns + "/allow_ambiguous", &allow_ambiguous_mixed_english_);
+  }
+}
 
 an<Translation> ScriptTranslator::MergeFallback(an<Translation> ordinary,
                                                 an<Translation> fallback) {
@@ -488,9 +527,10 @@ an<Translation> ScriptTranslator::Query(const string& input,
             *dict_, user_dict_available ? user_dict_.get() : nullptr))
       ordinary = New<DistinctTranslation>(completion + ordinary);
   }
-  auto* english = english_translator_.get();
-  auto merge_english = [&](an<Translation> candidates) -> an<Translation> {
-    auto words = english->QueryWords(input, segment);
+  auto merge_sources = [&](an<Translation> candidates,
+                           EnglishTranslator* english,
+                           FixedWordLookup& fixed) -> an<Translation> {
+    auto words = english ? english->QueryWords(input, segment) : nullptr;
     const auto english_head = words ? words->Peek() : nullptr;
     if (english_head && english_head->type() == "english_literal") {
       return words;
@@ -515,8 +555,8 @@ an<Translation> ScriptTranslator::Query(const string& input,
           {{english_head->start(), english_head->end(), true, false}}};
       candidates = New<ChineseSentenceFilter>(std::move(candidates), result,
                                               std::move(evidence), *poet_);
-    } else if (compose_mixed_english_ && !whole_english && input.size() > 1 &&
-               english->dict() && english->dict()->loaded()) {
+    } else if (!whole_english && input.size() > 1 &&
+               (!fixed.empty() || (english && compose_mixed_english_))) {
       const bool full_spelling =
           full_coverage && result->HasUncorrectedFullSpelling(*phrase);
       const auto han_sentence = As<Sentence>(phrase);
@@ -533,12 +573,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
           input.find('/') != string::npos ||
           (han_sentence && !poet_->HasExactSentence(han_sentence->text()));
       if (try_mixed) {
-        EnglishWordLookup lookup(
-            *english->dict(), input, delimiters_, std::max(1, max_homophones_),
-            true, english->blacklist(), english->UserWords(input),
-            english->enable_completion());
+        std::optional<EnglishWordLookup> lookup;
+        if (english && compose_mixed_english_ && english->dict() &&
+            english->dict()->loaded()) {
+          lookup.emplace(*english->dict(), input, delimiters_,
+                         std::max(1, max_homophones_), true,
+                         english->blacklist(), english->UserWords(input),
+                         english->enable_completion());
+        }
         auto sentences = result->ComposeMixedSentences(
-            *dict_, user_dict_available ? user_dict_.get() : nullptr, lookup);
+            *dict_, user_dict_available ? user_dict_.get() : nullptr,
+            lookup ? &*lookup : nullptr, fixed);
         if (!sentences.empty()) {
           const auto& first = sentences.front();
           // A chain of unmarked short English words has weak boundaries.
@@ -552,15 +597,24 @@ an<Translation> ScriptTranslator::Query(const string& input,
           }
           const bool prefer_english = first->explicit_english() ||
                                       (filtered && filtered->Peek() != head);
+          // The English option governs freely composed English words. A
+          // dictionary-bound term can coexist with a stronger Chinese reading.
+          const bool fixed_reading =
+              !fixed.empty() &&
+              std::none_of(first->words().begin(), first->words().end(),
+                           [](const ComposedWord& word) {
+                             return word.source ==
+                                    ComposedWord::Source::kEnglish;
+                           });
           if (!keep_chinese || prefer_english ||
-              allow_ambiguous_mixed_english_) {
+              allow_ambiguous_mixed_english_ || fixed_reading) {
             const bool full_auxiliary =
                 !prefer_english && !keep_chinese && full_coverage &&
                 result->syllable_graph().has_auxiliary &&
                 result->HasUncorrectedFullSpelling(*phrase, true);
             for (const auto& sentence : sentences) {
               sentence->set_languages(
-                  english->language(),
+                  english ? english->language() : nullptr,
                   sentence->type() == "mixed_sentence" ? language() : nullptr);
               sentence->set_quality(
                   head ? std::max(initial_quality_, head->quality())
@@ -627,11 +681,23 @@ an<Translation> ScriptTranslator::Query(const string& input,
       return InsertEnglishCandidate(std::move(merged), english_head, false);
     return New<DistinctTranslation>(merged);
   };
-  auto with_english = [&](an<Translation> candidates) -> an<Translation> {
-    if (!english || !english->AppliesTo(segment) || english->IsShortCode(input))
+  auto with_sources = [&](an<Translation> candidates) -> an<Translation> {
+    if (suffix || (fixed_sources_.empty() && !english_translator_) ||
+        context->get_option("ascii_mode"))
       return candidates;
-    return english->ApplySpacing(merge_english(std::move(candidates)), input,
-                                 segment.start);
+    auto* english = english_translator_.get();
+    if (english &&
+        (!english->AppliesTo(segment) || english->IsShortCode(input)))
+      english = nullptr;
+    FixedWordLookup fixed(fixed_sources_, context, segment, input, delimiters_,
+                          std::max(1, max_homophones_));
+    if (!english && fixed.empty())
+      return candidates;
+    candidates = merge_sources(std::move(candidates), english, fixed);
+    candidates = fixed.MergeWholeWords(std::move(candidates), segment.start);
+    return english ? english->ApplySpacing(std::move(candidates), input,
+                                           segment.start)
+                   : candidates;
   };
   auto with_key_correction = [&]() -> an<Translation> {
     if (try_key_edits) {
@@ -639,7 +705,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
           input, segment.start, *result, std::move(ordinary),
           user_dict_available ? user_dict_.get() : nullptr, charset);
     }
-    return with_english(std::move(ordinary));
+    return with_sources(std::move(ordinary));
   };
   if (suffix || direct_aux_mode != DirectAuxMode::kWord)
     return with_key_correction();
@@ -655,7 +721,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
         (phrase->type() == "phrase" ||
          IsUserPhraseCandidateType(phrase->type())) &&
         result->HasTwoSingleLetterSyllables(*phrase)) {
-      return with_english(std::move(ordinary));
+      return with_sources(std::move(ordinary));
     }
   }
   if (!LoadAuxiliaryMatcher())
@@ -672,7 +738,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     words = MergeDirectWordAuxiliary(ordinary, words, end, complete,
                                      std::move(has_complete_tail));
   }
-  return with_english(New<DistinctTranslation>(words));
+  return with_sources(New<DistinctTranslation>(words));
 }
 
 uint32_t ScriptTranslator::fuzzy_mask() const {
@@ -698,6 +764,10 @@ bool ScriptTranslator::SelectPrism() {
 bool ScriptTranslator::PrepareSetting(const string& group,
                                       const vector<string>& values) {
   sentence_window_.reset();
+  for (const auto& source : fixed_sources_) {
+    if (!source->PrepareSetting(group, values))
+      return false;
+  }
   return PreparePrismSetting(dict_.get(), group, values) &&
          (!english_translator_ ||
           english_translator_->PrepareSetting(group, values)) &&
@@ -808,7 +878,8 @@ bool ScriptTranslator::LearnFromCommit(Context* ctx, Memory* writer) {
     if (auto mixed = As<ComposedSentence>(candidate);
         mixed && OwnsLanguage(mixed->chinese_language())) {
       for (const auto& word : mixed->words()) {
-        if (!word.english && !update(*word.entry))
+        if (word.source == ComposedWord::Source::kChinese &&
+            !update(*word.entry))
           return false;
       }
       continue;

@@ -21,6 +21,7 @@
 #include <rime/dict/dictionary.h>
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/rewrite_store.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/gear/grammar.h>
 #include <rime/gear/memory.h>
 #include <rime/gear/translator_commons.h>
@@ -1110,6 +1111,40 @@ void Engine::PrepareSchemaResources(Schema* schema,
         ResolveResourceReference(config, "rewrite", &data) && !data.empty())
       rewrites.insert(data);
   };
+  auto prepare_dictionary = [&](const string& ns, bool choices) {
+    if (!dictionaries.insert(ns).second)
+      return;
+    string name;
+    auto* factory = Dictionary::Require("dictionary");
+    if (factory && config->GetString(ns + "/dictionary", &name) &&
+        ResolveResourceReference(config, "dictionary", &name) &&
+        !name.empty()) {
+      prepare(name, [&]() -> an<void> {
+        an<Dictionary> dict(factory->Create(Ticket(schema, ns)));
+        if (!dict || !dict->Load())
+          return nullptr;
+        if (choices && dict->prism()->HasCodeChoices()) {
+          try {
+            vector<string> fuzzy;
+            if (auto list = config->GetList(ns + "/fuzzy")) {
+              for (const auto& item : *list)
+                if (auto value = As<ConfigValue>(item))
+                  fuzzy.push_back(value->str());
+            }
+            dict->SetFuzzyTypes(fuzzy);
+            dict->PrepareCodeChoiceLayers(cancelled);
+          } catch (const std::exception& ex) {
+            LOG(WARNING) << "code choice prewarm '" << ns
+                         << "' failed: " << ex.what();
+          }
+        }
+        return dict;
+      });
+    }
+    string charset;
+    if (config->GetString(ns + "/charset", &charset))
+      add_rewrite(charset);
+  };
   if (auto list = config->GetList("engine/translators")) {
     for (const auto& item : *list) {
       string prescription;
@@ -1117,47 +1152,22 @@ void Engine::PrepareSchemaResources(Schema* schema,
       if (!ParseComponentSpec(item, &prescription, &entry))
         continue;
       Ticket ticket(nullptr, "translator", prescription);
-      ticket.schema = schema;
       // Reverse lookup is intentionally lazy, and plugin translators may have
       // side effects. Never construct a translator or open a UserDB here.
       const bool scripted = ticket.klass == "script_translator";
-      if (!scripted && ticket.klass != "table_translator")
+      if (!scripted && ticket.klass != "english_translator" &&
+          ticket.klass != "table_translator")
         continue;
       const auto& ns = ticket.name_space;
-      if (dictionaries.insert(ns).second) {
-        string name;
-        auto* factory = Dictionary::Require("dictionary");
-        if (factory && config->GetString(ns + "/dictionary", &name) &&
-            ResolveResourceReference(config, "dictionary", &name) &&
-            !name.empty()) {
-          prepare(name, [&]() -> an<void> {
-            an<Dictionary> dict(factory->Create(ticket));
-            if (!dict || !dict->Load())
-              return nullptr;
-            if (prepare_code_choice_layers && dict->prism()->HasCodeChoices() &&
-                (!scripted || !config->GetList(ns + "/canonicalize"))) {
-              try {
-                vector<string> fuzzy;
-                if (auto list = config->GetList(ns + "/fuzzy")) {
-                  for (const auto& item : *list)
-                    if (auto value = As<ConfigValue>(item))
-                      fuzzy.push_back(value->str());
-                }
-                dict->SetFuzzyTypes(fuzzy);
-                dict->PrepareCodeChoiceLayers(cancelled);
-              } catch (const std::exception& ex) {
-                LOG(WARNING) << "code choice prewarm '" << ns
-                             << "' failed: " << ex.what();
-              }
-            }
-            return dict;
-          });
-        }
-      }
-      string charset;
-      if (config->GetString(ns + "/charset", &charset))
-        add_rewrite(charset);
+      prepare_dictionary(
+          ns, prepare_code_choice_layers &&
+                  (!scripted || !config->GetList(ns + "/canonicalize")));
       if (scripted) {
+        vector<WordSourceConfig> sources;
+        if (LoadWordSources(config, ns, &sources)) {
+          for (const auto& source : sources)
+            prepare_dictionary(source.name_space, false);
+        }
         grammar = true;
         string aux;
         if (config->GetString(ns + "/aux", &aux) &&

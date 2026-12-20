@@ -14,7 +14,16 @@ struct NativeTranslatorBinding {
   bool uses_user_dict;
 };
 
-vector<NativeTranslatorBinding> GetNativeTranslatorBindings(Config* config);
+struct WordSourceConfig {
+  string name_space;
+  bool legacy_english = false;
+};
+
+bool LoadWordSources(Config* config,
+                     const string& name_space,
+                     vector<WordSourceConfig>* sources);
+bool GetNativeTranslatorBindings(Config* config,
+                                 vector<NativeTranslatorBinding>* bindings);
 RIME_DLL bool ValidateSchemaResources(Config* config);
 }  // namespace rime
 

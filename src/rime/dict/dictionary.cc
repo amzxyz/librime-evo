@@ -1168,33 +1168,8 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
     }
   }
   DLOG(INFO) << "found " << keys.size() << " matching keys thru the prism.";
-  size_t code_length(str_code.length());
-  for (auto& match : keys) {
-    auto accessor = prism_->QuerySpelling(match.value, fuzzy_mask_, view);
-    while (!accessor.exhausted()) {
-      SyllableId syllable_id = accessor.syllable_id();
-      SpellingType type = accessor.type();
-      accessor.Next();
-      if (type > kNormalSpelling)
-        continue;
-      string remaining_code;
-      if (match.length > code_length) {
-        string syllable = prism_->GetSyllableById(syllable_id);
-        if (syllable.length() > code_length)
-          remaining_code = syllable.substr(code_length);
-      }
-      for (size_t i = 0; i < tables_.size(); ++i) {
-        const auto& table = tables_[i];
-        if (!table->IsOpen())
-          continue;
-        TableAccessor a = table->QueryWords(syllable_id, &code_maps_[i]);
-        if (!a.exhausted()) {
-          DLOG(INFO) << "remaining code: " << remaining_code;
-          result->AddChunk({table.get(), a, remaining_code});
-        }
-      }
-    }
-  }
+  for (const auto& match : keys)
+    AppendSpelling(result, match, str_code.size());
   // Lazy completion skips the previous batch in Prism order. An exact key
   // can also map to multiple spellings or tables; rank it before filtering.
   if (predictive)
@@ -1207,6 +1182,53 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
     });
   }
   return keys.size();
+}
+
+DictEntryCollector Dictionary::LookupWordPrefixes(
+    std::string_view input) const {
+  DictEntryCollector result;
+  if (!loaded())
+    return result;
+  vector<Prism::Match> matches;
+  prism_->CommonPrefixSearch(input, &matches);
+  for (const auto& match : matches) {
+    DictEntryIterator entries;
+    AppendSpelling(&entries, match, match.length);
+    entries.Sort();
+    if (!entries.exhausted())
+      result.emplace(match.length, std::move(entries));
+  }
+  return result;
+}
+
+void Dictionary::AppendSpelling(DictEntryIterator* result,
+                                const Prism::Match& match,
+                                size_t code_length) const {
+  auto accessor =
+      prism_->QuerySpelling(match.value, fuzzy_mask_, spelling_view());
+  while (!accessor.exhausted()) {
+    SyllableId syllable_id = accessor.syllable_id();
+    SpellingType type = accessor.type();
+    accessor.Next();
+    if (type > kNormalSpelling)
+      continue;
+    string remaining_code;
+    if (match.length > code_length) {
+      string syllable = prism_->GetSyllableById(syllable_id);
+      if (syllable.length() > code_length)
+        remaining_code = syllable.substr(code_length);
+    }
+    for (size_t i = 0; i < tables_.size(); ++i) {
+      const auto& table = tables_[i];
+      if (!table->IsOpen())
+        continue;
+      TableAccessor a = table->QueryWords(syllable_id, &code_maps_[i]);
+      if (!a.exhausted()) {
+        DLOG(INFO) << "remaining code: " << remaining_code;
+        result->AddChunk({table.get(), a, remaining_code});
+      }
+    }
+  }
 }
 
 void Dictionary::LookupCharacters(SyllableId id, set<string>* result) {

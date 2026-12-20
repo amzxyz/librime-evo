@@ -24,6 +24,7 @@ class AuxiliaryDb;
 struct DictEntry;
 class Dictionary;
 class EnglishTranslator;
+class FixedWordSource;
 class Poet;
 class ScriptTranslation;
 class SentenceWindow;
@@ -103,6 +104,7 @@ class ScriptTranslator : public Translator,
 
  private:
   the<EnglishTranslator> english_translator_;
+  vector<the<FixedWordSource>> fixed_sources_;
   double first_chinese_word_margin_ = 0.;
   bool compose_mixed_english_ = true;
   bool allow_ambiguous_mixed_english_ = false;
@@ -111,6 +113,7 @@ class ScriptTranslator : public Translator,
   boost::signals2::scoped_connection window_option_connection_;
   boost::signals2::scoped_connection window_delete_connection_;
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
+  void LoadSources(Config* config);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
   bool PrepareAuxiliary(const string& value);
   bool LoadAuxiliaryMatcher();

@@ -156,6 +156,8 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   vector<an<DictEntry>> LookupReverseSequences(const SyllableGraph& graph,
                                                bool completion,
                                                size_t limit);
+  // Exact single-unit spellings beginning at the same position, by length.
+  DictEntryCollector LookupWordPrefixes(std::string_view input) const;
   // translate syllable id sequence to string code
   RIME_DLL bool Decode(const Code& code, vector<string>* result);
   bool Contains(const Code& code, const string& text);
@@ -196,6 +198,9 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
     vector<SyllableIdMap> code_maps;
   };
   bool LoadBindings(Prism* prism, TableBindings* bindings);
+  void AppendSpelling(DictEntryIterator* result,
+                      const Prism::Match& match,
+                      size_t code_length) const;
 
   string name_;
   vector<string> packs_;

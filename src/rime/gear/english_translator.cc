@@ -460,8 +460,8 @@ an<Translation> EnglishTranslator::QueryWords(const string& input,
     const size_t limit = std::max(1, max_homographs_);
     EnglishWordLookup lookup(*dict_, input, delimiters_, limit, false,
                              blacklist(), UserWords(input));
-    if (auto sentence = ComposeEnglishSentence(input, segment.start, lookup,
-                                               nullptr, nullptr, limit)) {
+    if (auto sentence = ComposeWordSequence(input, segment.start, &lookup,
+                                            nullptr, nullptr, limit)) {
       const auto head = words ? words->Peek() : nullptr;
       const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(head));
       const bool exact = phrase && !phrase->entry().remaining_code_length;
@@ -534,7 +534,8 @@ bool EnglishTranslator::LearnFromCommit(Context* ctx, Memory* writer) {
                automatic && sentence &&
                OwnsLanguage(sentence->english_language())) {
       for (const auto& word : sentence->words()) {
-        if (!word.english || word.end > input.size())
+        if (word.source != ComposedWord::Source::kEnglish ||
+            word.end > input.size())
           continue;
         if (!record_dictionary_word(*word.entry)) {
           return false;

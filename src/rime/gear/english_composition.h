@@ -14,6 +14,7 @@
 namespace rime {
 
 class Dictionary;
+class FixedWordLookup;
 class Language;
 class Translation;
 class UserDictionary;
@@ -63,6 +64,7 @@ class EnglishWordLookup {
                     UserDictionary* user_dict = nullptr,
                     bool complete_last_word = false);
   const vector<EnglishSpan>& At(size_t start);
+  bool ConflictsWithBinding(size_t begin, size_t end) const;
   an<DictEntry> CompleteAt(size_t start, size_t previous_words);
 
  private:
@@ -84,10 +86,11 @@ class EnglishWordLookup {
 };
 
 struct ComposedWord {
+  enum class Source { kChinese, kEnglish, kFixed };
   an<DictEntry> entry;
   size_t start;
   size_t end;
-  bool english;
+  Source source;
 };
 
 // Text offsets remain available for learning and next-word context without
@@ -119,15 +122,15 @@ class ComposedSentence : public SimpleCandidate {
   const Language* chinese_language_ = nullptr;
 };
 
-// Compare an English sequence and a mixed sequence when a Chinese graph is
-// available. Exact whole English words are supplied by TableTranslator.
-an<ComposedSentence> ComposeEnglishSentence(
+// Whole dictionary entries are offered directly by the corresponding source.
+an<ComposedSentence> ComposeWordSequence(
     std::string_view input,
     size_t start,
-    EnglishWordLookup& english,
+    EnglishWordLookup* english,
     const WordGraph* chinese,
     const Poet* poet,
     size_t beam_width,
+    FixedWordLookup* fixed = nullptr,
     vector<an<ComposedSentence>>* marked_alternatives = nullptr);
 
 an<Translation> InsertEnglishCandidate(an<Translation> ordinary,

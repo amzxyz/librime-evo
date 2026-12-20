@@ -16,6 +16,7 @@ namespace rime {
 
 class ComposedSentence;
 class EnglishWordLookup;
+class FixedWordLookup;
 class ScriptTranslator;
 
 class ScriptTranslation : public Translation {
@@ -39,10 +40,10 @@ class ScriptTranslation : public Translation {
   an<Phrase> RecoverFullInput(Dictionary* dict, UserDictionary* user_dict);
   an<Translation> RecoverTailCompletion(Dictionary& dict,
                                         UserDictionary* user_dict);
-  vector<an<ComposedSentence>> ComposeMixedSentences(
-      Dictionary& dictionary,
-      UserDictionary* user_dict,
-      EnglishWordLookup& english);
+  vector<an<ComposedSentence>> ComposeMixedSentences(Dictionary& dictionary,
+                                                     UserDictionary* user_dict,
+                                                     EnglishWordLookup* english,
+                                                     FixedWordLookup& fixed);
   bool charset_rejected_auxiliary() const {
     return syllabifier_->charset_rejected_auxiliary();
   }

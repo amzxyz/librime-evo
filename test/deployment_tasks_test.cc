@@ -221,9 +221,13 @@ TEST_F(RimeWorkspacePrismTest, SyncsOnlyReferencedNativeUserDictionaries) {
     - lua_translator@statistics
 translator:
   dictionary: shared.extra
-  mixed_english:
-    dictionary: words
-    user_dict: en_mixed
+  word_sources: [mixed_words, fixed_words]
+mixed_words:
+  dictionary: words
+  user_dict: en_mixed
+fixed_words:
+  dictionary: fixed
+  user_dict_mode: off
 english:
   dictionary: words
   user_dict: en

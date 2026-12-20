@@ -15,6 +15,7 @@
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
+#include <rime/dict/schema_resource_validation.h>
 #include <rime/engine.h>
 #include <rime/gear/english_composition.h>
 #include <rime/gear/exact_collocation.h>
@@ -161,7 +162,10 @@ build:
           "composition_latin.reverse.bin",
           "composition_latin.letters.prism.bin",
           "composition_latin.mixed_letters.prism.bin",
-          "composition_latin.shared.prism.bin"})
+          "composition_latin.shared.prism.bin", "composition_fixed.dict.yaml",
+          "composition_fixed.table.bin", "composition_fixed.reverse.bin",
+          "composition_fixed.double.prism.bin",
+          "composition_fixed.pinyin.prism.bin"})
       std::remove(file);
     std::filesystem::remove_all("composition_english_learn.userdb");
     std::filesystem::remove_all("composition_chinese_learn.userdb");
@@ -188,6 +192,57 @@ build:
                         << "Linux kernel\tlinuxkernel\t500\n";
     ASSERT_TRUE(DictCompiler::CompileDictionaries(
         path{"composition_mixed_test.schema.yaml"}));
+  }
+
+  void ConfigureWordSources(Config* config) {
+    std::ofstream("composition_han.dict.yaml", std::ios::app)
+        << "吗\tma\t10\n好\thk\t500\n好吗\thk ma\t500\n呢\tne\t100\n"
+        << "号码\thk ma\t1000\n求好\tqq hk\t500\n入门\tru men\t1000\n";
+    std::ofstream("composition_latin.dict.yaml", std::ios::app)
+        << "QQ\tqq\t100\niPhone\tiphone\t500\nrum\trum\t10\n";
+    std::ofstream("composition_fixed.dict.yaml") << R"YAML(---
+name: composition_fixed
+version: "1"
+sort: by_weight
+...
+QQ号	qqhao	100
+QQ号码	qqhaoma	500
+C语言	cyuyan	500
+我用IP	woyongip	100
+iPhone 18 Pro	iphone	100
+鄂N	en	10
+)YAML";
+    std::ofstream("composition_mixed_test.schema.yaml", std::ios::app)
+        << R"YAML(  $composition_fixed:
+    type: dictionary
+    prism:
+      $pinyin: []
+      $double:
+        - xform/hao/hk/
+latin:
+  dictionary: $composition_latin
+  prism: $mixed_letters
+  user_dict: composition_english_learn
+  user_dict_mode: auto
+  option: english
+fixed:
+  dictionary: $composition_fixed
+  prism: $double
+  user_dict_mode: off
+  initial_quality: 2
+)YAML";
+    CompileLetterCodes();
+    ASSERT_TRUE(
+        config->LoadFromFile(path{"composition_mixed_test.schema.yaml"}));
+    auto list = New<ConfigList>();
+    list->Append(New<ConfigValue>("fixed"));
+    list->Append(New<ConfigValue>("latin"));
+    ASSERT_TRUE(config->SetItem("translator/word_sources", list));
+    ASSERT_TRUE(config->SetItem("translator/mixed_english", nullptr));
+    ASSERT_TRUE(
+        config->SetString("translator/user_dict", "composition_chinese_learn"));
+    ASSERT_TRUE(config->SetString("translator/user_dict_mode", "auto"));
+    ASSERT_TRUE(ValidateSchemaResources(config));
   }
 
   CandidateList Query(Engine& engine, const string& input) {
@@ -222,6 +277,109 @@ build:
                        [&](const auto& item) { return item->text() == text; });
   }
 };
+
+TEST_F(RimeEnglishCompositionTest, BindsLetterAndWholeCodesByDictionaryType) {
+  auto config = std::make_unique<Config>();
+  ConfigureWordSources(config.get());
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  auto* context = engine->context();
+  context->set_option("english", true);
+  EXPECT_TRUE(Contains(Query(*engine, "woyonglinux"), "我用Linux"));
+  auto candidates = Query(*engine, "qqhkma");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("QQ号码", candidates.front()->text());
+  EXPECT_EQ("mixed_phrase", candidates.front()->type());
+  EXPECT_TRUE(Contains(candidates, "QQ号吗"));
+  EXPECT_EQ(1,
+            std::count_if(candidates.begin(), candidates.end(),
+                          [](const auto& c) { return c->text() == "QQ号码"; }));
+
+  // Only the English prism accepts the slash. The same output now has
+  // two independently looked-up words, not the fixed dictionary entry.
+  candidates = Query(*engine, "qq/hkma");
+  ASSERT_FALSE(candidates.empty());
+  auto split = As<ComposedSentence>(candidates.front());
+  ASSERT_TRUE(split);
+  ASSERT_EQ("QQ号码", split->text());
+  ASSERT_EQ(2, split->words().size());
+  EXPECT_EQ(ComposedWord::Source::kEnglish, split->words()[0].source);
+  EXPECT_EQ(ComposedWord::Source::kChinese, split->words()[1].source);
+  EXPECT_EQ("号码", split->words()[1].entry->text);
+  EXPECT_FALSE(Contains(Query(*engine, "qq/jkma"), "QQ号码"));
+
+  context->set_option("english", false);
+  EXPECT_FALSE(Contains(Query(*engine, "woyonglinux"), "我用Linux"));
+  EXPECT_TRUE(Contains(Query(*engine, "qqhkma"), "QQ号码"));
+  EXPECT_FALSE(Contains(Query(*engine, "qq/hkma"), "QQ号码"));
+  EXPECT_TRUE(Contains(Query(*engine, "cyuyankaifa"), "C语言开发"));
+  EXPECT_TRUE(Contains(Query(*engine, "woyongqqhk"), "我用QQ号"));
+  EXPECT_FALSE(Contains(Query(*engine, "qqhaoma"), "QQ号码"));
+  candidates = Query(*engine, "woyongqqhkmakaifa");
+  ASSERT_FALSE(candidates.empty());
+  auto composed = As<ComposedSentence>(candidates.front());
+  ASSERT_TRUE(composed);
+  ASSERT_EQ("我用QQ号码开发", composed->text());
+  EXPECT_EQ("wo yong qqhkma kai fa", composed->preedit());
+  ASSERT_EQ(3, composed->words().size());
+  EXPECT_EQ(ComposedWord::Source::kFixed, composed->words()[1].source);
+  EXPECT_EQ(6, composed->words()[1].start);
+  EXPECT_EQ(12, composed->words()[1].end);
+  ASSERT_TRUE(context->Commit());
+  candidates = Query(*engine, "woyong");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("user_phrase_auto", candidates.front()->type());
+  candidates = Query(*engine, "qqhkma");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("mixed_phrase", candidates.front()->type());
+}
+
+TEST_F(RimeEnglishCompositionTest, FixedCodesRespectEnglishWordBoundaries) {
+  auto config = std::make_unique<Config>();
+  ConfigureWordSources(config.get());
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  for (const auto& [input, expected] :
+       {std::pair{"woyongiphone", "我用iPhone"},
+        std::pair{"cyuyanrumen", "C语言入门"},
+        std::pair{"woyongqq/hkma", "我用QQ号码"},
+        std::pair{"woyongqqhkma", "我用QQ号码"},
+        std::pair{"helloqqhkma", "hello QQ号码"}}) {
+    SCOPED_TRACE(input);
+    const auto candidates = Query(*engine, input);
+    ASSERT_FALSE(candidates.empty());
+    EXPECT_EQ(expected, candidates.front()->text());
+  }
+}
+
+TEST_F(RimeEnglishCompositionTest, ValidatesSourceNamesAndIndependentPrisms) {
+  auto config = std::make_unique<Config>();
+  ConfigureWordSources(config.get());
+  ASSERT_TRUE(config->SetString("fixed/prism", "$missing"));
+  EXPECT_FALSE(ValidateSchemaResources(config.get()));
+  ASSERT_TRUE(config->SetString("fixed/prism", "$pinyin"));
+  ASSERT_TRUE(ValidateSchemaResources(config.get()));
+  auto list = config->GetList("translator/word_sources");
+  for (const auto& invalid :
+       {"fixed", "translator", "unknown", "table@fixed"}) {
+    auto copy = New<ConfigList>();
+    copy->Append(list->GetAt(0));
+    copy->Append(New<ConfigValue>(invalid));
+    ASSERT_TRUE(config->SetItem("translator/word_sources", copy));
+    EXPECT_FALSE(ValidateSchemaResources(config.get())) << invalid;
+  }
+  ASSERT_TRUE(config->SetString("translator/word_sources", "fixed"));
+  EXPECT_FALSE(ValidateSchemaResources(config.get()));
+  ASSERT_TRUE(config->SetItem("translator/word_sources", list));
+  ASSERT_TRUE(config->SetString("fixed/option", "enable_fixed"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  EXPECT_FALSE(Contains(Query(*engine, "qqhaoma"), "QQ号码"));
+  engine->context()->set_option("enable_fixed", true);
+  EXPECT_TRUE(Contains(Query(*engine, "qqhaoma"), "QQ号码"));
+  EXPECT_FALSE(Contains(Query(*engine, "qq/hkma"), "QQ号码"));
+}
 
 TEST_F(RimeEnglishCompositionTest, UsesWordsFromBothDictionariesInOneSegment) {
   auto config = ReadConfig();
@@ -388,8 +546,7 @@ TEST_F(RimeEnglishCompositionTest, ChargesAtMostOneBackoffPerEnglishRun) {
   auto check = [&](const string& input, const string& text, double cost) {
     SCOPED_TRACE(input);
     EnglishWordLookup words(*dictionary, input, delimiters, 4, true, blacklist);
-    const auto result =
-        ComposeEnglishSentence(input, 0, words, &graph, &poet, 4);
+    const auto result = ComposeWordSequence(input, 0, &words, &graph, &poet, 4);
     ASSERT_TRUE(result);
     EXPECT_EQ(text, result->text());
     double expected = poet.ScoreWord({}, prefix->text, 0., false) + cost;

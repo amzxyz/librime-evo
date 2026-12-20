@@ -661,7 +661,10 @@ bool UserDictManager::GetSyncUserDictList(UserDictList* names) {
       LOG(ERROR) << "UserDB sync cannot load deployed schema: " << id->str();
       return false;
     }
-    for (const auto& binding : GetNativeTranslatorBindings(&schema)) {
+    vector<NativeTranslatorBinding> bindings;
+    if (!GetNativeTranslatorBindings(&schema, &bindings))
+      return false;
+    for (const auto& binding : bindings) {
       if (!binding.uses_user_dict)
         continue;
       UserDictionaryConfig user_dict;
