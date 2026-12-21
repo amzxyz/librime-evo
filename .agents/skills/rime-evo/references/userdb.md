@@ -38,4 +38,4 @@
 
 离线管理用同版本的 `rime_dict_manager` 查看支持的命令。先生成备份，再验证目标库和快照元数据的 `/db_name`、`/userdb_format` 及五个字段。同步快照位于 `sync_dir/installation_id/`。可选的配置备份位于该设备的 `backup/` 子目录，包含相应 YAML、TXT 文件。对照恢复、导入和同步的实际入口，保留用户词数据和配置中的目录选择。本地排查使用两个隔离数据目录和独立安装 ID，覆盖重复同步、删除标记及手排冲突。
 
-精确定义见内核的 `doc/USERDB_SNAPSHOT_FORMAT.md`、`src/rime/dict/user_dictionary.cc` 与 `docs/frontend-api.zh-CN.md`。旧版本的快捷键文档可能早于跨中文、英文词源的排序变更，以当前 `edit_candidate` 和脚本翻译器为准。
+快照格式和校验规则见 `src/rime/dict/userdb_tsv.cc`，同步与合并见 `src/rime/lever/user_dict_manager.cc`，候选编辑动作见 `docs/frontend-api.zh-CN.md`。
