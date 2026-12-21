@@ -442,6 +442,78 @@ TEST_F(RimeEnglishCompositionTest, UsesWordsFromBothDictionariesInOneSegment) {
   EXPECT_FALSE(Contains(Query(*engine, "woyonglinux"), "我用Linux"));
 }
 
+TEST_F(RimeEnglishCompositionTest, CodeChoiceAliasesKeepTheirScriptReading) {
+  const path schema_file("composition_mixed_test.schema.yaml");
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "河\thé\t500\n鹤\thè\t500\n拿\tna\t500\n我和\two he\t600\n";
+  auto config = ReadConfig();
+  auto rules = config->GetList("build/$composition_han/prism/$pinyin");
+  for (auto rule :
+       {"derive/^(he|hé|hè)$/hE/", "derive/^he$/hE7/", "derive/^hé$/hE8/",
+        "derive/^hè$/hE0/", "derive/^(he|hé|hè|ho)$/h/",
+        "derive/^(he|hé|hè)$/he/", "derive/^ho$/he/shared_key/",
+        "derive/^(he|hé|hè|ho|wa)$/xy/shared_key/",
+        "derive/^(na|ni|nu)$/nv/shared_key/",
+        "derive/^(ni|nu)$/nt/shared_key/"}) {
+    rules->Append(New<ConfigValue>(rule));
+  }
+  auto format = New<ConfigList>();
+  format->Append(New<ConfigValue>("xlit/éè/ee/"));
+  format->Append(New<ConfigValue>("xform/^n[iu]$/n/"));
+  ASSERT_TRUE(config->SetItem("speller/code_choice_format", format));
+  ASSERT_TRUE(
+      config->SetString("translator/mixed_english/prism", "$mixed_letters"));
+  ASSERT_TRUE(config->SaveToFile(schema_file));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_file));
+
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  Query(*engine, "xy");
+  const auto& graph = engine->GetCodeChoiceGraph(0);
+  EXPECT_TRUE(graph.relations.empty());
+  EXPECT_EQ(
+      1, std::count_if(graph.choices.begin(), graph.choices.end(),
+                       [](const auto& c) { return c.display_code == "he"; }));
+  EXPECT_TRUE(std::any_of(
+      graph.choices.begin(), graph.choices.end(),
+      [](const auto& c) { return c.label == "hE" && c.display_code == "he"; }));
+  EXPECT_FALSE(std::any_of(graph.choices.begin(), graph.choices.end(),
+                           [](const auto& c) {
+                             return c.label == "h" || c.label == "hE0" ||
+                                    c.label == "hE7" || c.label == "hE8";
+                           }));
+
+  Query(*engine, "nv");
+  const auto& separate = engine->GetCodeChoiceGraph(0).choices;
+  ASSERT_EQ(3u, separate.size());
+  EXPECT_EQ("na", separate[0].display_code);
+  EXPECT_EQ("ni", separate[1].display_code);
+  EXPECT_EQ("nu", separate[2].display_code);
+
+  Query(*engine, "nt");
+  const auto& confirmed = engine->GetCodeChoiceGraph(0).choices;
+  ASSERT_EQ(1u, confirmed.size());
+  EXPECT_EQ("n", confirmed[0].display_code);
+  EXPECT_EQ("nt'", confirmed[0].replacement);
+
+  Query(*engine, "wohe");
+  const auto& choices = engine->GetCodeChoiceGraph(0).choices;
+  auto selected =
+      std::find_if(choices.begin(), choices.end(), [](const auto& c) {
+        return c.start == 2 && c.end == 4 && c.label == "hE";
+      });
+  ASSERT_NE(choices.end(), selected);
+  EXPECT_EQ("he", selected->display_code);
+  EXPECT_EQ("'hE'", selected->replacement);
+  auto candidates = Query(*engine, "wo" + selected->replacement);
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("我和", candidates.front()->text());
+  EXPECT_FALSE(Contains(candidates, "我hE"));
+  EXPECT_TRUE(Contains(Query(*engine, "wo'HE'"), "我HE"));
+  EXPECT_TRUE(Contains(Query(*engine, "wo'hE/'"), "我hE"));
+}
+
 TEST_F(RimeEnglishCompositionTest, CanOfferAmbiguousLowercaseReading) {
   auto config = ReadConfig();
   ASSERT_TRUE(

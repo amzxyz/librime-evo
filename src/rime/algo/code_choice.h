@@ -3,6 +3,7 @@
 #ifndef RIME_CODE_CHOICE_H_
 #define RIME_CODE_CHOICE_H_
 
+#include <string_view>
 #include <rime/common.h>
 
 namespace rime {
@@ -33,6 +34,15 @@ struct CodeChoiceGraph {
   vector<CodeChoiceDetail> choices;
   vector<CodeChoiceRelation> relations;
 };
+
+class Projection;
+using CodeChoiceReadings = vector<vector<string>>;
+
+void SelectFinalCodeChoices(
+    CodeChoiceGraph& graph,
+    std::string_view input,
+    Projection* format,
+    const function<const CodeChoiceReadings&(const string&)>& readings);
 
 // Translators can opt into details while retaining the original choice API.
 class CodeChoiceDetailsProvider {

@@ -62,7 +62,8 @@ class EnglishWordLookup {
                     bool mixed,
                     const hash_set<string>& blacklist,
                     UserDictionary* user_dict = nullptr,
-                    bool complete_last_word = false);
+                    bool complete_last_word = false,
+                    Dictionary* script_dictionary = nullptr);
   const vector<EnglishSpan>& At(size_t start);
   bool ConflictsWithBinding(size_t begin, size_t end) const;
   an<DictEntry> CompleteAt(size_t start, size_t previous_words);
@@ -79,6 +80,7 @@ class EnglishWordLookup {
   const hash_set<string>& blacklist_;
   UserDictionary* user_dict_;
   string lowercase_;
+  vector<bool> reserved_spelling_bytes_;
   std::optional<SyllableGraph> letter_graph_;
   vector<std::optional<vector<EnglishWord>>> words_;
   vector<std::optional<vector<EnglishSpan>>> spans_;

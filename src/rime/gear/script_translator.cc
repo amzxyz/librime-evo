@@ -591,7 +591,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
           lookup.emplace(*english->dict(), input, delimiters_,
                          std::max(1, max_homophones_), true,
                          english->blacklist(), english->UserWords(input),
-                         english->enable_completion());
+                         english->enable_completion(), dict_.get());
         }
         auto sentences = result->ComposeMixedSentences(
             *dict_, user_dict_available ? user_dict_.get() : nullptr,

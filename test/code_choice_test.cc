@@ -137,19 +137,19 @@ use_preset_vocabulary: false
     ASSERT_TRUE(api->set_input(session_id, "28"));
     RimeCodeChoiceGraph graph{};
     ASSERT_TRUE(api->get_code_choice_graph(session_id, 0, &graph));
-    bool found_alias = false;
-    for (size_t i = 0; i < graph.num_relations; ++i) {
-      const auto& relation = graph.relations[i];
-      const auto& parent = graph.nodes[relation.parent].detail.choice;
-      const auto& child = graph.nodes[relation.child].detail;
-      if (string(parent.label) == "bU" && string(child.choice.label) == "bU0") {
-        EXPECT_EQ(nullptr, child.display_code);
-        EXPECT_STREQ("bù", relation.display_code);
-        found_alias = true;
-      }
+    EXPECT_EQ(0u, graph.num_relations);
+    map<string, string> aliases;
+    for (size_t i = 0; i < graph.num_nodes; ++i) {
+      const auto& node = graph.nodes[i];
+      EXPECT_TRUE(node.primary);
+      aliases.emplace(node.detail.choice.label,
+                      node.detail.display_code ? node.detail.display_code : "");
     }
     api->free_code_choice_graph(&graph);
-    EXPECT_TRUE(found_alias);
+    EXPECT_EQ(3u, aliases.size());
+    EXPECT_EQ("bù", aliases["bU0"]);
+    EXPECT_EQ("bū", aliases["bU7"]);
+    EXPECT_EQ("bi", aliases["bi"]);
     ASSERT_TRUE(api->get_code_choice_details(session_id, &layer, &count));
     ASSERT_EQ(2u, count);
     EXPECT_STREQ("bU", layer[0].choice.label);
@@ -341,7 +341,7 @@ use_preset_vocabulary: false
     std::filesystem::remove(string(kSchema) + suffix);
 }
 
-TEST(CodeChoiceTest, PositionAndRefinementsDependOnlyOnCurrentInput) {
+TEST(CodeChoiceTest, FinalChoicesDependOnlyOnCurrentInputAndPosition) {
   constexpr auto kSchema = "choice_sequence_test";
   const path schema_path("choice_sequence_test.schema.yaml");
   std::ofstream(schema_path.c_str()) << R"YAML(schema:
@@ -409,35 +409,21 @@ use_preset_vocabulary: false
         return i;
     return graph.num_nodes;
   };
-  auto related = [&](size_t parent, size_t child) {
-    for (size_t i = 0; i < graph.num_relations; ++i)
-      if (graph.relations[i].parent == parent &&
-          graph.relations[i].child == child)
-        return true;
-    return false;
-  };
   ASSERT_TRUE(api->set_input_with_caret(session, "533", 3));
   ASSERT_TRUE(query(0));
-  const auto m = node("m");
   const auto mang = node("mang");
   const auto nang = node("nang");
-  ASSERT_LT(m, graph.num_nodes);
   ASSERT_LT(mang, graph.num_nodes);
   ASSERT_LT(nang, graph.num_nodes);
-  EXPECT_TRUE(graph.nodes[m].primary);
-  EXPECT_FALSE(graph.nodes[mang].primary);
-  EXPECT_TRUE(related(m, mang));
-  EXPECT_FALSE(related(m, nang));
-  const string first = graph.nodes[m].detail.choice.replacement;
+  EXPECT_EQ(graph.num_nodes, node("m"));
+  EXPECT_EQ(0u, graph.num_relations);
+  EXPECT_TRUE(graph.nodes[mang].primary);
+  EXPECT_TRUE(graph.nodes[nang].primary);
   const string full = graph.nodes[mang].detail.choice.replacement;
-  EXPECT_EQ("m'", first);
   EXPECT_EQ("mang'", full);
   EXPECT_EQ(0u, graph.nodes[mang].detail.choice.start);
   EXPECT_EQ(1u, graph.nodes[mang].detail.choice.end);
 
-  // Both replacements were available before the first edit.
-  ASSERT_TRUE(
-      api->set_input_with_caret(session, (first + "33").c_str(), first.size()));
   ASSERT_TRUE(
       api->set_input_with_caret(session, (full + "33").c_str(), full.size()));
   EXPECT_STREQ("mang'33", api->get_input(session));

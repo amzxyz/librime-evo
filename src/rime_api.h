@@ -751,9 +751,8 @@ typedef struct RIME_FLAVORED(rime_api_t) {
                                      Bool,
                                      RimeCodeChoiceDetail**,
                                      size_t*);
-  //! First selectable position at or after from (raw UTF-8 byte offset).
-  //! Nodes and relations belong to this snapshot; release with
-  //! free_code_choice_graph.
+  //! Final choices at the first selectable position at or after from
+  //! (raw UTF-8 byte offset). Release the snapshot with free_code_choice_graph.
   Bool (*get_code_choice_graph)(RimeSessionId,
                                 size_t from,
                                 RimeCodeChoiceGraph* graph);

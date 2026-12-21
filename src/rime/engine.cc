@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 #include <boost/scope_exit.hpp>
+#include <rime/algo/algebra.h>
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/context.h>
@@ -128,13 +129,14 @@ class ConcreteEngine : public Engine {
   bool PrepareCodeChoiceLayers();
   bool HasCodeChoice(size_t start, size_t end, const string& replacement);
   const CodeChoiceGraph& CurrentCodeChoices(size_t from = 0,
-                                            bool with_relations = false);
+                                            bool final_only = false);
   bool SelectConfiguredSwitch(const string& option, bool value);
   bool SelectConfiguredSetting(const string& group, vector<string> values);
 
  protected:
   bool ProcessKey(const KeyEvent& key_event, bool synthetic);
   void InitializeComponents();
+  void ReadSchemaConfig(Config* config);
   void InitializeOptions();
   void RefreshOptionComponents(Context* ctx, bool recompose = false);
   void NotifyOption(Context* ctx, const string& option);
@@ -176,8 +178,9 @@ class ConcreteEngine : public Engine {
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
   size_t code_choice_offset_ = 0;
-  bool has_code_choice_relations_ = false;
+  bool code_choices_are_final_ = false;
   CodeChoiceGraph code_choice_graph_;
+  std::optional<Projection> code_choice_format_;
 
   vector<ComponentEntry<Processor>> processors_;
   vector<ComponentEntry<Segmentor>> segmentors_;
@@ -455,8 +458,6 @@ bool ConcreteEngine::HasCodeChoice(size_t start,
 }
 
 namespace {
-using TranslatorSpellings = vector<vector<string>>;
-
 struct PreferredChoice {
   size_t start = 0;
   size_t end = 0;
@@ -479,8 +480,8 @@ PreferredChoice GetPreferredChoice(const Segment& segment, size_t start) {
   return {};
 }
 
-bool IsRefinement(const TranslatorSpellings& broad,
-                  const TranslatorSpellings& narrow,
+bool IsRefinement(const CodeChoiceReadings& broad,
+                  const CodeChoiceReadings& narrow,
                   bool allow_equivalent = false) {
   bool strict = false;
   bool has_target = false;
@@ -501,7 +502,7 @@ class ChoiceReadings {
 
   void Clear() { cache_.clear(); }
 
-  const TranslatorSpellings& operator()(const string& code) {
+  const CodeChoiceReadings& operator()(const string& code) {
     auto [it, inserted] = cache_.try_emplace(code);
     if (inserted) {
       it->second.reserve(providers_.size());
@@ -513,7 +514,7 @@ class ChoiceReadings {
 
  private:
   const vector<CodeChoiceDetailsProvider*>& providers_;
-  map<string, TranslatorSpellings> cache_;
+  map<string, CodeChoiceReadings> cache_;
 };
 
 void ReconcileCodeChoices(const string& input,
@@ -669,7 +670,7 @@ void LinkCodeChoices(const vector<CodeChoiceDetailsProvider*>& providers,
 }  // namespace
 
 const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
-                                                          bool with_relations) {
+                                                          bool final_only) {
   static const CodeChoiceGraph empty;
   const auto& input = context_->input();
   const size_t caret = context_->caret_pos();
@@ -677,7 +678,7 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
       from >= caret)
     return empty;
   if (code_choices_current_ && from == code_choice_offset_ &&
-      (!with_relations || has_code_choice_relations_))
+      final_only == code_choices_are_final_)
     return code_choice_graph_;
   // This method returns a reference to the engine's graph.
   SettingDispatch dispatch(*this, false);
@@ -709,7 +710,7 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
         else
           provider->GetCodeChoiceDetails(code, segment, &dictionary_choices);
         providers.push_back(provider);
-        if (with_relations && prism) {
+        if (final_only && prism) {
           for (size_t i = before; i < dictionary_choices.size(); ++i)
             dictionary_choices[i].dictionary_choice = true;
         }
@@ -783,10 +784,15 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
         choices.begin(), choices.end(),
         [](const auto& choice) { return choice.preferred && !choice.nested; });
   }
-  if (with_relations)
+  if (final_only) {
     LinkCodeChoices(providers, readings, &code_choice_graph_);
+    SelectFinalCodeChoices(
+        code_choice_graph_, input,
+        code_choice_format_ ? &*code_choice_format_ : nullptr,
+        std::ref(readings));
+  }
   code_choice_offset_ = from;
-  has_code_choice_relations_ = with_relations;
+  code_choices_are_final_ = final_only;
   code_choices_current_ = true;
   return code_choice_graph_;
 }
@@ -1467,8 +1473,7 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
     component_list_setting_reads_.at(type) = std::move(reads);
   try {
     if (DependsOnSetting(schema_setting_reads_, group))
-      schema_setting_reads_ =
-          config->TrackSettingReads([&] { schema_->FetchUsefulConfigItems(); });
+      ReadSchemaConfig(config);
     RefreshOptionComponents(context_.get(), recompose);
   } catch (const std::exception& e) {
     context_->ClearNonConfirmedComposition();
@@ -1477,6 +1482,19 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   }
   message_sink_("setting", group);
   return true;
+}
+
+void ConcreteEngine::ReadSchemaConfig(Config* config) {
+  schema_setting_reads_ = config->TrackSettingReads([&] {
+    schema_->FetchUsefulConfigItems();
+    code_choice_format_.reset();
+    if (auto rules = config->GetList("speller/code_choice_format");
+        rules && rules->size()) {
+      Projection format;
+      if (format.Load(rules))
+        code_choice_format_ = std::move(format);
+    }
+  });
 }
 
 void ConcreteEngine::InitializeComponents() {
@@ -1489,6 +1507,7 @@ void ConcreteEngine::InitializeComponents() {
   post_processors_.clear();
   component_list_setting_reads_.clear();
   schema_setting_reads_.reset();
+  code_choice_format_.reset();
   context_->ClearSettings();
   context_->ClearSchemaOptions(schema_switches_);
   schema_switches_.clear();
@@ -1505,8 +1524,7 @@ void ConcreteEngine::InitializeComponents() {
 
   InitializeRuntimeSettings();
   config->BindRuntimeSettings(context_.get());
-  schema_setting_reads_ =
-      config->TrackSettingReads([&] { schema_->FetchUsefulConfigItems(); });
+  ReadSchemaConfig(config);
   InitializeOptions();
 
   CreateComponentsFromList(this, config, "processor", processors_,

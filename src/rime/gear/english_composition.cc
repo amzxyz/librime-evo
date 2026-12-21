@@ -222,7 +222,8 @@ EnglishWordLookup::EnglishWordLookup(Dictionary& dictionary,
                                      bool mixed,
                                      const hash_set<string>& blacklist,
                                      UserDictionary* user_dict,
-                                     bool complete_last_word)
+                                     bool complete_last_word,
+                                     Dictionary* script_dictionary)
     : dictionary_(dictionary),
       input_(input),
       delimiters_(delimiters),
@@ -233,7 +234,34 @@ EnglishWordLookup::EnglishWordLookup(Dictionary& dictionary,
       lowercase_(LowercaseEnglish(input)),
       words_(input.size() + 1),
       spans_(input.size() + 1),
-      completions_(complete_last_word ? input.size() + 1 : 0) {}
+      completions_(complete_last_word ? input.size() + 1 : 0) {
+  if (!script_dictionary || lowercase_ == input ||
+      !script_dictionary->prism()->HasCodeChoices())
+    return;
+  // A closed spelling can use ASCII case to select a narrower reading of the
+  // shared code. In mixed composition that case belongs to the spelling.
+  const std::string_view lower(lowercase_);
+  for (size_t begin = SkipDelimiters(0); begin < input.size();) {
+    const size_t end = input.find_first_of(delimiters_, begin);
+    if (end == std::string_view::npos)
+      break;
+    const auto raw = input.substr(begin, end - begin);
+    const auto folded = lower.substr(begin, end - begin);
+    if (raw != folded && raw.back() != '/') {
+      prism::CodeChoiceLayer unprepared;
+      const auto* choices =
+          script_dictionary->QueryCodeChoiceLayer(folded, &unprepared);
+      if (choices &&
+          std::any_of(choices->begin(), choices->end(),
+                      [raw](const auto& item) { return item.code == raw; })) {
+        if (reserved_spelling_bytes_.empty())
+          reserved_spelling_bytes_.resize(words_.size());
+        std::fill_n(reserved_spelling_bytes_.begin() + begin, raw.size(), true);
+      }
+    }
+    begin = SkipDelimiters(end);
+  }
+}
 
 size_t EnglishWordLookup::SkipDelimiters(size_t pos) const {
   while (pos < input_.size() && delimiters_.find(input_[pos]) != string::npos)
@@ -247,6 +275,8 @@ const vector<EnglishWord>& EnglishWordLookup::WordsAt(size_t start) {
     return *cached;
   auto& words = cached.emplace();
   const size_t begin = SkipDelimiters(start);
+  if (!reserved_spelling_bytes_.empty() && reserved_spelling_bytes_[begin])
+    return words;
   auto rest = std::string_view(lowercase_).substr(begin);
   const size_t letters =
       std::find_if_not(rest.begin(), rest.end(), IsLower) - rest.begin();
