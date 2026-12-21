@@ -356,6 +356,27 @@ TEST_F(RimeEnglishCompositionTest, FixedCodesRespectEnglishWordBoundaries) {
   }
 }
 
+TEST_F(RimeEnglishCompositionTest, FixedCodeKeepsStrongerChineseSentence) {
+  auto config = std::make_unique<Config>();
+  ConfigureWordSources(config.get());
+  std::ofstream("composition_han.dict.yaml", std::ios::app)
+      << "测试报告\tce shi bao gao\t5000\n"
+      << "已经保存\tyi jing bao cun\t5000\n"
+      << "测试报\tce shi bao\t30\n"
+      << "经保存\tjing bao cun\t30\n";
+  std::ofstream("composition_fixed.dict.yaml", std::ios::app)
+      << "G1\tgaoyi\t1\n";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(
+      path{"composition_mixed_test.schema.yaml"}));
+
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  const auto candidates = Query(*engine, "ceshibaogaoyijingbaocun");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("测试报告已经保存", candidates[0]->text());
+  EXPECT_EQ("测试报G1经保存", candidates[1]->text());
+}
+
 TEST_F(RimeEnglishCompositionTest, ValidatesSourceNamesAndIndependentPrisms) {
   auto config = std::make_unique<Config>();
   ConfigureWordSources(config.get());

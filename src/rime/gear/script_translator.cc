@@ -75,16 +75,19 @@ struct EnglishRun {
     if (has_long_word && higher_score)
       return true;
     size_t word_end = sentence.start();
+    bool fixed_starts_with_single = false;
     for (size_t i = 0; i < sentence.size() && word_end < end; ++i) {
       const size_t word_begin = word_end;
       word_end += sentence.word_lengths()[i];
       if (word_end <= begin)
         continue;
-      // A cut inside an exact fixed code is weaker than its dictionary
-      // boundary. Intact Chinese phrases and attested sentences are protected.
-      if (fixed && word_end < end)
-        return true;
       const auto& word = sentence.components()[i];
+      if (fixed && word_end < end) {
+        if (higher_score)
+          return true;
+        if (word_begin == begin)
+          fixed_starts_with_single = IsSingleCharacter(word);
+      }
       if (higher_score && IsSingleCharacter(word))
         return true;
       if (word.code.size() < 2 || word.abbreviated_auxiliary ||
@@ -112,7 +115,9 @@ struct EnglishRun {
           return true;
       }
     }
-    return false;
+    // An exact fixed term can replace an aligned reading that starts with a
+    // standalone character. Crossing a stronger word boundary needs evidence.
+    return fixed_starts_with_single && word_end == end;
   }
 
   bool CoversLoosePair(const Sentence& sentence) const {
