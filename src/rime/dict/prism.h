@@ -90,6 +90,7 @@ struct CodeChoiceLayerEntry {
   CodeChoiceDisplay display;
   bool nested;
   bool confirmation = false;
+  bool abbreviated = false;
 };
 
 using CodeChoiceLayer = vector<CodeChoiceLayerEntry>;

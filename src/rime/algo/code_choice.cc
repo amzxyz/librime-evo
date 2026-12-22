@@ -31,6 +31,7 @@ void MergeFormattedChoices(const vector<CodeChoiceDetail>& choices,
                            std::string_view input,
                            Projection& format,
                            const ReadingLookup& readings,
+                           const vector<bool>& reachable,
                            vector<size_t>& selected,
                            vector<string>& labels,
                            vector<CodeChoiceDetail>& confirmations) {
@@ -41,7 +42,7 @@ void MergeFormattedChoices(const vector<CodeChoiceDetail>& choices,
   labels.resize(choices.size());
   for (size_t i = 0; i < choices.size(); ++i) {
     const auto& choice = choices[i];
-    if (!choice.dictionary_choice)
+    if (!reachable[i] || !choice.dictionary_choice)
       continue;
     const auto replacement = std::string_view(choice.replacement);
     const auto at = replacement.find(choice.label);
@@ -130,25 +131,48 @@ void SelectFinalCodeChoices(CodeChoiceGraph& graph,
   if (graph.choices.empty() || (!format && graph.relations.empty()))
     return;
   const size_t count = graph.choices.size();
-  vector<size_t> selected(count);
+  vector<vector<const CodeChoiceRelation*>> children(count);
+  vector<bool> reachable(count, true);
+  for (const auto& relation : graph.relations) {
+    children[relation.parent].push_back(&relation);
+    reachable[relation.child] = false;
+  }
+
+  vector<size_t> pending;
+  pending.reserve(count);
   for (size_t i = 0; i < count; ++i)
-    selected[i] = i;
+    if (reachable[i])
+      pending.push_back(i);
+  vector<size_t> selected(count, kNoChoice);
   vector<std::string_view> aliases(count);
   vector<bool> ambiguous_aliases(count);
-  for (const auto& relation : graph.relations) {
-    selected[relation.parent] = kNoChoice;
-    if (relation.display_code.empty())
+  for (size_t i = 0; i < pending.size(); ++i) {
+    const size_t index = pending[i];
+    // Keep explicit abbreviations as choices, without offering all the
+    // syllables they can stand for.
+    if (graph.choices[index].abbreviated || children[index].empty()) {
+      selected[index] = index;
       continue;
-    auto& alias = aliases[relation.child];
-    if (!alias.empty() && alias != relation.display_code)
-      ambiguous_aliases[relation.child] = true;
-    alias = relation.display_code;
+    }
+    for (const auto* relation : children[index]) {
+      const auto child = relation->child;
+      if (!reachable[child]) {
+        reachable[child] = true;
+        pending.push_back(child);
+      }
+      if (relation->display_code.empty())
+        continue;
+      auto& alias = aliases[child];
+      if (!alias.empty() && alias != relation->display_code)
+        ambiguous_aliases[child] = true;
+      alias = relation->display_code;
+    }
   }
   vector<string> labels;
   vector<CodeChoiceDetail> confirmations;
   if (format)
-    MergeFormattedChoices(graph.choices, input, *format, readings, selected,
-                          labels, confirmations);
+    MergeFormattedChoices(graph.choices, input, *format, readings, reachable,
+                          selected, labels, confirmations);
 
   vector<CodeChoiceDetail> result;
   result.reserve(graph.choices.size());

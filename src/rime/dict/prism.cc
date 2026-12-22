@@ -620,20 +620,42 @@ bool Prism::Build(const Syllabary& syllabary,
   return true;
 }
 
-vector<SyllableId> Prism::ExactSpellingSyllables(
+namespace {
+
+struct CodeChoiceSpellings {
+  vector<SyllableId> syllables;
+  bool abbreviated = false;
+};
+
+CodeChoiceSpellings CollectCodeChoiceSpellings(
+    Prism& prism,
     SyllableId id,
     uint32_t enabled_fuzzy,
     const prism::SpellingView* view) {
-  vector<SyllableId> syllables;
-  for (auto it = QuerySpelling(id, enabled_fuzzy, view); !it.exhausted();
+  CodeChoiceSpellings result;
+  auto& syllables = result.syllables;
+  for (auto it = prism.QuerySpelling(id, enabled_fuzzy, view); !it.exhausted();
        it.Next()) {
-    if (!it.properties().is_correction)
-      syllables.push_back(it.syllable_id());
+    const auto properties = it.properties();
+    if (properties.is_correction)
+      continue;
+    syllables.push_back(it.syllable_id());
+    result.abbreviated |=
+        properties.type == kWeakSpelling || properties.type == kAbbreviation;
   }
   std::sort(syllables.begin(), syllables.end());
   syllables.erase(std::unique(syllables.begin(), syllables.end()),
                   syllables.end());
-  return syllables;
+  return result;
+}
+
+}  // namespace
+
+vector<SyllableId> Prism::ExactSpellingSyllables(
+    SyllableId id,
+    uint32_t enabled_fuzzy,
+    const prism::SpellingView* view) {
+  return CollectCodeChoiceSpellings(*this, id, enabled_fuzzy, view).syllables;
 }
 
 string prism::CodeChoiceDisplay::Resolve(std::string_view source) const {
@@ -669,7 +691,8 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
     int id = -1;
     if (!GetValue(code, &id))
       continue;
-    auto syllables = ExactSpellingSyllables(id, enabled_fuzzy, view);
+    auto target = CollectCodeChoiceSpellings(*this, id, enabled_fuzzy, view);
+    auto& syllables = target.syllables;
     const bool confirmation =
         !source.empty() && syllables == source &&
         (!enabled_fuzzy || ExactSpellingSyllables(spelling_id, 0, nullptr) ==
@@ -682,7 +705,8 @@ prism::CodeChoiceLayer Prism::BuildCodeChoiceLayer(
       if (syllables.size() == 2)
         display.second = SyllableView(syllables.back());
     }
-    layer.push_back({string(code), display, false, confirmation});
+    layer.push_back(
+        {string(code), display, false, confirmation, target.abbreviated});
     if (enabled_fuzzy) {
       effective_sets.push_back(std::move(syllables));
     } else {

@@ -766,6 +766,7 @@ const CodeChoiceGraph& ConcreteEngine::CurrentCodeChoices(size_t from,
         previous.confirmation |= it->confirmation;
         previous.preferred |= it->preferred;
         previous.dictionary_choice |= it->dictionary_choice;
+        previous.abbreviated |= it->abbreviated;
       } else {
         if (unique_end != it)
           *unique_end = std::move(*it);

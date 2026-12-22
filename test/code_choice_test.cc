@@ -341,6 +341,97 @@ use_preset_vocabulary: false
     std::filesystem::remove(string(kSchema) + suffix);
 }
 
+TEST(CodeChoiceTest, FinalChoicesPreserveExplicitAbbreviations) {
+  constexpr auto kSchema = "choice_abbreviation_test";
+  const path schema_path("choice_abbreviation_test.schema.yaml");
+  std::ofstream(schema_path.c_str()) << R"YAML(schema:
+  schema_id: choice_abbreviation_test
+  name: Code choice abbreviations
+engine:
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  delimiter: "'"
+  code_choice_format:
+    - xlit/āáǎà/aaaa/
+translator:
+  dictionary: choice_abbreviation_test
+  user_dict_mode: off
+build:
+  $choice_abbreviation_test:
+    type: dictionary
+    prism:
+      - derive/^(mi|ni)$/64/shared_key/
+      - weak/^([mo]).+$/$1/
+      - abbrev/^(n).+$/$1/
+      - derive/^[mno]$/6/shared_key/
+      - derive/^(ma|de)$/md/
+      - derive/^(ma|mi|de)$/7/shared_key/
+      - derive/^(de|e)$/4/shared_key/
+)YAML";
+  std::ofstream("choice_abbreviation_test.dict.yaml") << R"DICT(---
+name: choice_abbreviation_test
+version: "1.0"
+use_preset_vocabulary: false
+...
+妈	ma	100
+米	mi	100
+拿	na	100
+你	ni	100
+哦	o	100
+欧	ou	100
+的	de	100
+额	e	100
+)DICT";
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+  auto* api = rime_get_api();
+  const auto session = api->create_session();
+  ASSERT_NE(0u, session);
+  ASSERT_TRUE(api->select_schema(session, kSchema));
+  api->set_option(session, "ascii_mode", False);
+
+  using Choice = pair<string, size_t>;
+  auto choices = [&](size_t from) {
+    RimeCodeChoiceGraph graph{};
+    vector<Choice> result;
+    EXPECT_TRUE(api->get_code_choice_graph(session, from, &graph));
+    EXPECT_EQ(0u, graph.num_relations);
+    for (size_t i = 0; i < graph.num_nodes; ++i) {
+      const auto& node = graph.nodes[i];
+      EXPECT_TRUE(node.primary);
+      EXPECT_EQ(from, node.detail.choice.start);
+      result.emplace_back(node.detail.choice.label, node.detail.choice.end);
+    }
+    api->free_code_choice_graph(&graph);
+    return result;
+  };
+  const vector<Choice> single_key = {{"m", 1}, {"n", 1}, {"o", 1}};
+  const vector<Choice> two_keys = {
+      {"mi", 2}, {"ni", 2}, {"m", 1}, {"n", 1}, {"o", 1}};
+  for (bool prepare : {false, true}) {
+    if (prepare)
+      ASSERT_TRUE(api->prepare_code_choice_layers(session));
+    ASSERT_TRUE(api->set_input(session, "6"));
+    EXPECT_EQ(single_key, choices(0));
+    ASSERT_TRUE(api->set_input(session, "64"));
+    EXPECT_EQ(two_keys, choices(0));
+  }
+
+  ASSERT_TRUE(api->select_code_choice(session, 0, 1, "n'"));
+  EXPECT_STREQ("n'4", api->get_input(session));
+  EXPECT_EQ((vector<Choice>{{"de", 3}, {"e", 3}}), choices(2));
+  // A complete spelling can still expose a reading shared with a short code.
+  ASSERT_TRUE(api->set_input(session, "7"));
+  EXPECT_EQ((vector<Choice>{{"de", 1}, {"m", 1}, {"ma", 1}}), choices(0));
+
+  api->destroy_session(session);
+  for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
+                             ".table.bin", ".reverse.bin"}) {
+    std::filesystem::remove(string(kSchema) + suffix);
+  }
+}
+
 TEST(CodeChoiceTest, FinalChoicesDependOnlyOnCurrentInputAndPosition) {
   constexpr auto kSchema = "choice_sequence_test";
   const path schema_path("choice_sequence_test.schema.yaml");

@@ -369,12 +369,14 @@ void TableTranslator::GetCodeChoiceDetails(const string& input,
   prism::CodeChoiceLayer unprepared;
   if (const auto* layer = dict_->QueryCodeChoiceLayer(code, &unprepared)) {
     for (const auto& item : *layer) {
-      result->push_back(
-          {{segment.start, segment.start + code.size(), item.code, item.code},
-           item.display.Resolve(code),
-           item.nested,
-           false,
-           item.confirmation});
+      CodeChoiceDetail choice{
+          {segment.start, segment.start + code.size(), item.code, item.code},
+          item.display.Resolve(code),
+          item.nested,
+          false,
+          item.confirmation};
+      choice.abbreviated = item.abbreviated;
+      result->push_back(std::move(choice));
     }
   }
 }

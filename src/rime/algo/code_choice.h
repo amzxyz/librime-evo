@@ -22,6 +22,7 @@ struct CodeChoiceDetail : CodeChoice {
   bool confirmation = false;
   bool preferred = false;
   bool dictionary_choice = false;
+  bool abbreviated = false;
 };
 
 struct CodeChoiceRelation {
