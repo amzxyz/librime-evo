@@ -122,6 +122,34 @@ void MergeFormattedChoices(const vector<CodeChoiceDetail>& choices,
   }
 }
 
+void FormatFallbackLabels(vector<CodeChoiceDetail>& choices,
+                          Projection& format) {
+  vector<pair<size_t, string>> updates;
+  for (size_t i = 0; i < choices.size(); ++i) {
+    const auto& choice = choices[i];
+    if (!choice.dictionary_choice ||
+        (!choice.display_code.empty() && choice.display_code != choice.label))
+      continue;
+    string label = choice.label;
+    if (format.Apply(&label) && !label.empty() && label != choice.label)
+      updates.emplace_back(i, std::move(label));
+  }
+  if (updates.empty())
+    return;
+
+  // Fallback labels are only for display. Keep existing labels if the
+  // projection would make two selectable edits look the same.
+  map<string, size_t> occurrences;
+  for (const auto& choice : choices)
+    ++occurrences[choice.display_code.empty() ? choice.label
+                                              : choice.display_code];
+  for (const auto& update : updates)
+    ++occurrences[update.second];
+  for (auto& [index, label] : updates)
+    if (occurrences.at(label) == 1)
+      choices[index].display_code = std::move(label);
+}
+
 }  // namespace
 
 void SelectFinalCodeChoices(CodeChoiceGraph& graph,
@@ -191,6 +219,8 @@ void SelectFinalCodeChoices(CodeChoiceGraph& graph,
     choice.nested = false;
     result.push_back(std::move(choice));
   }
+  if (format)
+    FormatFallbackLabels(result, *format);
   std::stable_partition(result.begin(), result.end(), [](const auto& choice) {
     return choice.preferred && !choice.additional_prefix;
   });

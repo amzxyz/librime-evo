@@ -351,10 +351,11 @@ engine:
   segmentors: [abc_segmentor]
   translators: [script_translator]
 speller:
-  alphabet: "abcdefghijklmnopqrstuvwxyz0123456789"
+  alphabet: "abcdefghijklmnopqrstuvwxyzX0123456789"
   delimiter: "'"
   code_choice_format:
     - xlit/āáǎà/aaaa/
+    - 'xform/^([A-Z])$/\L$1/'
 translator:
   dictionary: choice_abbreviation_test
   user_dict_mode: off
@@ -369,6 +370,11 @@ build:
       - derive/^(ma|de)$/md/
       - derive/^(ma|mi|de)$/7/shared_key/
       - derive/^(de|e)$/4/shared_key/
+      - weak/^x[a-z]+$/X/
+      - weak/^c[a-z]+$/c/
+      - weak/^s[a-z]+$/x/
+      - derive/^[Xc]$/2/shared_key/
+      - derive/^[Xx]$/3/shared_key/
 )YAML";
   std::ofstream("choice_abbreviation_test.dict.yaml") << R"DICT(---
 name: choice_abbreviation_test
@@ -383,6 +389,12 @@ use_preset_vocabulary: false
 欧	ou	100
 的	de	100
 额	e	100
+下	xia	100
+乡	xiang	100
+草	cao	100
+猜	cai	100
+随	sui	100
+苏	su	100
 )DICT";
   ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
   auto* api = rime_get_api();
@@ -425,6 +437,32 @@ use_preset_vocabulary: false
   // A complete spelling can still expose a reading shared with a short code.
   ASSERT_TRUE(api->set_input(session, "7"));
   EXPECT_EQ((vector<Choice>{{"de", 1}, {"m", 1}, {"ma", 1}}), choices(0));
+
+  for (const string input : {"24", "34"}) {
+    SCOPED_TRACE(input);
+    ASSERT_TRUE(api->set_input(session, input.c_str()));
+    RimeCodeChoiceGraph graph{};
+    ASSERT_TRUE(api->get_code_choice_graph(session, 0, &graph));
+    ASSERT_EQ(2u, graph.num_nodes);
+    const auto& upper = graph.nodes[0].detail;
+    EXPECT_STREQ("X", upper.choice.label);
+    EXPECT_EQ(1u, upper.choice.end);
+    EXPECT_STREQ("X'", upper.choice.replacement);
+    EXPECT_STREQ(input == "24" ? "x" : "X",
+                 upper.display_code ? upper.display_code : upper.choice.label);
+    const auto& lower = graph.nodes[1].detail;
+    EXPECT_STREQ(input == "24" ? "c" : "x",
+                 lower.display_code ? lower.display_code : lower.choice.label);
+    EXPECT_STREQ(input == "24" ? "c'" : "x'", lower.choice.replacement);
+    ASSERT_TRUE(api->select_code_choice(session, upper.choice.start,
+                                        upper.choice.end,
+                                        upper.choice.replacement));
+    EXPECT_STREQ("X'4", api->get_input(session));
+    api->free_code_choice_graph(&graph);
+  }
+  ASSERT_TRUE(api->set_input(session, "34"));
+  ASSERT_TRUE(api->select_code_choice(session, 0, 1, "x'"));
+  EXPECT_STREQ("x'4", api->get_input(session));
 
   api->destroy_session(session);
   for (const char* suffix : {".schema.yaml", ".dict.yaml", ".prism.bin",
