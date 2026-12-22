@@ -410,8 +410,9 @@ use_preset_vocabulary: false
   const vector<Choice> two_keys = {
       {"mi", 2}, {"ni", 2}, {"m", 1}, {"n", 1}, {"o", 1}};
   for (bool prepare : {false, true}) {
-    if (prepare)
+    if (prepare) {
       ASSERT_TRUE(api->prepare_code_choice_layers(session));
+    }
     ASSERT_TRUE(api->set_input(session, "6"));
     EXPECT_EQ(single_key, choices(0));
     ASSERT_TRUE(api->set_input(session, "64"));
