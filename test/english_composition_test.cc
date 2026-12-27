@@ -202,7 +202,7 @@ build:
         << "吗\tma\t10\n好\thk\t500\n好吗\thk ma\t500\n呢\tne\t100\n"
         << "号码\thk ma\t1000\n求好\tqq hk\t500\n入门\tru men\t1000\n";
     std::ofstream("composition_latin.dict.yaml", std::ios::app)
-        << "QQ\tqq\t100\niPhone\tiphone\t500\nrum\trum\t10\n";
+        << "QQ\tqq\t100\niPhone\tiphone\t500\nrum\trum\t10\nfcitx\tfcitx\t2\n";
     std::ofstream("composition_fixed.dict.yaml") << R"YAML(---
 name: composition_fixed
 version: "1"
@@ -214,6 +214,7 @@ C语言	cyuyan	500
 我用IP	woyongip	100
 iPhone 18 Pro	iphone	100
 鄂N	en	10
+fcitx5	fcitx5	100
 )YAML";
     std::ofstream("composition_mixed_test.schema.yaml", std::ios::app)
         << R"YAML(  $composition_fixed:
@@ -222,6 +223,7 @@ iPhone 18 Pro	iphone	100
       $pinyin: []
       $double:
         - xform/hao/hk/
+        - derive/^fcitx5$/fcitx6/
 latin:
   dictionary: $composition_latin
   prism: $mixed_letters
@@ -334,6 +336,45 @@ TEST_F(RimeEnglishCompositionTest, BindsLetterAndWholeCodesByDictionaryType) {
   EXPECT_EQ("user_phrase_auto", candidates.front()->type());
   candidates = Query(*engine, "qqhkma");
   ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("mixed_phrase", candidates.front()->type());
+}
+
+TEST_F(RimeEnglishCompositionTest, CompletesFixedSourcesOnlyWhenEnabled) {
+  auto config = std::make_unique<Config>();
+  ConfigureWordSources(config.get());
+  ASSERT_TRUE(config->SetDouble("fixed/initial_quality", 100.));
+  auto defaults = std::make_unique<Config>();
+  ASSERT_TRUE(defaults->SetItem("", config->GetItem("")));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", defaults.release()));
+  engine->context()->set_option("english", true);
+  EXPECT_FALSE(Contains(Query(*engine, "fcitx"), "fcitx5"));
+  const auto original = Query(*engine, "qqhk");
+  ASSERT_FALSE(original.empty());
+  const string original_first = original.front()->text();
+
+  ASSERT_TRUE(config->SetBool("fixed/enable_completion", true));
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+  auto candidates = Query(*engine, "fcitx");
+  ASSERT_GE(candidates.size(), 2);
+  EXPECT_EQ("fcitx", candidates[0]->text());
+  EXPECT_EQ("fcitx5", candidates[1]->text());
+  EXPECT_EQ("mixed_completion", candidates[1]->type());
+  EXPECT_EQ(5, candidates[1]->end());
+  EXPECT_EQ(1,
+            std::count_if(candidates.begin(), candidates.end(),
+                          [](const auto& c) { return c->text() == "fcitx5"; }));
+
+  EXPECT_FALSE(Contains(Query(*engine, "fcitx'"), "fcitx5"));
+  EXPECT_FALSE(Contains(Query(*engine, "fcitxkaifa"), "fcitx5开发"));
+  candidates = Query(*engine, "qqhk");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ(original_first, candidates.front()->text());
+  EXPECT_TRUE(Contains(candidates, "QQ号码"));
+  candidates = Query(*engine, "qqhkma");
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ("QQ号码", candidates.front()->text());
   EXPECT_EQ("mixed_phrase", candidates.front()->type());
 }
 

@@ -492,10 +492,11 @@ an<Translation> ScriptTranslator::Query(const string& input,
       (!corrector_ || dynamic_cast<NearSearchCorrector*>(corrector_.get()));
   auto* legacy_corrector = use_key_correction ? nullptr : corrector_.get();
   size_t end_of_input = suffix ? segment.end : context->input().length();
+  const bool at_input_end =
+      segment.end == end_of_input && context->caret_pos() == end_of_input;
   const bool use_window = max_sentences_ && !suffix && !legacy_corrector &&
                           direct_aux_mode == DirectAuxMode::kOff &&
-                          segment.end == end_of_input &&
-                          context->caret_pos() == end_of_input;
+                          at_input_end;
   if (!use_window) {
     sentence_window_.reset();
   } else if (!sentence_window_ || sentence_window_->start != segment.start) {
@@ -508,8 +509,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
       std::move(auxiliary_suffix), charset);
   const bool try_key_edits =
       use_key_correction && input.size() >= 2 && !suffix &&
-      segment.start + input.size() == segment.end &&
-      segment.end == end_of_input && context->caret_pos() == end_of_input;
+      segment.start + input.size() == segment.end && at_input_end;
   if (try_key_edits && use_direct_char_aux)
     result->CacheAuxiliaryMatches();
   an<Translation> ordinary;
@@ -713,6 +713,8 @@ an<Translation> ScriptTranslator::Query(const string& input,
       return candidates;
     candidates = merge_sources(std::move(candidates), english, fixed);
     candidates = fixed.MergeWholeWords(std::move(candidates), segment.start);
+    if (at_input_end)
+      candidates = fixed.MergeCompletions(std::move(candidates), segment.start);
     return english ? english->ApplySpacing(std::move(candidates), input,
                                            segment.start)
                    : candidates;

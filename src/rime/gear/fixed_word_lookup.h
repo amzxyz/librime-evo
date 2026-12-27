@@ -43,6 +43,7 @@ class FixedWordLookup {
   bool empty() const { return sources_.empty(); }
   const vector<FixedWord>& At(size_t start);
   an<Translation> MergeWholeWords(an<Translation> candidates, size_t start);
+  an<Translation> MergeCompletions(an<Translation> candidates, size_t start);
 
  private:
   struct Source {

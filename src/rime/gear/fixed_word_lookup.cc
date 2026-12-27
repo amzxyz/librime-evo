@@ -13,7 +13,12 @@ namespace rime {
 FixedWordSource::FixedWordSource(const Ticket& ticket,
                                  the<Dictionary> dictionary)
     : TranslatorOptions(ticket), dictionary_(std::move(dictionary)) {
-  ticket.schema->config()->GetString(ticket.name_space + "/option", &option_);
+  auto* config = ticket.schema->config();
+  config->GetString(ticket.name_space + "/option", &option_);
+  // Fixed sources keep their exact-only behavior unless completion is enabled.
+  enable_completion_ = false;
+  config->GetBool(ticket.name_space + "/enable_completion",
+                  &enable_completion_);
 }
 
 bool FixedWordSource::AppliesTo(const Context* context,
@@ -95,6 +100,39 @@ class FixedPhrases : public FifoTranslation {
   }
 };
 
+class FixedCompletions : public FifoTranslation {
+ public:
+  int Compare(an<Translation> other, const CandidateList& previous) override {
+    const auto completion = Peek();
+    const auto head = other ? other->Peek() : nullptr;
+    // A completion should follow a complete reading of the same input.
+    if (completion && head && completion->start() == head->start() &&
+        completion->end() == head->end() && head->type() != "completion" &&
+        head->type() != "english_completion") {
+      return 1;
+    }
+    return Translation::Compare(other, previous);
+  }
+};
+
+template <class FixedTranslation>
+an<Translation> MergeFixedCandidates(an<Translation> candidates,
+                                     CandidateList matches) {
+  if (matches.empty())
+    return candidates;
+  std::stable_sort(
+      matches.begin(), matches.end(),
+      [](const auto& a, const auto& b) { return a->quality() > b->quality(); });
+  auto fixed = New<FixedTranslation>();
+  for (auto& match : matches)
+    fixed->Append(std::move(match));
+  static const CandidateList empty;
+  auto merged = New<MergedTranslation>(empty);
+  *merged += fixed;
+  *merged += std::move(candidates);
+  return New<DistinctTranslation>(merged);
+}
+
 }  // namespace
 
 an<Translation> FixedWordLookup::MergeWholeWords(an<Translation> candidates,
@@ -108,19 +146,43 @@ an<Translation> FixedWordLookup::MergeWholeWords(an<Translation> candidates,
     phrase->set_quality(word.initial_quality + std::exp(word.entry->weight));
     matches.push_back(std::move(phrase));
   }
-  if (matches.empty())
+  return MergeFixedCandidates<FixedPhrases>(std::move(candidates),
+                                            std::move(matches));
+}
+
+an<Translation> FixedWordLookup::MergeCompletions(an<Translation> candidates,
+                                                  size_t start) {
+  // A delimiter closes the fixed spelling. Only direct candidates may complete
+  // it while typing; At() continues to supply complete words to composition.
+  if (input_.empty() || input_.find_first_of(delimiters_) != string::npos)
     return candidates;
-  std::stable_sort(
-      matches.begin(), matches.end(),
-      [](const auto& a, const auto& b) { return a->quality() > b->quality(); });
-  auto phrases = New<FixedPhrases>();
-  for (auto& match : matches)
-    phrases->Append(std::move(match));
-  static const CandidateList empty;
-  auto merged = New<MergedTranslation>(empty);
-  *merged += phrases;
-  *merged += std::move(candidates);
-  return New<DistinctTranslation>(merged);
+  CandidateList matches;
+  for (const auto& [source, charset] : sources_) {
+    if (!source->enable_completion())
+      continue;
+    DictEntryIterator entries;
+    // Reserve one lookup slot for the exact spelling, which is already shown.
+    source->dictionary().LookupWords(&entries, input_, true,
+                                     max_homophones_ + 1, &source->blacklist());
+    entries.AddTextFilter(charset);
+    hash_set<string> seen;
+    for (; !entries.exhausted() && seen.size() < max_homophones_;
+         entries.Next()) {
+      const auto entry = entries.Peek();
+      if (!entry || !entry->remaining_code_length ||
+          !seen.insert(entry->text).second) {
+        continue;
+      }
+      auto completion =
+          New<SimpleCandidate>("mixed_completion", start, start + input_.size(),
+                               entry->text, "", input_);
+      completion->set_quality(source->initial_quality() +
+                              std::exp(entry->weight) - 1.);
+      matches.push_back(std::move(completion));
+    }
+  }
+  return MergeFixedCandidates<FixedCompletions>(std::move(candidates),
+                                                std::move(matches));
 }
 
 }  // namespace rime
