@@ -27,6 +27,8 @@ class AuxiliaryMatcher {
               vector<AuxGraphMatch>* result,
               const function<bool(const string&)>& accepts_character = {});
   bool LookupAuxiliary(const string& text, vector<string>* result);
+  // First matching character in a word, or string::npos.
+  size_t Find(const string& text, std::string_view input);
   bool Match(const string& text, const string& input);
   bool MatchWord(const string& text, std::string_view code);
 

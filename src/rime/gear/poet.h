@@ -20,6 +20,32 @@ namespace rime {
 
 using WordGraph = map<int, map<int, DictEntryList>>;
 
+// A search vertex consists of an input offset and progress in an ordered
+// lookup. With no query, vertices are the input offsets as usual.
+struct WordQuery {
+  size_t length = 0;
+  // Return the first matched character index in this word, or string::npos.
+  function<size_t(size_t, size_t, const string&, const Code&)> find;
+  bool prefix_closed = false;
+  // Optional fixed progress at each input boundary, for a query that
+  // supplies exactly one condition per syllable. npos marks unreachable keys.
+  vector<size_t> alignment = {};
+
+  DictWordFilter Slice(size_t begin, size_t end) const {
+    if (begin == end)
+      return {};
+    return [match = find, begin, end](const string& text, const Code& code) {
+      return match(begin, end, text, code) != string::npos;
+    };
+  }
+  size_t Vertex(size_t position, size_t state = 0) const {
+    return position * (length + 1) + state;
+  }
+  size_t Position(size_t vertex) const {
+    return length ? vertex / (length + 1) : vertex;
+  }
+};
+
 class Grammar;
 class Language;
 struct Line;
@@ -52,6 +78,12 @@ class Poet {
                                     size_t count,
                                     double cutoff_threshold,
                                     bool allow_model = true);
+  deque<an<Sentence>> MakeFilteredSentences(const WordGraph& graph,
+                                            size_t total_length,
+                                            const string& preceding_text,
+                                            size_t count,
+                                            double cutoff_threshold,
+                                            const WordQuery& query);
   bool HasGrammar() const { return grammar_ != nullptr; }
   bool HasExactCollocationModel() const;
   bool HasExactSentence(const string& text) const;
@@ -101,7 +133,8 @@ class Poet {
                                       size_t max_sentences,
                                       double cutoff_threshold,
                                       bool allow_model,
-                                      bool supplement_only);
+                                      bool supplement_only,
+                                      const WordQuery& query = {});
 
   const Language* language_;
   the<Grammar> grammar_;

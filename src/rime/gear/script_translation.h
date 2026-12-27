@@ -38,7 +38,7 @@ class ScriptTranslation : public Translation {
                     int max_sentences,
                     double sentence_cutoff_threshold,
                     bool use_direct_char_aux,
-                    string auxiliary_suffix,
+                    an<const AuxiliarySuffixLookup> auxiliary_suffix,
                     DictTextFilter charset,
                     an<const DirectWordAuxiliary> word_auxiliary = nullptr,
                     bool auxiliary_words_only = false);
@@ -98,6 +98,7 @@ class ScriptTranslation : public Translation {
     return word_auxiliary_ ? word_auxiliary_->code.size() : 0;
   }
   bool PrepareCandidate();
+  void PrepareDisplay(Phrase* candidate);
   static void RankUserPhrases(Dictionary& dictionary,
                               const an<DictEntryCollector>& system,
                               const an<UserDictEntryCollector>& users,
@@ -109,13 +110,15 @@ class ScriptTranslation : public Translation {
       const vector<AmbiguousInitialRun>& ambiguous_runs,
       Dictionary::LookupCache* first_lookup,
       SentenceWindow* window,
-      bool supplement_dictionary);
+      bool supplement_dictionary,
+      const WordQuery& query);
   bool HasCompleteDictionaryTail(size_t end) const;
   deque<an<Sentence>> CompleteFromDictionaryPrefix(Dictionary& dict,
                                                    UserDictionary* user_dict);
   deque<an<Sentence>> RankSentences(WordGraph&& graph,
                                     bool supplement_dictionary,
-                                    an<SentenceHistory>* history);
+                                    an<SentenceHistory>* history,
+                                    const WordQuery& query = {});
 
   ScriptTranslator* translator_;
   Poet* poet_;
@@ -147,7 +150,7 @@ class ScriptTranslation : public Translation {
   double sentence_cutoff_threshold_ = 0.1;
 
   bool enable_correction_;
-  string auxiliary_suffix_;
+  an<const AuxiliarySuffixLookup> auxiliary_suffix_;
   an<const DirectWordAuxiliary> word_auxiliary_;
   bool auxiliary_words_only_;
   DictTextFilter charset_;

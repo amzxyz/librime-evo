@@ -32,6 +32,7 @@ struct Line {
   size_t end_pos;
   double weight;
   size_t text_hash = 0;  // for dedup
+  size_t match_position = string::npos;
 
   static const Line kEmpty;
 
@@ -393,12 +394,18 @@ bool CanRetain(const SentenceBeam& lines, double weight, size_t limit) {
   return lines.size() < limit || weight > lines.back().weight;
 }
 
-Line RetainLine(SentenceBeam& lines, const Line& candidate, size_t limit) {
+Line RetainLine(SentenceBeam& lines,
+                const Line& candidate,
+                size_t limit,
+                bool distinct_positions = false) {
   if (!CanRetain(lines, candidate.weight, limit))
     return candidate;
   Line discarded = Line::kEmpty;
   auto duplicate =
       std::find_if(lines.begin(), lines.end(), [&](const Line& line) {
+        if (distinct_positions && candidate.match_position != string::npos &&
+            line.match_position == candidate.match_position)
+          return true;
         return line.text_hash == candidate.text_hash &&
                line.text() == candidate.text();
       });
@@ -618,13 +625,27 @@ deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
                          cutoff_threshold, allow_model, false);
 }
 
+deque<an<Sentence>> Poet::MakeFilteredSentences(const WordGraph& graph,
+                                                size_t total_length,
+                                                const string& preceding_text,
+                                                size_t count,
+                                                double cutoff_threshold,
+                                                const WordQuery& query) {
+  if (!count || !query.length)
+    return {};
+  return SearchSentences(graph, query.Vertex(total_length, query.length),
+                         preceding_text, count, cutoff_threshold, false, false,
+                         query);
+}
+
 deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
                                           size_t total_length,
                                           const string& preceding_text,
                                           size_t max_sentences,
                                           double cutoff_threshold,
                                           bool allow_model,
-                                          bool supplement_only) {
+                                          bool supplement_only,
+                                          const WordQuery& query) {
   const auto* model =
       allow_model ? dynamic_cast<ExactCollocationGrammar*>(grammar_.get())
                   : nullptr;
@@ -635,7 +656,12 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
   Grammar* boundary_grammar =
       preceding_text.empty() ? nullptr : contextual_grammar_.get();
   const string initial_context = boundary_grammar ? preceding_text : string();
-  const size_t beam_width = max_sentences * 3;
+  // Keep competing histories until the last word has been scored. Only
+  // the final menu groups alternatives by the first matching character.
+  const bool distinct_positions =
+      query.length && query.alignment.empty() && max_sentences == 1;
+  const size_t beam_width =
+      distinct_positions ? BeamSearch::kMaxLineCandidates : max_sentences * 3;
   map<int, SentenceBeam> states;
   states[0].push_back(Line::kEmpty);
   SentenceBeam supported;
@@ -664,6 +690,8 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
         continue;
       const auto& entries = ev.second;
       const bool is_rear = end_pos == total_length;
+      const bool group_by_position = distinct_positions && is_rear;
+      const size_t limit = group_by_position ? 2 : beam_width;
       const bool require_exact = supplement_only && is_rear;
       const bool check_model = model && is_rear;
       const bool reuse_scores =
@@ -715,7 +743,7 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
               source_line.weight +
               (require_exact ? std::max(*step, entry->weight + *exact) : *step);
           const bool retain = ordinary && !require_exact &&
-                              CanRetain(target_state, weight, beam_width);
+                              CanRetain(target_state, weight, limit);
           const bool check_exact =
               check_model && CanRetain(supported, weight, max_sentences);
           const bool retain_alternative =
@@ -723,10 +751,26 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
               CanRetain(alternatives[end_pos].scored, weight, max_sentences);
           if (!retain && !check_exact && !defer && !retain_alternative)
             continue;
-          const Line line = ExtendLine(source_line, *entry, end_pos, weight);
+          Line line =
+              ExtendLine(source_line, *entry, query.Position(end_pos), weight);
+          if (distinct_positions) {
+            line.match_position = source_line.match_position;
+            const size_t matched = end_pos % (query.length + 1);
+            if (line.match_position == string::npos && matched) {
+              // The same character may come from a phrase or a single word.
+              // Group by its position in the text, independent of word cuts.
+              line.match_position =
+                  query.find(0, matched, entry->text, entry->code);
+              for (auto part = &source_line; !part->empty();
+                   part = part->predecessor)
+                line.match_position += utf8::distance(part->entry->text.begin(),
+                                                      part->entry->text.end());
+            }
+          }
           if (ordinary) {
-            const Line discarded =
-                retain ? RetainLine(target_state, line, beam_width) : line;
+            const Line discarded = retain ? RetainLine(target_state, line,
+                                                       limit, group_by_position)
+                                          : line;
             if (defer && !discarded.empty())
               RetainLine(alternatives[end_pos].pending, discarded,
                          max_sentences);
@@ -756,7 +800,9 @@ deque<an<Sentence>> Poet::SearchSentences(const WordGraph& graph,
     if (found == states.end() || found->second.empty())
       return {};
     const auto& ordinary = found->second;
-    if (model) {
+    if (distinct_positions) {
+      accepted = ordinary;
+    } else if (model) {
       results.push_back(ordinary.front().ToSentence(language_));
       const string& primary = results.front()->text();
       const size_t limit = max_sentences - 1;

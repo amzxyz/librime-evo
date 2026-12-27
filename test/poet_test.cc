@@ -59,6 +59,33 @@ TEST(PoetTest, EqualWeightDuplicateKeepsEarlierSegmentation) {
   EXPECT_EQ(sentences[1]->text(), "abd");
 }
 
+TEST(PoetTest, FilteredAlternativesDependOnCharacterPositionNotWordCuts) {
+  WordQuery query{1, [](size_t, size_t, const string& text, const Code&) {
+                    return text.find('x');
+                  }};
+  WordGraph graph;
+  AddWord(graph, 0, query.Vertex(2, 1), "ax", -1);
+  AddWord(graph, query.Vertex(2, 1), query.Vertex(3, 1), "b", -1);
+  AddWord(graph, 0, query.Vertex(1), "c", -2);
+  AddWord(graph, query.Vertex(1), query.Vertex(3, 1), "xd", -2);
+  // ax|b and c|xd both match at the second character.
+  Poet poet(nullptr, nullptr);
+  auto lookup = [&] {
+    return poet.MakeFilteredSentences(graph, 3, "", 1, 0.1, query);
+  };
+  auto sentences = lookup();
+  ASSERT_EQ(1u, sentences.size());
+  EXPECT_EQ("axb", sentences.front()->text());
+  EXPECT_EQ((vector<size_t>{2, 1}), sentences.front()->word_lengths());
+  // c|ex has the same word boundary as c|xd but matches one character later.
+  AddWord(graph, query.Vertex(1), query.Vertex(3, 1), "ex", -3);
+  sentences = lookup();
+  ASSERT_EQ(2u, sentences.size());
+  EXPECT_EQ("axb", sentences[0]->text());
+  EXPECT_EQ("cex", sentences[1]->text());
+  EXPECT_EQ((vector<size_t>{1, 2}), sentences[1]->word_lengths());
+}
+
 class CountingGrammar final : public Grammar {
  public:
   inline static size_t calls = 0;
@@ -142,6 +169,19 @@ class IncrementalSearchTest : public ::testing::Test {
     }
   }
 };
+
+TEST_F(IncrementalSearchTest,
+       SameHitPositionCompetesUntilTheModelScoresTheTail) {
+  const WordQuery query{
+      1, [](size_t, size_t, const string&, const Code&) { return 1u; }};
+  WordGraph graph;
+  AddWord(graph, 0, query.Vertex(3, 1), "沧茫的", -1);
+  AddWord(graph, 0, query.Vertex(3, 1), "苍茫的", -4);
+  AddWord(graph, query.Vertex(3, 1), query.Vertex(5, 1), "天涯", -1);
+  auto sentences = poet->MakeFilteredSentences(graph, 5, "", 1, 0.1, query);
+  ASSERT_EQ(1u, sentences.size());
+  EXPECT_EQ("苍茫的天涯", sentences.front()->text());
+}
 
 TEST_F(IncrementalSearchTest, OldFinalBonusExpiresAndAnAlternativeWins) {
   WordGraph graph;

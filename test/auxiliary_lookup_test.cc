@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -128,12 +129,16 @@ sort: by_weight
     std::filesystem::remove_all("aux_path_sentence.userdb");
     std::filesystem::remove_all("aux_path_prefix.userdb");
     std::filesystem::remove_all("aux_path_word.userdb");
+    std::filesystem::remove_all("aux_path_suffix.userdb");
     for (const char* file :
          {"aux_path_test.dict.yaml", "aux_path_test_aux.yaml",
           "aux_path_test.schema.yaml", "aux_path_test.table.bin",
           "aux_path_test.reverse.bin", "aux_path_test.pinyin.prism.bin",
           "aux_path_test.zrm.prism.bin", "aux_path_test.aux.bin",
-          "aux_path_other.aux.bin", "auto.aux.bin", "aux_path_user.txt"})
+          "aux_path_other.aux.bin", "aux_path_reverse.dict.yaml",
+          "aux_path_reverse.table.bin", "aux_path_reverse.reverse.bin",
+          "aux_path_reverse.strokes.prism.bin", "auto.aux.bin",
+          "aux_path_user.txt"})
       std::remove(file);
   }
 
@@ -1018,6 +1023,312 @@ plain:
   }
 }
 
+TEST_F(RimeAuxiliaryLookupTest, AdmissionFiltersActualReadingsBeforeRanking) {
+  auto dict = OpenDictionary("pinyin");
+  Syllabifier syllabifier;
+  SyllableGraph graph;
+  ASSERT_EQ(2, syllabifier.BuildSyllableGraph("ni", *dict->prism(), &graph));
+  auto fixed = dict->Lookup(graph, 0);
+  ASSERT_TRUE(fixed);
+  auto& original = fixed->at(2);
+  ASSERT_TRUE(original.Peek());
+  auto code = original.Peek()->code;
+  auto filtered = original.Fork();
+  filtered.AddTextFilter([](const string& text) { return text != "你"; });
+  filtered.AddWordFilter([code](const string& text, const Code& reading) {
+    return reading == code && text != "拟";
+  });
+  ASSERT_TRUE(filtered.Peek());
+  EXPECT_EQ("泥", filtered.Peek()->text);
+  EXPECT_EQ("你", original.Peek()->text);
+  EXPECT_DOUBLE_EQ(filtered.Peek()->weight,
+                   filtered.TopWeightsByCode(true).at(code));
+  auto other = New<DictEntry>(*original.Peek());
+  other->code[0] += 1;
+  other->weight *= 0.5;
+  DictEntryIterator ordered({filtered.Peek(), other});
+  UserDictEntryIterator users;
+  users.Add(New<DictEntry>(*original.Peek()));
+  users.Add(New<DictEntry>(*other));
+  users.Add(New<DictEntry>(*filtered.Peek()));
+  users.AddFilter(
+      [](const an<DictEntry>& entry) { return entry->text != "你"; });
+  const DictWordFilter keep = [code](const string&, const Code& reading) {
+    return reading == code;
+  };
+  ordered.AddWordFilter(keep);
+  users.AddWordFilter(keep);
+  users.SortAll();
+  EXPECT_EQ(1u, ordered.TopWeightsByCode(true).size());
+  EXPECT_EQ(1u, users.cache_size());
+  ASSERT_TRUE(users.Peek());
+  EXPECT_EQ("泥", users.Peek()->text);
+  EXPECT_FALSE(ordered.Next());
+}
+
+TEST_F(RimeAuxiliaryLookupTest, SuffixSearchRetainsReadingsAndLearnsWords) {
+  std::ofstream("aux_path_test.dict.yaml", std::ios::app)
+      << "又\tyou4\t1000000\n"
+         "有\tyou3\t100\n"
+         "由\tyou2\t90\n"
+         "酉\tyou3\t10\n"
+         "朋\tpeng\t100\n"
+         "友\tyou3\t20\n"
+         "朋友\tpeng you3\t9000\n"
+         "化\thua4\t1000000\n"
+         "话\thua4\t100\n"
+         "又化\tyou4 hua4\t90000\n"
+         "有话\tyou3 hua4\t9000\n"
+         "有画\tyou3 hua4\t8000\n"
+         "且\tqie3\t10\n"
+         "企\tqi3\t50\n"
+         "鹅\te2\t60\n"
+         "企鹅\tqi3 e2\t1000000\n"
+         "要\tyao4\t100\n"
+         "说\tshuo1\t100\n"
+         "要说\tyao4 shuo1\t9000\n";
+  std::ofstream("aux_path_test_aux.yaml", std::ios::app)
+      << "又\tjb\n有\tuo\n友\tuy\n化\txp\n话\tyk\n";
+  const path schema_path{"aux_path_test.schema.yaml"};
+  auto config = std::make_unique<Config>();
+  ASSERT_TRUE(config->LoadFromFile(schema_path));
+  auto algebra = config->GetList("build/$aux_path_test/prism/$pinyin");
+  ASSERT_TRUE(algebra);
+  algebra->Append(New<ConfigValue>("derive/^([a-z]+)[1-4]$/$1/"));
+  algebra->Append(New<ConfigValue>("xlit/1234/7890/"));
+  std::istringstream settings(R"YAML(engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [auxiliary_suffix_segmentor, abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz7890`"
+  initials: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: aux_path_test
+  prism: pinyin
+  aux: aux_path_test
+  direct_aux_mode: off
+  user_dict: aux_path_suffix
+  user_dict_mode: auto
+  enable_completion: false
+  max_homophones: 1
+  max_sentences: 1
+  spelling_hints: 20
+  always_show_comments: true
+)YAML");
+  Config input;
+  ASSERT_TRUE(input.LoadFromStream(settings));
+  for (const char* key : {"engine", "speller", "translator"})
+    ASSERT_TRUE(config->SetItem(key, input.GetItem(key)));
+  ASSERT_TRUE(config->SaveToFile(schema_path));
+  database_.reset();
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+
+  {
+    the<Engine> engine(Engine::Create());
+    engine->ApplySchema(new Schema("aux_path_test", config.release()));
+    auto* context = engine->context();
+    auto check = [&](const string& raw, const string& expected) {
+      SCOPED_TRACE(raw);
+      context->set_input(raw);
+      auto candidate = context->GetSelectedCandidate();
+      ASSERT_TRUE(candidate);
+      EXPECT_EQ(expected, candidate->text());
+      EXPECT_EQ(raw.substr(0, raw.find('`')).size(), candidate->end());
+    };
+    // Homophone pruning is for sentence search only. A tone must admit
+    // every matching dictionary entry, including those below the old head.
+    check("you`9", "有");
+    auto next = context->composition().back().GetCandidateAt(1);
+    ASSERT_TRUE(next);
+    EXPECT_EQ("友", next->text());
+    next = context->composition().back().GetCandidateAt(2);
+    ASSERT_TRUE(next);
+    EXPECT_EQ("酉", next->text());
+    EXPECT_FALSE(context->composition().back().GetCandidateAt(3));
+    check("youhua`90", "有话");
+    next = context->composition().back().GetCandidateAt(1);
+    ASSERT_TRUE(next);
+    EXPECT_EQ("有画", next->text());
+    EXPECT_EQ("phrase", next->type());
+    check("youhua`00", "又化");
+    check("youhua`90", "有话");
+    // An unmarked syllable can be skipped only for a partial sequence.
+    // With both tones specified, qie3 must not silently turn into qi3 e2.
+    check("youqie`9", "又企鹅");
+    check("youqie`99", "有且");
+    check("youqie`998", "有企鹅");
+    check("youqie`99", "有且");
+    check("youpengyou", "又朋友");
+    check("youpengyou`u", "又朋友");
+    auto alternate = context->composition().back().GetCandidateAt(1);
+    ASSERT_TRUE(alternate);
+    EXPECT_EQ("有朋友", alternate->text());
+    EXPECT_TRUE(As<Sentence>(alternate));
+    // Splitting a word at the same hit position does not add a sentence.
+    check("youhuayaoshuo`uo", "有话要说");
+    auto prefix = context->composition().back().GetCandidateAt(1);
+    ASSERT_TRUE(prefix);
+    EXPECT_EQ("有话", prefix->text());
+    check("youpengyou`uo", "有朋友");
+    check("youpengyou`uo9", "有朋友");
+    check("youpengyou`u9o", "有朋友");
+    context->set_input("youpengyou`uo0");
+    EXPECT_FALSE(context->GetSelectedCandidate());
+    check("youhuayaoshuo`uo9yk0", "有话要说");
+
+    check("youpengyou`uo9", "有朋友");
+    auto sentence = As<Sentence>(context->GetSelectedCandidate());
+    ASSERT_TRUE(sentence);
+    ASSERT_EQ(2u, sentence->components().size());
+    EXPECT_EQ("有", sentence->components()[0].text);
+    EXPECT_EQ("朋友", sentence->components()[1].text);
+    EXPECT_EQ("you3", sentence->SyllableReading(0));
+    EXPECT_EQ("peng", sentence->SyllableReading(1));
+    EXPECT_EQ("you3", sentence->SyllableReading(2));
+    string committed;
+    engine->sink().connect([&](const string& text) { committed += text; });
+    context->set_option("_auto_commit", false);
+    check("youpengyou`u", "又朋友");
+    ASSERT_TRUE(context->Select(1));
+    EXPECT_EQ("有朋友", context->GetCommitText());
+    EXPECT_EQ(context->input().size(),
+              context->composition().GetConfirmedPosition());
+    ASSERT_TRUE(context->Commit());
+    EXPECT_EQ("有朋友", committed);
+    // The next translation finishes any pending learning batch.
+    context->set_input("you");
+  }
+
+  UserDbWrapper<LevelDb> db(path{"aux_path_suffix.userdb"}, "aux_path_suffix");
+  ASSERT_TRUE(db.OpenReadOnly());
+  string record;
+  EXPECT_TRUE(db.Fetch("you3 \t有", &record));
+  EXPECT_TRUE(db.Fetch("peng you3 \t朋友", &record));
+  EXPECT_FALSE(db.Fetch("you4 \t有", &record));
+}
+
+TEST_F(RimeAuxiliaryLookupTest, SuffixSourcesUseReverseSpellingAndSchemeOrder) {
+  std::ofstream("aux_path_test.dict.yaml", std::ios::app)
+      << "泥蒿快\tni hao kuai\t1000000\n财\tcai\t100\n才\tcai\t1\n";
+  std::ofstream("aux_path_test_aux.yaml", std::ios::app) << "好\tnz\n";
+  std::ofstream("aux_path_reverse.dict.yaml")
+      << "---\nname: aux_path_reverse\nversion: '1'\n...\n"
+         "逆\tQ X\t10\n才\tH S P Z N\t10\n你好\tN H\t10\n";
+  const path schema_path{"aux_path_test.schema.yaml"};
+  Config base;
+  ASSERT_TRUE(base.LoadFromFile(schema_path));
+  std::istringstream settings(R"YAML(engine:
+  processors: [recognizer, speller, selector, express_editor]
+  segmentors: [matcher, auxiliary_suffix_segmentor, abc_segmentor, fallback_segmentor]
+  translators: [script_translator, reverse_lookup_translator@stroke_lookup]
+recognizer:
+  patterns:
+    stroke_lookup: '^`[a-z]+$'
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz`"
+  initials: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: aux_path_test
+  prism: pinyin
+  aux: aux_path_test
+  auxiliary_suffix:
+    data_source: [aux, db]
+    lookup: [stroke_lookup]
+  user_dict_mode: off
+  enable_completion: false
+  max_homophones: 1
+  max_sentences: 1
+stroke_lookup:
+  dictionary: $aux_path_reverse
+  prism: $strokes
+  tag: stroke_lookup
+  prefix: "`"
+  syllable_lookup: true
+  enable_completion: true
+build:
+  $aux_path_reverse:
+    type: dictionary
+    prism:
+      $strokes:
+        - xlit/QXHSPZN/rxhspzn/
+        - derive/^s$/w/
+)YAML");
+  Config input;
+  ASSERT_TRUE(input.LoadFromStream(settings));
+  for (const char* key : {"engine", "recognizer", "speller", "translator",
+                          "stroke_lookup", "build/$aux_path_reverse"})
+    ASSERT_TRUE(base.SetItem(key, input.GetItem(key)));
+  ASSERT_TRUE(base.SaveToFile(schema_path));
+  database_.reset();
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileDictionaries(schema_path));
+
+  for (const vector<string>& sources :
+       {vector<string>{"aux", "db"}, vector<string>{"db", "aux"},
+        vector<string>{"db"}}) {
+    SCOPED_TRACE(sources.front());
+    auto config = std::make_unique<Config>();
+    ASSERT_TRUE(config->LoadFromFile(schema_path));
+    auto list = New<ConfigList>();
+    for (const auto& source : sources)
+      list->Append(New<ConfigValue>(source));
+    ASSERT_TRUE(
+        config->SetItem("translator/auxiliary_suffix/data_source", list));
+    if (sources.size() == 1) {
+      ASSERT_TRUE(config->SetItem("translator/aux", nullptr));
+      ASSERT_TRUE(config->SetBool("stroke_lookup/enable_completion", false));
+    }
+    the<Engine> engine(Engine::Create());
+    engine->ApplySchema(new Schema("aux_path_test", config.release()));
+    auto* context = engine->context();
+    auto candidates = [&](const string& raw) {
+      context->set_input(raw);
+      vector<string> texts;
+      if (!context->composition().empty()) {
+        auto& segment = context->composition().back();
+        for (size_t i = 0; auto candidate = segment.GetCandidateAt(i); ++i)
+          texts.push_back(candidate->text());
+      }
+      return texts;
+    };
+    const auto expected = sources.front() == "aux" ? vector<string>{"你", "逆"}
+                          : sources.size() == 2    ? vector<string>{"逆", "你"}
+                                                   : vector<string>{"逆"};
+    EXPECT_EQ(expected, candidates("ni`rx"));
+    const auto stroke_prefix =
+        sources.size() == 2 ? vector<string>{"才"} : vector<string>{};
+    EXPECT_EQ(stroke_prefix, candidates("`hsp"));
+    EXPECT_EQ(stroke_prefix, candidates("cai`hsp"));
+    EXPECT_EQ(vector<string>{"才"}, candidates("cai`hspzn"));
+    EXPECT_EQ(vector<string>{"才"}, candidates("cai`hwpzn"));
+    EXPECT_EQ(vector<string>{"你好"}, candidates("nihao`nh"));
+    if (sources.size() == 1) {
+      const auto phrases = candidates("nilin`rx");
+      ASSERT_FALSE(phrases.empty());
+      EXPECT_EQ("逆鳞", phrases.front());
+      EXPECT_EQ(phrases.end(),
+                std::find(phrases.begin(), phrases.end(), "你𤆄"));
+      const auto sentence = candidates("nilinkuai`rx");
+      ASSERT_FALSE(sentence.empty());
+      EXPECT_EQ("逆鳞快", sentence.front());
+    }
+    if (sources.size() == 2) {
+      const auto original = candidates("nihaokuai");
+      ASSERT_FALSE(original.empty());
+      EXPECT_EQ("泥蒿快", original.front());
+      for (const auto& suffix : {"rn", "rxn", "rnz"}) {
+        const string raw = string("nihaokuai`") + suffix;
+        SCOPED_TRACE(raw);
+        auto repaired = candidates(raw);
+        ASSERT_FALSE(repaired.empty());
+        EXPECT_EQ("你好快", repaired.front());
+      }
+    }
+  }
+}
+
 TEST_F(RimeAuxiliaryLookupTest, ConsumesSuffixCodeBetweenSelections) {
   for (const string trigger : {"`", "::"}) {
     SCOPED_TRACE(trigger);
@@ -1045,14 +1356,26 @@ translator:
     auto* context = engine->context();
     string committed;
     engine->sink().connect([&](const string& text) { committed += text; });
+    auto mouth_prefix = [&]() -> std::optional<size_t> {
+      if (context->composition().empty())
+        return std::nullopt;
+      const auto& segment = context->composition().back();
+      for (size_t i = 0; auto candidate = segment.GetCandidateAt(i); ++i) {
+        if (candidate->text() == "嘴" && candidate->end() == 2)
+          return i;
+      }
+      return std::nullopt;
+    };
 
     const string pending = "zvli" + trigger;
     const string filtered = pending + "ky";
     for (char key : filtered)
       ASSERT_TRUE(engine->ProcessKey(KeyEvent(key, 0)));
-    ASSERT_TRUE(context->GetSelectedCandidate());
-    ASSERT_EQ("嘴", context->GetSelectedCandidate()->text());
-    ASSERT_TRUE(engine->ProcessKey(KeyEvent(' ', 0)));
+    auto prefix = mouth_prefix();
+    ASSERT_TRUE(prefix);
+    ASSERT_LT(*prefix, 9u);
+    ASSERT_TRUE(
+        engine->ProcessKey(KeyEvent('1' + static_cast<int>(*prefix), 0)));
     ASSERT_EQ(pending, context->input());
     EXPECT_EQ(2u, context->composition().GetConfirmedPosition());
     EXPECT_EQ(pending.size(), context->caret_pos());
@@ -1068,7 +1391,9 @@ translator:
     // Only the code that participated in the selection, up to the caret.
     context->set_input(filtered + "abc");
     context->set_caret_pos(filtered.size());
-    ASSERT_TRUE(context->Select(0));
+    prefix = mouth_prefix();
+    ASSERT_TRUE(prefix);
+    ASSERT_TRUE(context->Select(*prefix));
     EXPECT_EQ(pending + "abc", context->input());
     EXPECT_EQ(pending.size(), context->caret_pos());
 
@@ -1076,7 +1401,9 @@ translator:
     context->Clear();
     context->set_input(filtered);
     context->set_caret_pos(0);
-    ASSERT_TRUE(context->Select(0));
+    prefix = mouth_prefix();
+    ASSERT_TRUE(prefix);
+    ASSERT_TRUE(context->Select(*prefix));
     EXPECT_EQ(pending, context->input());
     EXPECT_EQ(pending.size(), context->caret_pos());
 

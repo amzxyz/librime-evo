@@ -172,6 +172,23 @@ void UserDictEntryIterator::SortRange(size_t start, size_t count) {
   cache_.SortRange(start, count);
 }
 
+void UserDictEntryIterator::AddWordFilter(const DictWordFilter& filter) {
+  if (!filter)
+    return;
+  // User results are already materialized. Remove rejected records before
+  // ranking, which can reorder the cache and reset its cursor.
+  if (index_) {
+    cache_.erase(cache_.begin(), cache_.begin() + index_);
+    index_ = 0;
+  }
+  cache_.erase(std::remove_if(cache_.begin(), cache_.end(),
+                              [&](const auto& entry) {
+                                return !entry || !Allows(entry) ||
+                                       !filter(entry->text, entry->code);
+                              }),
+               cache_.end());
+}
+
 void UserDictEntryIterator::AddFilter(DictEntryFilter filter) {
   DictEntryFilterBinder::AddFilter(filter);
   // the introduced filter could invalidate the current or even all the

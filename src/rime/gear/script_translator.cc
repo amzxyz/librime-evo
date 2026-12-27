@@ -25,6 +25,7 @@
 #include <rime/gear/english_composition.h>
 #include <rime/gear/english_translator.h>
 #include <rime/gear/fixed_word_lookup.h>
+#include <rime/gear/reverse_lookup_translator.h>
 #include <rime/gear/script_translation.h>
 #include <rime/gear/user_rank.h>
 
@@ -368,6 +369,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
         auxiliary_setting_.clear();
       }
     }
+    LoadAuxiliarySuffixSources(config);
     string mode;
     if (config->GetString(name_space_ + "/direct_aux_mode", &mode)) {
       if (mode == "char")
@@ -476,8 +478,6 @@ an<Translation> ScriptTranslator::Query(const string& input,
       return nullptr;
     auxiliary_suffix = segmented_input.substr(suffix->code_start,
                                               suffix->end - suffix->code_start);
-    if (!auxiliary_suffix.empty() && !LoadAuxiliaryMatcher())
-      return nullptr;
   }
   const auto direct_aux_mode = direct_aux_mode_;
   const bool use_direct_char_aux =
@@ -494,19 +494,45 @@ an<Translation> ScriptTranslator::Query(const string& input,
   size_t end_of_input = suffix ? segment.end : context->input().length();
   const bool at_input_end =
       segment.end == end_of_input && context->caret_pos() == end_of_input;
-  const bool use_window = max_sentences_ && !suffix && !legacy_corrector &&
-                          direct_aux_mode == DirectAuxMode::kOff &&
-                          at_input_end;
+  const bool use_window =
+      max_sentences_ && !legacy_corrector &&
+      direct_aux_mode == DirectAuxMode::kOff &&
+      (suffix ? suffix->end == context->caret_pos() : at_input_end);
   if (!use_window) {
     sentence_window_.reset();
   } else if (!sentence_window_ || sentence_window_->start != segment.start) {
     sentence_window_ = std::make_unique<SentenceWindow>(*dict_, segment.start);
   }
   // the translator should survive translations it creates
-  auto result = New<ScriptTranslation>(
-      this, legacy_corrector, poet_.get(), input, segment.start, end_of_input,
-      max_sentences_, sentence_cutoff_threshold_, use_direct_char_aux,
-      std::move(auxiliary_suffix), charset);
+  auto translation = [&](an<const AuxiliarySuffixLookup> lookup = nullptr) {
+    return New<ScriptTranslation>(
+        this, legacy_corrector, poet_.get(), input, segment.start, end_of_input,
+        max_sentences_, sentence_cutoff_threshold_, use_direct_char_aux,
+        std::move(lookup), charset);
+  };
+  if (!auxiliary_suffix.empty()) {
+    auto lookups = LookupAuxiliarySuffix(auxiliary_suffix);
+    auto* window = sentence_window_.get();
+    std::optional<SentenceWindow> shared_window;
+    if (!window && lookups.size() > 1)
+      window = &shared_window.emplace(*dict_, segment.start);
+    vector<an<Translation>> matches;
+    for (const auto& lookup : lookups) {
+      auto branch = translation(lookup);
+      an<Translation> words;
+      if (branch->Evaluate(dict_.get(),
+                           user_dict_available ? user_dict_.get() : nullptr,
+                           window)) {
+        words = branch;
+        if (contextual_suggestions_)
+          words = poet_->ContextualWeighted(words, input, segment.start, this);
+      }
+      if (words && !words->exhausted())
+        matches.push_back(std::move(words));
+    }
+    return MergeAuxiliarySuffixTranslations(matches);
+  }
+  auto result = translation();
   const bool try_key_edits =
       use_key_correction && input.size() >= 2 && !suffix &&
       segment.start + input.size() == segment.end && at_input_end;
@@ -521,18 +547,20 @@ an<Translation> ScriptTranslator::Query(const string& input,
       ordinary =
           poet_->ContextualWeighted(ordinary, input, segment.start, this);
   }
-  if (!suffix && result->charset_rejected_auxiliary()) {
+  if (suffix)
+    return ordinary;
+  if (result->charset_rejected_auxiliary()) {
     // Rejected single characters cannot prune the ordinary graph. Their AUX
     // paths may still match existing multi-character dictionary entries.
     auto words = New<ScriptTranslation>(this, legacy_corrector, nullptr, input,
                                         segment.start, end_of_input, 0, 0.0,
-                                        true, string{}, charset, nullptr, true);
+                                        true, nullptr, charset, nullptr, true);
     if (words->Evaluate(dict_.get(),
                         user_dict_available ? user_dict_.get() : nullptr)) {
       ordinary = MergeFallback(std::move(ordinary), words);
     }
   }
-  if (use_direct_char_aux && !suffix && ordinary) {
+  if (use_direct_char_aux && ordinary) {
     if (auto completion = result->RecoverTailCompletion(
             *dict_, user_dict_available ? user_dict_.get() : nullptr))
       ordinary = New<DistinctTranslation>(completion + ordinary);
@@ -700,7 +728,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     return New<DistinctTranslation>(order.Place(merged));
   };
   auto with_sources = [&](an<Translation> candidates) -> an<Translation> {
-    if (suffix || (fixed_sources_.empty() && !english_translator_) ||
+    if ((fixed_sources_.empty() && !english_translator_) ||
         context->get_option("ascii_mode"))
       return candidates;
     auto* english = english_translator_.get();
@@ -727,7 +755,7 @@ an<Translation> ScriptTranslator::Query(const string& input,
     }
     return with_sources(std::move(ordinary));
   };
-  if (suffix || direct_aux_mode != DirectAuxMode::kWord)
+  if (direct_aux_mode != DirectAuxMode::kWord)
     return with_key_correction();
 
   const size_t end = segment.start + input.size();
@@ -786,6 +814,10 @@ bool ScriptTranslator::PrepareSetting(const string& group,
   sentence_window_.reset();
   for (const auto& source : fixed_sources_) {
     if (!source->PrepareSetting(group, values))
+      return false;
+  }
+  for (const auto& reverse : suffix_reverse_lookups_) {
+    if (!reverse->PrepareSetting(group, values))
       return false;
   }
   return PreparePrismSetting(dict_.get(), group, values) &&

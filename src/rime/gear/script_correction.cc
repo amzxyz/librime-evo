@@ -358,7 +358,7 @@ an<Translation> ScriptTranslator::ApplyKeyCorrection(
   auto recovery = New<ScriptTranslation>(
       this, nullptr, poet_.get(), input, start, end, max_sentences_,
       sentence_cutoff_threshold_, direct_aux_mode_ == DirectAuxMode::kChar,
-      string{}, charset);
+      nullptr, charset);
   if (auto candidate = recovery->RecoverFullInput(dict_.get(), user_dict))
     return New<DistinctTranslation>(New<UniqueTranslation>(candidate) + local);
   return local;
@@ -576,7 +576,7 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
       trial[local] = edit.replacement;
       auto lookup = New<ScriptTranslation>(
           this, nullptr, nullptr, trial, start + window.begin_pos,
-          start + window.end_pos, 0, 0.0, false, string{}, charset);
+          start + window.end_pos, 0, 0.0, false, nullptr, charset);
       trial[local] = input[edit.position];
       auto word = lookup->EvaluateCorrectionWord(
           dict_.get(), user_dict, auxiliary(edit, window.end_pos), full);
@@ -688,7 +688,7 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     auto suffix = New<ScriptTranslation>(
         this, nullptr, poet_.get(), input.substr(word->end() - start),
         word->end(), end, max_sentences_ ? 1 : 0, sentence_cutoff_threshold_,
-        auxiliary_matches != nullptr, string{}, charset);
+        auxiliary_matches != nullptr, nullptr, charset);
     if (suffix->Evaluate(dict_.get(), user_dict)) {
       auto tail = ExactPhrase(suffix->Peek());
       if (tail && tail->end() == end) {

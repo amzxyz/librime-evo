@@ -5,6 +5,7 @@
 #include <rime/gear/script_sentence.h>
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <tuple>
 #include <rime/gear/english_composition.h>
 #include <rime/gear/fixed_word_lookup.h>
@@ -238,37 +239,109 @@ void CollectHomophones(DictEntryList& words,
   }
 }
 
+template <class Collect>
+void ForEachWordBucket(const an<DictEntryCollector>& system,
+                       const an<UserDictEntryCollector>& users,
+                       const DictTextFilter& charset,
+                       Collect collect) {
+  if (system) {
+    for (auto& [end, fixed] : *system) {
+      if (charset)
+        fixed.AddTextFilter(charset);
+      UserDictEntryIterator* learned = nullptr;
+      if (users) {
+        auto it = users->find(end);
+        if (it != users->end())
+          learned = &it->second;
+      }
+      collect(end, &fixed, learned);
+    }
+  }
+  if (users) {
+    for (auto& [end, learned] : *users)
+      if (!system || !system->count(end))
+        collect(end, nullptr, &learned);
+  }
+}
+
 void CollectSentenceWords(WordGraph::mapped_type& words,
-                          const an<DictEntryCollector>& system_results,
-                          const an<UserDictEntryCollector>& user_results,
+                          const an<DictEntryCollector>& system,
+                          const an<UserDictEntryCollector>& users,
                           const DictTextFilter& charset,
                           size_t limit,
                           bool has_grammar,
                           size_t tail = 0,
                           size_t initials = 1) {
-  auto budget = [&](size_t end) {
-    return end == tail ? limit * initials : limit;
-  };
-  if (system_results) {
-    for (auto& [end, fixed] : *system_results) {
-      if (charset)
-        fixed.AddTextFilter(charset);
-      UserDictEntryIterator* users = nullptr;
-      if (user_results) {
-        auto it = user_results->find(end);
-        if (it != user_results->end())
-          users = &it->second;
-      }
-      CollectHomophones(words[end], &fixed, users, budget(end), has_grammar);
+  ForEachWordBucket(
+      system, users, charset,
+      [&](size_t end, DictEntryIterator* fixed,
+          UserDictEntryIterator* learned) {
+        const auto budget = end == tail ? limit * initials : limit;
+        CollectHomophones(words[end], fixed, learned, budget, has_grammar);
+      });
+}
+
+// A bucket is read only once from each dictionary. Fork cursors, not
+// lookups, so every admissible transition has its own homophone budget.
+void CollectFilteredWords(WordGraph& graph,
+                          set<size_t>& reachable,
+                          const WordQuery& query,
+                          size_t start,
+                          size_t last,
+                          const an<DictEntryCollector>& system,
+                          const an<UserDictEntryCollector>& users,
+                          const DictTextFilter& charset,
+                          size_t limit,
+                          bool has_grammar) {
+  auto collect = [&](size_t end, DictEntryIterator* fixed,
+                     UserDictEntryIterator* learned) {
+    if (!start && end == last)
+      return;  // Full dictionary words are already in the ordinary menu.
+    if (!query.alignment.empty()) {
+      const size_t from = query.alignment[start];
+      const size_t to = query.alignment[end];
+      if (to == string::npos || from >= to)
+        return;
+      const auto accept = query.Slice(from, to);
+      if (fixed)
+        fixed->AddWordFilter(accept);
+      if (learned)
+        learned->AddWordFilter(accept);
+      auto& words = graph[start][end];
+      CollectHomophones(words, fixed, learned, limit, has_grammar);
+      if (!words.empty())
+        reachable.insert(end);
+      return;
     }
-  }
-  if (user_results) {
-    for (auto& [end, users] : *user_results) {
-      if (!words.count(end))
-        CollectHomophones(words[end], nullptr, &users, budget(end),
+    const size_t base = query.Vertex(start);
+    for (auto it = reachable.lower_bound(base);
+         it != reachable.end() && *it <= base + query.length; ++it) {
+      const size_t from = *it - base;
+      for (size_t to = end == last ? query.length : from; to <= query.length;
+           ++to) {
+        const auto accept = query.Slice(from, to);
+        std::optional<DictEntryIterator> fixed_cursor;
+        std::optional<UserDictEntryIterator> user_cursor;
+        if (fixed)
+          fixed_cursor.emplace(fixed->Fork()).AddWordFilter(accept);
+        if (learned)
+          user_cursor.emplace(*learned).AddWordFilter(accept);
+        DictEntryList admitted;
+        CollectHomophones(admitted, fixed_cursor ? &*fixed_cursor : nullptr,
+                          user_cursor ? &*user_cursor : nullptr, limit,
                           has_grammar);
+        if (admitted.empty()) {
+          if (query.prefix_closed)
+            break;
+          continue;
+        }
+        const auto target = query.Vertex(end, to);
+        graph[*it][target] = std::move(admitted);
+        reachable.insert(target);
+      }
     }
-  }
+  };
+  ForEachWordBucket(system, users, charset, collect);
 }
 
 }  // namespace
@@ -279,12 +352,21 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
     const vector<AmbiguousInitialRun>& ambiguous_runs,
     Dictionary::LookupCache* first_lookup,
     SentenceWindow* window,
-    bool supplement_dictionary) {
+    bool supplement_dictionary,
+    const WordQuery& filter) {
   const auto& syllable_graph = syllabifier_->syllable_graph();
   const auto* blacklist = &translator_->blacklist();
   const size_t end = syllable_graph.interpreted_length;
   const size_t limit = translator_->max_homophones();
+  // A fixed alignment is fully enforced when reading each word. In that
+  // case the ordinary graph and the ordinary sentence search suffice.
+  const WordQuery plain;
+  const auto& query = filter.alignment.empty() ? filter : plain;
   WordGraph graph;
+  if (query.length &&
+      end >= static_cast<size_t>(std::numeric_limits<int>::max()) /
+                 (query.length + 1))
+    return {};
   auto collect = [&](const SyllableGraph& spellings,
                      Dictionary::LookupCache* first, SentenceWindow* reuse,
                      size_t initials) {
@@ -293,22 +375,23 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
                              poet_->HasExactCollocationModel();
     for (const auto& index : spellings.indices) {
       const auto start = index.first;
-      if (!reachable.count(start))
+      auto next = reachable.lower_bound(query.Vertex(start));
+      if (next == reachable.end() || query.Position(*next) != start)
         continue;
       const auto lookup_end = WordLookupEnd(spellings, start, ambiguous_runs);
       const auto prefix = lookup_end
                               ? PrefixForLookup(spellings, start, lookup_end)
                               : SyllableGraph{};
       const auto& lookup_graph = lookup_end ? prefix : spellings;
-      auto& words = graph[start];
+      auto& words = graph[query.Vertex(start)];
       auto users = user_dict
                        ? user_dict->Lookup(lookup_graph, start,
                                            kMaxSyllablesForUserPhraseQuery)
                        : nullptr;
       // Always consult user data. Do not retain filtered rows, partial
       // lookups, or the expanded tail from the restricted initial pass.
-      const bool can_reuse = reuse && start && !lookup_end && !users &&
-                             !charset_ && blacklist->empty() &&
+      const bool can_reuse = reuse && !filter.length && start && !lookup_end &&
+                             !users && !charset_ && blacklist->empty() &&
                              max_sentences_ == 1;
       auto* rows = can_reuse ? &reuse->fixed_rows : nullptr;
       auto saved = rows ? rows->find(start) : WordGraph::iterator{};
@@ -319,6 +402,11 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
                      : reuse && !lookup_end
                          ? reuse->cache.Lookup(start, blacklist)
                          : dict->Lookup(lookup_graph, start, blacklist);
+        if (filter.length) {
+          CollectFilteredWords(graph, reachable, filter, start, end, fixed,
+                               users, charset_, limit, poet_->HasGrammar());
+          continue;
+        }
         // Different initials on a shared key can share the same final bucket.
         const bool expand = shared_tail && start && start + 1 < end;
         CollectSentenceWords(words, fixed, users, charset_, limit,
@@ -334,12 +422,12 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
           reachable.insert(target);
       }
     }
-    return reachable.count(end) != 0;
+    return reachable.count(query.Vertex(end, query.length)) != 0;
   };
 
   // Whole-word lookup and manual selection retain all spellings. Try the
   // cheaper view first. The two views keep independent search histories.
-  if (ambiguous_runs.empty() && auxiliary_suffix_.empty()) {
+  if (ambiguous_runs.empty() && !auxiliary_suffix_) {
     const auto initials = SharedInitialCount(
         syllable_graph, syllabifier_->input(), *dict->prism());
     if (initials > 1) {
@@ -353,9 +441,11 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
       }
     }
   }
-  collect(syllable_graph, first_lookup, window, 1);
+  if (!collect(syllable_graph, first_lookup, window, 1))
+    return {};
   return RankSentences(std::move(graph), supplement_dictionary,
-                       window ? &window->history : nullptr);
+                       window && !filter.length ? &window->history : nullptr,
+                       query);
 }
 
 vector<an<ComposedSentence>> ScriptTranslation::ComposeMixedSentences(
@@ -522,12 +612,17 @@ deque<an<Sentence>> ScriptTranslation::CompleteFromDictionaryPrefix(
 deque<an<Sentence>> ScriptTranslation::RankSentences(
     WordGraph&& graph,
     bool supplement_dictionary,
-    an<SentenceHistory>* history) {
+    an<SentenceHistory>* history,
+    const WordQuery& query) {
   const auto end = syllabifier_->syllable_graph().interpreted_length;
   const auto preceding_text = translator_->GetPrecedingText(start_);
   const bool full_input = start_ + end == end_of_input_;
   deque<an<Sentence>> sentences;
-  if (supplement_dictionary) {
+  if (query.length) {
+    sentences =
+        poet_->MakeFilteredSentences(graph, end, preceding_text, max_sentences_,
+                                     sentence_cutoff_threshold_, query);
+  } else if (supplement_dictionary) {
     sentences = poet_->MakeModelSupplements(graph, end, preceding_text);
   } else if (history && max_sentences_ == 1) {
     if (auto first = poet_->ContinueSentence(std::move(graph), end,
@@ -535,8 +630,7 @@ deque<an<Sentence>> ScriptTranslation::RankSentences(
       sentences.push_back(std::move(first));
   } else {
     sentences = poet_->MakeSentences(graph, end, preceding_text, max_sentences_,
-                                     sentence_cutoff_threshold_,
-                                     full_input && auxiliary_suffix_.empty());
+                                     sentence_cutoff_threshold_, full_input);
   }
   for (auto& sentence : sentences) {
     sentence->Offset(start_);

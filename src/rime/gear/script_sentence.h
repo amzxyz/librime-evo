@@ -10,6 +10,8 @@
 
 namespace rime {
 
+class ScriptSyllabifier;
+
 class SentenceWindow {
  public:
   explicit SentenceWindow(Dictionary& dictionary, size_t start);
@@ -22,6 +24,7 @@ class SentenceWindow {
   an<SentenceHistory> history;
   an<SentenceHistory> shared_initials;
   WordGraph fixed_rows;
+  an<ScriptSyllabifier> suffix_spelling;
 
  private:
   string previous_input_;

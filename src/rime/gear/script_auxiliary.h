@@ -13,6 +13,24 @@ class AuxiliaryMatcher;
 class Phrase;
 struct DictEntry;
 
+class Dictionary;
+class ScriptSyllabifier;
+class ScriptTranslator;
+struct WordQuery;
+
+struct AuxiliarySuffixLookup {
+  string code;
+  an<AuxiliaryMatcher> matcher;
+  function<size_t(const string&)> reverse;
+
+  WordQuery Bind(Dictionary& dictionary,
+                 const ScriptTranslator& translator,
+                 const ScriptSyllabifier& syllabifier) const;
+};
+
+an<Translation> MergeAuxiliarySuffixTranslations(
+    const vector<an<Translation>>& translations);
+
 struct DirectWordAuxiliary {
   string code;
   std::shared_ptr<AuxiliaryMatcher> matcher;

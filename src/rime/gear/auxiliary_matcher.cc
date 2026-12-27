@@ -11,7 +11,7 @@ namespace rime {
 
 namespace {
 
-bool MatchPrefix(const vector<string>& codes, const string& input) {
+bool MatchPrefix(const vector<string>& codes, std::string_view input) {
   for (const auto& code : codes) {
     if (code.compare(0, input.size(), input) == 0)
       return true;
@@ -165,15 +165,21 @@ bool AuxiliaryMatcher::MatchWord(const string& text, std::string_view code) {
 }
 
 bool AuxiliaryMatcher::Match(const string& text, const string& input) {
+  return Find(text, input) != string::npos;
+}
+
+size_t AuxiliaryMatcher::Find(const string& text, std::string_view input) {
   if (text.empty() || input.empty())
-    return false;
+    return string::npos;
+  size_t first = string::npos;
+  size_t position = 0;
   size_t matched = 0;
   for (auto begin = text.begin(); begin != text.end();) {
     auto end = begin;
     utf8::next(end, text.end());
     const auto& codes = CodesForCharacter(string(begin, end));
     if (begin == text.begin() && end == text.end())
-      return MatchPrefix(codes, input);
+      return MatchPrefix(codes, input) ? 0 : string::npos;
     // Later characters can skip arbitrary code bytes, so consuming a longer
     // prefix here always leaves a suffix they can match at least as easily.
     size_t best = matched;
@@ -181,17 +187,20 @@ bool AuxiliaryMatcher::Match(const string& text, const string& input) {
       size_t next = matched;
       for (char key : code) {
         if (key == input[next]) {
+          if (first == string::npos)
+            first = position;
           ++next;
           if (next == input.size())
-            return true;
+            return first;
         }
       }
       best = std::max(best, next);
     }
     matched = best;
+    ++position;
     begin = end;
   }
-  return false;
+  return string::npos;
 }
 
 }  // namespace rime

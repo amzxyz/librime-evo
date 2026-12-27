@@ -487,6 +487,77 @@ version: "1"
   api->destroy_session(session);
 }
 
+TEST_F(RimeWorkspacePrismTest, CharsetAndReverseLookupHaveDifferentScopes) {
+  std::ofstream(root_ / "workspace_prism.dict.yaml", std::ios::app)
+      << "妳\tni\t1000\n好\thao\t100\n吗\tma\t100\n"
+         "你好\tni hao\t10000\n妳好\tni hao\t100\n";
+  std::ofstream(root_ / "strokes.dict.yaml")
+      << "---\nname: strokes\nversion: '1'\n...\n妳\tx\t1\n你\ty\t1\n";
+  std::ofstream(root_ / "charset.tsv") << "你\ta\n妳\tT\n好\ta\n吗\ta\n";
+  std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
+  engine/processors: [speller, selector, express_editor]
+  engine/segmentors: [auxiliary_suffix_segmentor, abc_segmentor]
+  engine/translators: [script_translator]
+  speller/alphabet: "abcdefghijklmnopqrstuvwxyz`"
+  translator:
+    dictionary: workspace_prism
+    prism: shared
+    user_dict: scoped
+    user_dict_mode: auto
+    charset: charset
+    max_homophones: 1
+    enable_completion: false
+    auxiliary_suffix:
+      data_source: [db]
+      lookup: [stroke]
+  stroke:
+    dictionary: $strokes
+    prism: $stroke
+    enable_completion: false
+  build/$strokes:
+    type: dictionary
+    prism:
+      $stroke: []
+  build/$charset:
+    type: rewrite
+    files: [charset.tsv]
+  charset:
+    data: charset
+    rules:
+      - option: small
+        base: a
+)YAML";
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  {
+    UserDbWrapper<LevelDb> db(root_ / "scoped.userdb", "scoped");
+    ASSERT_TRUE(db.Open());
+    ASSERT_TRUE(db.Update("ni ma \t你吗", "0,0,0,1,1"));
+    ASSERT_TRUE(db.Update("ni ma \t妳吗", "1,1,1,0,0"));
+    ASSERT_TRUE(db.Close());
+  }
+  auto* api = rime_get_api();
+  auto session = api->create_session();
+  ASSERT_NE(0, session);
+  ASSERT_TRUE(api->select_schema(session, "workspace_prism_main"));
+  auto* ctx = Service::instance().GetSession(session)->context();
+  auto first = [&](const string& input) {
+    ctx->set_input(input);
+    auto candidate = ctx->GetSelectedCandidate();
+    return candidate ? candidate->text() : string{};
+  };
+  EXPECT_EQ("妳", first("ab`x"));
+  api->set_option(session, "small", true);
+  EXPECT_EQ("", first("ab`x"));
+  EXPECT_EQ("你", first("ab`y"));
+  EXPECT_EQ("你好", first("abhao"));
+  EXPECT_EQ("妳好", first("abhao`x"));
+  EXPECT_EQ("妳好吗", first("abhaoma`x"));
+  EXPECT_EQ("妳吗", first("abma`x"));
+  EXPECT_EQ("你吗", first("abma`y"));
+  EXPECT_EQ("你", first("ab"));
+  api->destroy_session(session);
+}
+
 TEST_F(RimeWorkspacePrismTest, CharsetRejectsAuxiliaryEdgesBeforePruning) {
   std::ofstream(root_ / "workspace_prism.dict.yaml", std::ios::app)
       << "妳\tni\t1000\n"

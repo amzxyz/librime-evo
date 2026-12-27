@@ -50,6 +50,7 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   void AddFilter(DictEntryFilter filter) override;
   // Admission constraints also apply to per-code weight anchors.
   void AddTextFilter(DictTextFilter filter);
+  void AddWordFilter(DictWordFilter filter);
   an<DictEntry> Peek();
   bool Next();
   bool Skip(size_t num_entries);
@@ -60,7 +61,7 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   bool FindNextEntry();
 
  private:
-  an<DictEntry> ReadEntry(const DictTextFilter* text_filter);
+  an<DictEntry> ReadEntry(const DictWordFilter* word_filter);
   bool SkipRejectedEntries();
 
   an<dictionary::QueryResult> query_result_;
@@ -71,7 +72,7 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   size_t ordered_index_ = 0;
   bool ordered_mode_ = false;
   bool has_abbreviated_auxiliary_ = false;
-  DictTextFilter text_filter_;
+  DictWordFilter word_filter_;
 };
 
 using DictEntryCollector = map<size_t, DictEntryIterator>;

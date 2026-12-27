@@ -32,6 +32,7 @@ class RIME_DLL UserDictEntryIterator : public DictEntryFilterBinder {
   void SortRange(size_t start, size_t count);
 
   void AddFilter(DictEntryFilter filter) override;
+  void AddWordFilter(const DictWordFilter& filter);
   an<DictEntry> Peek();
   bool Next();
   bool exhausted() const { return index_ >= cache_.size(); }

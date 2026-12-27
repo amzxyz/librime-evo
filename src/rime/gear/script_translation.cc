@@ -8,7 +8,6 @@
 #include <iterator>
 #include <optional>
 #include <utf8.h>
-#include <rime/gear/auxiliary_matcher.h>
 #include <rime/gear/script_translator.h>
 #include <rime/gear/user_rank.h>
 
@@ -24,7 +23,7 @@ ScriptTranslation::ScriptTranslation(
     int max_sentences,
     double sentence_cutoff_threshold,
     bool use_direct_char_aux,
-    string auxiliary_suffix,
+    an<const AuxiliarySuffixLookup> auxiliary_suffix,
     DictTextFilter charset,
     an<const DirectWordAuxiliary> word_auxiliary,
     bool auxiliary_words_only)
@@ -121,7 +120,7 @@ an<Translation> ScriptTranslation::RecoverTailCompletion(
   // dictionary candidates it produced intact.
   auto literal = New<ScriptTranslation>(
       translator_, nullptr, poet_, input, start_, end_of_input_, max_sentences_,
-      sentence_cutoff_threshold_, false, string{}, charset_);
+      sentence_cutoff_threshold_, false, nullptr, charset_);
   literal->syllabifier_->BuildSyllableGraph(*dict.prism(),
                                             dict.spelling_view());
   const auto& syllables = literal->syllable_graph();
@@ -135,25 +134,6 @@ an<Translation> ScriptTranslation::RecoverTailCompletion(
   literal->phrase_.reset();
   literal->user_phrase_.reset();
   return literal->CheckEmpty() ? nullptr : literal;
-}
-
-template <class Collector>
-static void FilterAuxiliarySuffixEntries(
-    const an<Collector>& collector,
-    const std::shared_ptr<AuxiliaryMatcher>& matcher,
-    const string& suffix) {
-  if (!collector || !matcher || suffix.empty())
-    return;
-  for (auto it = collector->begin(); it != collector->end();) {
-    it->second.AddFilter([matcher, suffix](an<DictEntry> entry) {
-      const bool keep = entry && matcher->Match(entry->text, suffix);
-      return keep;
-    });
-    if (it->second.exhausted())
-      it = collector->erase(it);
-    else
-      ++it;
-  }
 }
 
 template <class Collector>
@@ -253,15 +233,25 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   const bool recover_neighbors = purpose == LookupPurpose::kNeighborRecovery;
   if (recover_neighbors)
     syllabifier_->EnableNeighborRecovery();
-  size_t consumed =
-      syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
+  const bool suffix_spelling = window && auxiliary_suffix_;
+  const bool reuse_spelling =
+      suffix_spelling && window->suffix_spelling &&
+      window->suffix_spelling->input() == syllabifier_->input();
+  if (reuse_spelling) {
+    syllabifier_ = window->suffix_spelling;
+  } else {
+    syllabifier_->BuildSyllableGraph(*dict->prism(), dict->spelling_view());
+    if (window)
+      window->suffix_spelling = suffix_spelling ? syllabifier_ : nullptr;
+  }
   const auto& syllable_graph = syllabifier_->syllable_graph();
+  const size_t consumed = syllable_graph.interpreted_length;
   if (word_auxiliary_ &&
       start_ + consumed + word_auxiliary_length() != end_of_input_) {
     return false;
   }
   auto ambiguous_runs =
-      word_auxiliary_ || !auxiliary_suffix_.empty() || auxiliary_words_only_
+      word_auxiliary_ || auxiliary_suffix_ || auxiliary_words_only_
           ? vector<AmbiguousInitialRun>{}
           : FindAmbiguousInitialRuns(syllable_graph);
   const bool allow_prediction = ambiguous_runs.empty();
@@ -283,7 +273,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   const bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
   if (window && syllable_graph.has_auxiliary)
     window = nullptr;
-  if (window)
+  if (window && !reuse_spelling)
     window->Refresh(syllabifier_->input(), syllable_graph);
 
   std::optional<Dictionary::LookupCache> first_lookup;
@@ -329,16 +319,21 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
     for (auto& [end, entries] : *phrase_)
       entries.AddTextFilter(charset_);
   }
+  WordQuery query;
   if (word_auxiliary_) {
     FilterDirectWordAuxiliaryEntries(phrase_, consumed, word_auxiliary_,
                                      syllabifier_);
     FilterDirectWordAuxiliaryEntries(user_phrase_, consumed, word_auxiliary_,
                                      syllabifier_);
-  } else if (!auxiliary_suffix_.empty()) {
-    FilterAuxiliarySuffixEntries(phrase_, translator_->auxiliary_matcher(),
-                                 auxiliary_suffix_);
-    FilterAuxiliarySuffixEntries(user_phrase_, translator_->auxiliary_matcher(),
-                                 auxiliary_suffix_);
+  } else if (auxiliary_suffix_) {
+    query = auxiliary_suffix_->Bind(*dict, *translator_, *syllabifier_);
+    const auto accept = query.Slice(0, query.length);
+    if (phrase_)
+      for (auto& [end, entries] : *phrase_)
+        entries.AddWordFilter(accept);
+    if (user_phrase_)
+      for (auto& [end, entries] : *user_phrase_)
+        entries.AddWordFilter(accept);
   } else if (purpose == LookupPurpose::kOrdinary &&
              syllable_graph.has_auxiliary) {
     // A weak AUX spelling must not hide the same word's ordinary prefix when
@@ -362,7 +357,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   // 手排过滤只会耗尽桶内迭代器，不会删除外层编码桶；这里统一清理。
   RemoveExhaustedBuckets(phrase_);
   RemoveExhaustedBuckets(user_phrase_);
-  if ((!phrase_ || phrase_->empty()) &&
+  if (!auxiliary_suffix_ && (!phrase_ || phrase_->empty()) &&
       (!user_phrase_ || user_phrase_->empty()))
     return false;
 
@@ -407,11 +402,11 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
       has_reliable_phrase || has_reliable_user_phrase;
   const bool supplement_dictionary =
       has_reliable_match && max_sentences_ > 1 &&
-      start_ + consumed == end_of_input_ && auxiliary_suffix_.empty() &&
+      start_ + consumed == end_of_input_ && !auxiliary_suffix_ &&
       !syllable_graph.has_auxiliary && poet_->HasExactCollocationModel();
   const bool try_tail_completion =
       purpose == LookupPurpose::kOrdinary && max_sentences_ &&
-      auxiliary_suffix_.empty() && start_ + consumed == end_of_input_ &&
+      !auxiliary_suffix_ && start_ + consumed == end_of_input_ &&
       HasSingleLetterCompletion(syllable_graph, syllabifier_->input()) &&
       poet_->HasExactCollocationModel();
   if (try_tail_completion && !HasCompleteDictionaryTail(consumed)) {
@@ -420,20 +415,10 @@ bool ScriptTranslation::Evaluate(Dictionary* dict,
   if (sentences_.empty() && max_sentences_ && has_at_least_two_syllables &&
       (!has_reliable_match || supplement_dictionary)) {
     sentences_ = MakeSentences(dict, user_dict, ambiguous_runs, lookup, window,
-                               supplement_dictionary);
+                               supplement_dictionary, query);
     if (supplement_dictionary && !sentences_.empty())
       supplements_remaining_ = max_sentences_ - 1;
   }
-  if (!auxiliary_suffix_.empty() && translator_->auxiliary_matcher()) {
-    for (auto it = sentences_.begin(); it != sentences_.end();) {
-      if (!translator_->auxiliary_matcher()->Match((*it)->text(),
-                                                   auxiliary_suffix_))
-        it = sentences_.erase(it);
-      else
-        ++it;
-    }
-  }
-
   if (CheckEmpty())
     return false;
   return true;
@@ -508,18 +493,22 @@ an<Candidate> ScriptTranslation::Peek() {
   if (candidate_source_ == kUninitialized && !PrepareCandidate()) {
     return nullptr;
   }
-  if (candidate_->preedit().empty()) {
-    candidate_->set_preedit(syllabifier_->GetPreeditString(*candidate_));
+  PrepareDisplay(candidate_.get());
+  return candidate_;
+}
+
+void ScriptTranslation::PrepareDisplay(Phrase* candidate) {
+  if (candidate->preedit().empty()) {
+    candidate->set_preedit(syllabifier_->GetPreeditString(*candidate));
   }
-  if (candidate_->comment().empty()) {
-    auto spelling = syllabifier_->GetOriginalSpelling(*candidate_);
+  if (candidate->comment().empty()) {
+    auto spelling = syllabifier_->GetOriginalSpelling(*candidate);
     if (!spelling.empty() && (translator_->always_show_comments() ||
-                              spelling != candidate_->preedit())) {
-      candidate_->set_comment(spelling);
+                              spelling != candidate->preedit())) {
+      candidate->set_comment(spelling);
     }
   }
-  candidate_->set_syllabifier(syllabifier_);
-  return candidate_;
+  candidate->set_syllabifier(syllabifier_);
 }
 
 template <typename T>

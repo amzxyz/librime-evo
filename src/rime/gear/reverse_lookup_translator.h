@@ -15,6 +15,7 @@
 namespace rime {
 
 class Dictionary;
+class DictEntryIterator;
 class ReverseLookupDictionary;
 class Table;
 class TranslatorOptions;
@@ -22,8 +23,11 @@ class TranslatorOptions;
 class ReverseLookupTranslator : public Translator {
  public:
   ReverseLookupTranslator(const Ticket& ticket);
+  ~ReverseLookupTranslator() override;
 
   an<Translation> Query(const string& input, const Segment& segment) override;
+  // Look up a bare code using the same spelling and completion as Query().
+  DictEntryIterator LookupCode(const string& code, bool* exact = nullptr);
   bool PrepareSetting(const string& group,
                       const vector<string>& values) override;
 

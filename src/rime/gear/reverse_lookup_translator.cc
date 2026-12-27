@@ -109,6 +109,8 @@ ReverseLookupTranslator::ReverseLookupTranslator(const Ticket& ticket)
   config->GetString(name_space_ + "/tag", &tag_);
 }
 
+ReverseLookupTranslator::~ReverseLookupTranslator() = default;
+
 bool ReverseLookupTranslator::PrepareSetting(const string& group,
                                              const vector<string>& values) {
   if (!options_ && engine_) {
@@ -130,6 +132,12 @@ void ReverseLookupTranslator::InitializeDictionary() {
   options_ = std::make_unique<TranslatorOptions>(ticket);
   if (auto* component = Dictionary::Require("dictionary"))
     dict_.reset(component->Create(ticket));
+  if (config) {
+    config->GetBool(name_space_ + "/syllable_lookup", &syllable_lookup_);
+    bool enabled;
+    if (!config->GetBool(name_space_ + "/enable_completion", &enabled))
+      options_->set_enable_completion(false);
+  }
 }
 
 void ReverseLookupTranslator::Initialize() {
@@ -145,12 +153,6 @@ void ReverseLookupTranslator::Initialize() {
   config->GetString(name_space_ + "/prefix", &prefix_);
   config->GetString(name_space_ + "/suffix", &suffix_);
   config->GetString(name_space_ + "/tips", &tips_);
-  config->GetBool(name_space_ + "/syllable_lookup", &syllable_lookup_);
-  {
-    bool enabled = false;
-    if (!config->GetBool(name_space_ + "/enable_completion", &enabled))
-      options_->set_enable_completion(false);  // overridden default
-  }
 
   auto* rev_component =
       ReverseLookupDictionary::Require("reverse_lookup_dictionary");
@@ -171,9 +173,6 @@ an<Translation> ReverseLookupTranslator::Query(const string& input,
     return nullptr;
   if (!initialized_)
     Initialize();  // load reverse dict at first use
-  if (!dict_ || !options_ ||
-      !options_->SelectPrism(dict_.get(), engine_->context()))
-    return nullptr;
   DLOG(INFO) << "input = '" << input << "', [" << segment.start << ", "
              << segment.end << ")";
 
@@ -194,50 +193,60 @@ an<Translation> ReverseLookupTranslator::Query(const string& input,
     const_cast<Segment*>(&segment)->prompt = tips_;
   }
 
-  DictEntryIterator iter;
   bool quality = false;
-  if (start < input.length()) {
+  auto iter = LookupCode(code, &quality);
+  if (iter.exhausted())
+    return nullptr;
+  return Cached<ReverseLookupTranslation>(
+      rev_dict_.get(), rev_weight_tables_, options_.get(), code, segment.start,
+      segment.end, preedit, std::move(iter), quality);
+}
+
+DictEntryIterator ReverseLookupTranslator::LookupCode(const string& code,
+                                                      bool* exact) {
+  if (exact)
+    *exact = false;
+  if (code.empty() || !engine_)
+    return {};
+  if (!options_)
+    InitializeDictionary();
+  DictEntryIterator iter;
+  if (!dict_ || !options_->SelectPrism(dict_.get(), engine_->context()))
+    return iter;
+  const bool completion = options_->enable_completion();
+  bool quality = false;
+  if (completion && !syllable_lookup_) {
+    dict_->LookupWords(&iter, code, true, 100, nullptr);
+    quality = !iter.exhausted() && !iter.Peek()->remaining_code_length;
+  } else {
+    SyllableGraph graph;
+    Syllabifier syllabifier(options_->delimiters(),
+                            !syllable_lookup_ || completion,
+                            options_->strict_spelling());
+    syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
+    const size_t consumed = syllabifier.BuildSyllableGraph(
+        code, *dict_->prism(), &graph, dict_->spelling_view(),
+        syllable_lookup_);
+    if (consumed != code.length())
+      return iter;
     if (syllable_lookup_) {
-      SyllableGraph graph;
-      const bool completion = options_->enable_completion();
-      Syllabifier syllabifier(options_->delimiters(), completion,
-                              options_->strict_spelling());
-      syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
-      size_t consumed = syllabifier.BuildSyllableGraph(
-          code, *dict_->prism(), &graph, dict_->spelling_view(), true);
-      if (consumed == code.length()) {
-        iter = DictEntryIterator(
-            dict_->LookupReverseSequences(graph, completion, 100));
-        quality = !iter.exhausted() && !iter.Peek()->remaining_code_length;
-      }
-    } else if (options_->enable_completion()) {
-      dict_->LookupWords(&iter, code, true, 100, nullptr);
-      quality = !iter.exhausted() && (iter.Peek()->remaining_code_length == 0);
+      iter = DictEntryIterator(
+          dict_->LookupReverseSequences(graph, completion, 100));
+      quality = !iter.exhausted() && !iter.Peek()->remaining_code_length;
     } else {
       // 2012-04-08 gongchen: fetch multi-syllable words from rev-lookup table
-      SyllableGraph graph;
-      Syllabifier syllabifier(options_->delimiters(), true,
-                              options_->strict_spelling());
-      syllabifier.SetFuzzyMask(dict_->fuzzy_mask());
-      size_t consumed = syllabifier.BuildSyllableGraph(
-          code, *dict_->prism(), &graph, dict_->spelling_view());
-      if (consumed == code.length()) {
-        auto collector = dict_->Lookup(graph, 0);
-        if (collector && !collector->empty() &&
-            collector->rbegin()->first == consumed) {
-          iter = std::move(collector->rbegin()->second);
-          quality = !graph.vertices.empty() &&
-                    (graph.vertices.rbegin()->second == kNormalSpelling);
-        }
+      auto collector = dict_->Lookup(graph, 0);
+      if (collector && !collector->empty() &&
+          collector->rbegin()->first == consumed) {
+        iter = std::move(collector->rbegin()->second);
+        quality = !graph.vertices.empty() &&
+                  graph.vertices.rbegin()->second == kNormalSpelling;
       }
     }
   }
-  if (!iter.exhausted()) {
-    return Cached<ReverseLookupTranslation>(
-        rev_dict_.get(), rev_weight_tables_, options_.get(), code,
-        segment.start, segment.end, preedit, std::move(iter), quality);
-  }
-  return nullptr;
+  if (exact)
+    *exact = quality;
+  return iter;
 }
 
 }  // namespace rime

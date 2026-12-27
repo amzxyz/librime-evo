@@ -26,10 +26,12 @@ class Dictionary;
 class EnglishTranslator;
 class FixedWordSource;
 class Poet;
+class ReverseLookupTranslator;
 class ScriptTranslation;
 class SentenceWindow;
 class UserDictionary;
 struct SyllableGraph;
+struct AuxiliarySuffixLookup;
 
 class ScriptTranslator : public Translator,
                          public Memory,
@@ -58,7 +60,7 @@ class ScriptTranslator : public Translator,
   bool AppliesToCodeChoice(const Segment& segment) override;
   vector<string> CodeChoiceSyllables(const string& code) override;
   bool SupportsAuxiliarySuffix() const override {
-    return !auxiliary_type_.empty();
+    return !suffix_sources_.empty();
   }
   bool Memorize(const CommitEntry& commit_entry) override;
   bool PrepareForReload() override;
@@ -106,6 +108,9 @@ class ScriptTranslator : public Translator,
  private:
   the<EnglishTranslator> english_translator_;
   vector<the<FixedWordSource>> fixed_sources_;
+  enum class SuffixSource { kAux, kReverse };
+  vector<SuffixSource> suffix_sources_;
+  vector<the<ReverseLookupTranslator>> suffix_reverse_lookups_;
   double first_chinese_word_margin_ = 0.;
   bool compose_mixed_english_ = true;
   bool allow_ambiguous_mixed_english_ = false;
@@ -115,6 +120,9 @@ class ScriptTranslator : public Translator,
   boost::signals2::scoped_connection window_delete_connection_;
   bool CollectSelectedPhrase(Context* ctx, DictEntry* entry);
   void LoadSources(Config* config);
+  void LoadAuxiliarySuffixSources(Config* config);
+  vector<an<const AuxiliarySuffixLookup>> LookupAuxiliarySuffix(
+      const string& code);
   bool WritePhrase(Memory* writer, const DictEntry& entry, bool learn);
   bool PrepareAuxiliary(const string& value);
   bool LoadAuxiliaryMatcher();

@@ -247,7 +247,7 @@ DictEntryIterator::DictEntryIterator(const DictEntryIterator& other)
       ordered_index_(other.ordered_index_),
       ordered_mode_(other.ordered_mode_),
       has_abbreviated_auxiliary_(other.has_abbreviated_auxiliary_),
-      text_filter_(other.text_filter_) {}
+      word_filter_(other.word_filter_) {}
 
 DictEntryIterator& DictEntryIterator::operator=(
     const DictEntryIterator& other) {
@@ -291,6 +291,8 @@ std::map<Code, double> DictEntryIterator::TopWeightsByCode(
       const auto& entry = ordered_entries_[index];
       if (!entry || !entry->IsExactMatch() || entry->remaining_code_length != 0)
         continue;
+      if (word_filter_ && !word_filter_(entry->text, entry->code))
+        continue;
       const Code key = separate_readings ? entry->code : Code{};
       auto it = result.find(key);
       if (it == result.end())
@@ -308,11 +310,11 @@ std::map<Code, double> DictEntryIterator::TopWeightsByCode(
       continue;
     const Code key = separate_readings ? c.code : Code{};
     size_t cursor = c.cursor;
-    if (text_filter_) {
+    if (word_filter_) {
       while (cursor < c.size) {
         const auto text = c.table->GetEntryText(c.entries[cursor]);
         if ((!c.auxiliary_path || c.auxiliary_path->Matches(text)) &&
-            text_filter_(text))
+            word_filter_(text, c.code))
           break;
         ++cursor;
       }
@@ -415,15 +417,24 @@ void DictEntryIterator::AddFilter(DictEntryFilter filter) {
 }
 
 void DictEntryIterator::AddTextFilter(DictTextFilter filter) {
+  if (filter)
+    AddWordFilter(
+        [filter = std::move(filter)](const string& text, const Code&) {
+          return filter(text);
+        });
+}
+
+void DictEntryIterator::AddWordFilter(DictWordFilter filter) {
   if (!filter)
     return;
-  if (text_filter_) {
-    text_filter_ = [previous = std::move(text_filter_),
-                    filter = std::move(filter)](const string& text) {
-      return previous(text) && filter(text);
+  if (word_filter_) {
+    word_filter_ = [previous = std::move(word_filter_),
+                    filter = std::move(filter)](const string& text,
+                                                const Code& code) {
+      return previous(text, code) && filter(text, code);
     };
   } else {
-    text_filter_ = std::move(filter);
+    word_filter_ = std::move(filter);
   }
   SkipRejectedEntries();
 }
@@ -432,14 +443,15 @@ an<DictEntry> DictEntryIterator::Peek() {
   return ReadEntry(nullptr);
 }
 
-an<DictEntry> DictEntryIterator::ReadEntry(const DictTextFilter* text_filter) {
+an<DictEntry> DictEntryIterator::ReadEntry(const DictWordFilter* word_filter) {
   if (exhausted())
     return nullptr;
   if (ordered_mode_ || entry_) {
     const auto& entry =
         ordered_mode_ ? ordered_entries_[ordered_index_] : entry_;
-    return text_filter && entry && !(*text_filter)(entry->text) ? nullptr
-                                                                : entry;
+    return word_filter && entry && !(*word_filter)(entry->text, entry->code)
+               ? nullptr
+               : entry;
   }
   // Predictive lookups rank the first candidate as well.
   if (query_result_->sort_on_peek && !query_result_->is_heap)
@@ -448,7 +460,7 @@ an<DictEntry> DictEntryIterator::ReadEntry(const DictTextFilter* text_filter) {
   const auto& e = chunk.entries[chunk.cursor];
   auto text = chunk.table->GetEntryText(e);
   // Reject text before allocating an entry and copying its code.
-  if (text_filter && !(*text_filter)(text))
+  if (word_filter && !(*word_filter)(text, chunk.code))
     return nullptr;
 
   DLOG(INFO) << "creating temporary dict entry '" << text << "'.";
@@ -469,11 +481,11 @@ an<DictEntry> DictEntryIterator::ReadEntry(const DictTextFilter* text_filter) {
 }
 
 bool DictEntryIterator::SkipRejectedEntries() {
-  if (!filter_ && !text_filter_)
+  if (!filter_ && !word_filter_)
     return !exhausted();
-  const auto* text_filter = text_filter_ ? &text_filter_ : nullptr;
+  const auto* word_filter = word_filter_ ? &word_filter_ : nullptr;
   while (!exhausted()) {
-    auto entry = ReadEntry(text_filter);
+    auto entry = ReadEntry(word_filter);
     if (entry && (!filter_ || filter_(entry)))
       return true;
     entry_.reset();
