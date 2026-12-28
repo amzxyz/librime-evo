@@ -319,6 +319,41 @@ TEST_F(RimeAuxiliaryLookupTest, ExplicitAutoResourceCompilesSelectedRules) {
   EXPECT_FALSE(database.Lookup("rx", &characters));
 }
 
+TEST_F(RimeAuxiliaryLookupTest, SourceOverrideKeepsGroupsAndRestoresDefault) {
+  const path schema_path{"aux_path_test.schema.yaml"};
+  Config schema;
+  ASSERT_TRUE(schema.LoadFromFile(schema_path));
+  const string key = "build/$aux_path_test_aux/source";
+  vector<DictCompiler::AuxiliarySpec> specs;
+  for (const char* invalid :
+       {"../escape.yaml", "/tmp/test.yaml", "data.txt", ""}) {
+    ASSERT_TRUE(schema.SetString(key, invalid));
+    EXPECT_FALSE(DictCompiler::ReadAuxiliaryBuildSpecs(&schema, &specs));
+  }
+  const path directory{"aux_path_import"};
+  std::filesystem::create_directory(directory);
+  const auto imported = directory / "replacement.yaml";
+  std::ofstream(imported) << "你\tzz\n";
+  database_.reset();
+  ASSERT_TRUE(schema.SetString(key, "aux_path_import/replacement.yaml"));
+  ASSERT_TRUE(schema.SaveToFile(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(schema_path));
+  auto lookup = [](const string& code) {
+    AuxiliaryDb db(path{"aux_path_test.aux.bin"});
+    vector<AuxiliaryCharacter> entries;
+    return db.Load() && db.Lookup(code, &entries);
+  };
+  EXPECT_TRUE(lookup("zz/"));
+  EXPECT_FALSE(lookup("rx/"));
+  ASSERT_TRUE(schema.SetItem(key, nullptr));
+  ASSERT_TRUE(schema.SaveToFile(schema_path));
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(schema_path));
+  EXPECT_TRUE(lookup("rx/"));
+  EXPECT_FALSE(lookup("zz/"));
+  std::filesystem::remove(imported);
+  std::filesystem::remove(directory);
+}
+
 TEST_F(RimeAuxiliaryLookupTest, NoRulesDoNotReadAuxiliarySource) {
   Config schema;
   ASSERT_TRUE(schema.SaveToFile(path{"aux_path_test.schema.yaml"}));

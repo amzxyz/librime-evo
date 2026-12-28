@@ -29,6 +29,7 @@
 #include <rime/dict/prism.h>
 #include <rime/config/resource_config.h>
 #include <rime/dict/schema_resource_validation.h>
+#include <rime/path_resolver.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
 #include <rime/dict/table.h>
 #include <rime/resource.h>
@@ -227,14 +228,22 @@ static uint32_t compute_dict_file_checksum(uint32_t initial_checksum,
   return cc.Checksum();
 }
 
+static path AuxiliarySource(const string& name) {
+  const auto& deployer = Service::instance().deployer();
+  auto file = safe_path::ExistingFile(deployer.user_data_dir, name);
+  return file.empty() ? safe_path::ExistingFile(deployer.shared_data_dir, name)
+                      : file;
+}
+
 uint64_t DictCompiler::EstimateMemory(const string& dict_name,
                                       bool auxiliary,
                                       const vector<string>& packs) {
   constexpr uint64_t kEstimatedBytesPerSourceByte = 32;
   the<ResourceResolver> resolver(
       Service::instance().CreateResourceResolver({"source_file", "", ""}));
-  const path source =
-      resolver->ResolvePath(dict_name + (auxiliary ? ".yaml" : ".dict.yaml"));
+  const path source = auxiliary
+                          ? AuxiliarySource(dict_name + ".yaml")
+                          : resolver->ResolvePath(dict_name + ".dict.yaml");
   std::ifstream stream(static_cast<const std::filesystem::path&>(source));
   DictSettings settings;
   set<path> sources{source};
@@ -762,6 +771,17 @@ bool DictCompiler::ReadAuxiliaryBuildSpecs(Config* schema,
       return false;
     AuxiliarySpec source;
     source.source = resource.name;
+    // A source override changes only the table input. Group names, rules and
+    // consumers keep the schema's original resource identities.
+    if (resource.definition->HasKey("source")) {
+      auto file = resource.definition->GetValue("source");
+      if (!file || !safe_path::ValidRelativeName(file->str()) ||
+          !boost::ends_with(file->str(), ".yaml")) {
+        LOG(ERROR) << "invalid auxiliary source for " << resource.name;
+        return false;
+      }
+      source.source = file->str();
+    }
     for (const auto& item : *groups) {
       string name;
       auto rules = As<ConfigList>(item.second);
@@ -799,10 +819,8 @@ bool DictCompiler::CompileAuxiliary(
     return false;
   if (!boost::iends_with(source_name, ".yaml"))
     source_name += ".yaml";
-  the<ResourceResolver> source_resolver(
-      Service::instance().CreateResourceResolver({"source_file", "", ""}));
-  const auto source = source_resolver->ResolvePath(source_name);
-  if (!std::filesystem::exists(source)) {
+  const auto source = AuxiliarySource(source_name);
+  if (source.empty()) {
     LOG(ERROR) << "auxiliary source '" << source_name << "' does not exist";
     return false;
   }
