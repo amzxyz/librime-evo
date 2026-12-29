@@ -15,6 +15,7 @@ jobs:
   macos:
     uses: ./.github/workflows/macos-build.yml
     with:
+      nightly_sdk: ${{ github.ref == 'refs/heads/main' }}
       rime_plugins: amzxyz/librime-evo-lua amzxyz/librime-evo-octagram rime/librime-predict
 
   windows:

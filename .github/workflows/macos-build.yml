@@ -6,22 +6,22 @@ on:
         default: ${{ github.repository }}
         required: false
         type: string
+      nightly_sdk:
+        description: Build the main-branch universal SDK on an Intel host.
+        type: boolean
+        default: false
       rime_plugins:
         required: false
         type: string
 jobs:
   build:
-    runs-on: ${{ matrix.runs-on }}
+    # Nightly publication also gates Windows downloads. Keep ARM hardware
+    # tests in Commit CI and tagged releases, independent of the nightly SDK.
+    runs-on: ${{ matrix.variant == 'universal' && !inputs.nightly_sdk && 'macos-26' || 'macos-26-intel' }}
     strategy:
       fail-fast: false
       matrix:
-        runs-on: [macos-26-intel, macos-26]
-        include:
-          - runs-on: macos-26-intel
-            create-distributable: false
-          - runs-on: macos-26
-            create-distributable: true
-            build_variant: universal
+        variant: ${{ fromJSON(inputs.nightly_sdk && '["universal"]' || '["native","universal"]') }}
     env:
       BOOST_ROOT: ${{ github.workspace }}/deps/boost
       RIME_PLUGINS: ${{ inputs.rime_plugins }}
@@ -51,7 +51,7 @@ jobs:
           echo git_ref_name="$(git describe --always)" >> $GITHUB_ENV
 
       - name: Configure build variant
-        if: matrix.build_variant == 'universal'
+        if: matrix.variant == 'universal'
         run: |
           echo BUILD_UNIVERSAL=1 >> $GITHUB_ENV
 
@@ -70,7 +70,7 @@ jobs:
             include
             lib
             share
-          key: ${{ runner.os }}-${{ matrix.build_variant || runner.arch }}-deps-${{ hashFiles('submodule-status') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.variant }}-deps-${{ hashFiles('submodule-status') }}
 
       - name: Build dependencies
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -83,20 +83,23 @@ jobs:
         run: make test
 
       - name: Create distributable
-        if: matrix.create-distributable
+        if: matrix.variant == 'universal'
         run: |
           make install
-          tar -cjvf rime-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.build_variant || runner.arch }}.tar.bz2 \
+          for binary in dist/lib/librime.1.dylib dist/lib/rime-plugins/librime-{lua,octagram,predict}.dylib lib/libyaml-cpp.a; do
+            lipo "$binary" -verify_arch arm64 x86_64
+          done
+          tar -cjvf rime-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.variant }}.tar.bz2 \
           dist version-info.txt
-          tar -cjvf rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.build_variant || runner.arch }}.tar.bz2 \
+          tar -cjvf rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.variant }}.tar.bz2 \
           --exclude '*/.placeholder' \
           bin include lib share
 
       - name: Upload artifacts
-        if: matrix.create-distributable
+        if: matrix.variant == 'universal'
         uses: actions/upload-artifact@v7
         with:
-          name: artifact-${{ runner.os }}-${{ matrix.build_variant || runner.arch }}
+          name: artifact-${{ runner.os }}-${{ matrix.variant }}
           path: |
-            rime-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.build_variant || runner.arch }}.tar.bz2
-            rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.build_variant || runner.arch }}.tar.bz2
+            rime-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.variant }}.tar.bz2
+            rime-deps-${{ env.git_ref_name }}-${{ runner.os }}-${{ matrix.variant }}.tar.bz2
