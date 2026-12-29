@@ -330,7 +330,7 @@ TEST_F(RimeAuxiliaryLookupTest, SourceOverrideKeepsGroupsAndRestoresDefault) {
     ASSERT_TRUE(schema.SetString(key, invalid));
     EXPECT_FALSE(DictCompiler::ReadAuxiliaryBuildSpecs(&schema, &specs));
   }
-  const path directory{"aux_path_import"};
+  const std::filesystem::path directory{"aux_path_import"};
   std::filesystem::create_directory(directory);
   const auto imported = directory / "replacement.yaml";
   std::ofstream(imported) << "你\tzz\n";

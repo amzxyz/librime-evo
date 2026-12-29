@@ -698,7 +698,7 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
 }
 
 TEST_F(RimeWorkspacePrismTest, DeploysRewriterBoundToAuxiliarySetting) {
-  std::ofstream(root_ / "aux.yaml") << "你\trx;re\n";
+  std::ofstream(root_ / "workspace_prism_aux.yaml") << "你\trx;re\n";
   std::ofstream(root_ / "parts_a.tsv") << "你\t亻小 rx\n";
   std::ofstream(root_ / "parts_b.tsv") << "你\t亻尔 re\n";
   std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
@@ -720,6 +720,7 @@ TEST_F(RimeWorkspacePrismTest, DeploysRewriterBoundToAuxiliarySetting) {
     mode: comment
   build/$aux:
     type: auxiliary
+    source: workspace_prism_aux.yaml
     aux:
       $parts_a: ["aux|^([a-z]+);[a-z]+$|$1|"]
       $parts_b: ["aux|^[a-z]+;([a-z]+)$|$1|"]
@@ -1035,10 +1036,11 @@ TEST(RimeBuildPlanTest, ResourceAliasesResolveToOneUnit) {
 }
 
 TEST_F(RimeWorkspacePrismTest, ForcedCompilationRebuildsAuxiliaryGroups) {
-  std::ofstream(root_ / "aux.yaml") << "你\trx\n";
+  std::ofstream(root_ / "workspace_prism_aux.yaml") << "你\trx\n";
   std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
   build/$aux:
     type: auxiliary
+    source: workspace_prism_aux.yaml
     aux:
       $direct: ["aux|^([a-z]+)$|$1|"]
       $suffix: ["aux|^([a-z]+)$|$1/|"]
