@@ -17,8 +17,10 @@ namespace {
 std::atomic<uint64_t> serial{0};
 
 int Severity(const string& level) {
-  if (level == "error") return 2;
-  if (level == "warning") return 1;
+  if (level == "error")
+    return 2;
+  if (level == "warning")
+    return 1;
   return 0;
 }
 
@@ -32,16 +34,22 @@ an<Menu> SelectionMenu(const CandidateList& items) {
 }
 }  // namespace
 
-Panel::Panel(Context* context) : ctx_(context) { Begin(); }
+Panel::Panel(Context* context) : ctx_(context) {
+  Begin();
+}
 
-void Panel::Change() { revision_ = ++serial; }
+void Panel::Change() {
+  revision_ = ++serial;
+}
 
 void Panel::Configure(int flags) {
-  if (flags == flags_) return;
+  if (flags == flags_)
+    return;
   const bool rebuild = (flags ^ flags_) & RIME_PANEL_ENABLED;
   flags_ = flags;
   ResetInteraction();
-  if (rebuild) Begin();
+  if (rebuild)
+    Begin();
   if (rebuild && ctx_->IsComposing())
     ctx_->RefreshNonConfirmedComposition();
 }
@@ -65,10 +73,12 @@ void Panel::ResetInteraction() {
 }
 
 vector<Panel::Tip> Panel::Tips() const {
-  if (!ctx_->IsComposing()) return {};
+  if (!ctx_->IsComposing())
+    return {};
   auto tips = tips_;
   auto legacy = ctx_->composition().GetPrompt();
-  if (!legacy.empty()) tips.push_back({"segment", legacy, "info", 0});
+  if (!legacy.empty())
+    tips.push_back({"segment", legacy, "info", 0});
   std::stable_sort(tips.begin(), tips.end(), [](const Tip& a, const Tip& b) {
     return make_pair(Severity(a.level), a.priority) >
            make_pair(Severity(b.level), b.priority);
@@ -76,14 +86,19 @@ vector<Panel::Tip> Panel::Tips() const {
   return tips;
 }
 
-bool Panel::SetTip(const string& id, const string& text, const string& level,
-                   int priority, uint64_t generation) {
+bool Panel::SetTip(const string& id,
+                   const string& text,
+                   const string& level,
+                   int priority,
+                   uint64_t generation) {
   if (!enabled() || id.empty() || generation != generation_ ||
-      !ctx_->IsComposing()) return false;
+      !ctx_->IsComposing())
+    return false;
   auto it = std::find_if(tips_.begin(), tips_.end(),
                          [&](const Tip& tip) { return tip.id == id; });
   if (text.empty()) {
-    if (it == tips_.end()) return true;
+    if (it == tips_.end())
+      return true;
     tips_.erase(it);
   } else if (it == tips_.end()) {
     tips_.push_back({id, text, level, priority});
@@ -96,19 +111,24 @@ bool Panel::SetTip(const string& id, const string& text, const string& level,
   return true;
 }
 
-bool Panel::Publish(const string& source, CandidateList items, bool fallback,
+bool Panel::Publish(const string& source,
+                    CandidateList items,
+                    bool fallback,
                     uint64_t generation) {
   if (!enabled() || generation != generation_ || source.empty() ||
-      ctx_->composition().empty()) return false;
+      ctx_->composition().empty())
+    return false;
   const auto& seg = ctx_->composition().back();
   for (const auto& cand : items) {
     if (!cand || cand->text().empty() || cand->start() != seg.start ||
-        cand->end() <= seg.start || cand->end() > seg.end) return false;
+        cand->end() <= seg.start || cand->end() > seg.end)
+      return false;
   }
   // A library is an explicitly opened source, never part of the inline
   // suggestions. Keep its objects separately so Escape restores the exact row.
   if (source == "emoji_library") {
-    if (emoji_) return false;
+    if (emoji_)
+      return false;
     faces_.clear();
     set<string> seen;
     for (auto& item : items) {
@@ -120,20 +140,22 @@ bool Panel::Publish(const string& source, CandidateList items, bool fallback,
   auto it = std::find_if(sources_.begin(), sources_.end(),
                          [&](const Source& s) { return s.id == source; });
   if (it == sources_.end()) {
-    if (items.empty()) return true;
+    if (items.empty())
+      return true;
     sources_.push_back({source, std::move(items), fallback});
   } else {
     it->items = std::move(items);
     it->fallback = fallback;
   }
   // While Alt is down the visible objects stay pinned until release.
-  if (!focus_) Rebuild();
+  if (!focus_)
+    Rebuild();
   return true;
 }
 
 void Panel::Rebuild() {
   vector<Item> next;
-  set<std::tuple<size_t,size_t,string>> seen;
+  set<std::tuple<size_t, size_t, string>> seen;
   for (const auto& producer : sources_) {
     for (const auto& word : producer.items) {
       if (!seen.emplace(word->start(), word->end(), word->text()).second)
@@ -154,17 +176,20 @@ void Panel::OnHighlight(Provider provider) {
 }
 
 void Panel::Refresh() {
-  if (!enabled() || ctx_->composition().empty()) return;
+  if (!enabled() || ctx_->composition().empty())
+    return;
   auto& seg = ctx_->composition().back();
-  if (!seg.menu || seg.status >= Segment::kSelected) return;
+  if (!seg.menu || seg.status >= Segment::kSelected)
+    return;
   // Materialise only the selected item. A lazy translator or Lua filter can
   // publish auxiliary candidates during Peek(), including for an empty stream.
   auto candidate = seg.GetSelectedCandidate();
   if (!candidate && !sources_.empty()) {
     CandidateList fallback;
-    set<std::tuple<size_t,size_t,string>> seen;
+    set<std::tuple<size_t, size_t, string>> seen;
     for (auto& source : sources_) {
-      if (!source.fallback) continue;
+      if (!source.fallback)
+        continue;
       for (const auto& word : source.items) {
         if (seen.emplace(word->start(), word->end(), word->text()).second)
           fallback.push_back(word);
@@ -177,11 +202,13 @@ void Panel::Refresh() {
       Rebuild();
     }
   }
-  for (const auto& provider : providers_) provider(*this, candidate);
+  for (const auto& provider : providers_)
+    provider(*this, candidate);
 }
 
 void Panel::HighlightChanged() {
-  if (!enabled()) return;
+  if (!enabled())
+    return;
   ReleaseFocus();
   emoji_ = false;
   Change();
@@ -198,11 +225,13 @@ void Panel::ReleaseFocus() {
 
 bool Panel::SelectAux(size_t index) {
   if (index >= aux().size() || ctx_->composition().empty() ||
-      Menu::IsPreparing()) return false;
+      Menu::IsPreparing())
+    return false;
   const auto candidate = aux()[index].candidate;
   auto& seg = ctx_->composition().back();
   if (seg.status >= Segment::kSelected || candidate->start() != seg.start ||
-      candidate->end() > seg.end || candidate->end() <= seg.start) return false;
+      candidate->end() > seg.end || candidate->end() <= seg.start)
+    return false;
   // Keep the genuine candidate, language, reading, span and selection
   // notification. No display string is ever written to the application here.
   seg.menu = SelectionMenu({candidate});
@@ -211,19 +240,23 @@ bool Panel::SelectAux(size_t index) {
 }
 
 size_t Panel::PageStart(size_t columns) const {
-  if (!columns || ctx_->composition().empty()) return 0;
+  if (!columns || ctx_->composition().empty())
+    return 0;
   auto size = Capacity(columns);
   return ctx_->composition().back().selected_index / size * size;
 }
 
 bool Panel::CanExpand(size_t columns) const {
-  if (!columns || !ctx_->HasMenu()) return false;
+  if (!columns || !ctx_->HasMenu())
+    return false;
   const auto& seg = ctx_->composition().back();
   return seg.selected_index >= columns ||
          seg.menu->Prepare(columns + 1) > columns;
 }
 
-bool Panel::Action(uint64_t revision, RimePanelAction action, size_t index,
+bool Panel::Action(uint64_t revision,
+                   RimePanelAction action,
+                   size_t index,
                    size_t columns) {
   if (!enabled() || revision != revision_ || !columns || Menu::IsPreparing())
     return false;
@@ -243,34 +276,42 @@ bool Panel::Action(uint64_t revision, RimePanelAction action, size_t index,
     case RIME_PANEL_HIGHLIGHT:
       if (index < start || index - start >= size || !seg.GetCandidateAt(index))
         return false;
-      if (action == RIME_PANEL_HIGHLIGHT) return ctx_->Highlight(index);
+      if (action == RIME_PANEL_HIGHLIGHT)
+        return ctx_->Highlight(index);
       return ctx_->Select(index);
     case RIME_PANEL_EXPAND:
-      if (expanded_ || !CanExpand(columns)) return false;
+      if (expanded_ || !CanExpand(columns))
+        return false;
       expanded_ = true;
       break;
     case RIME_PANEL_COLLAPSE:
-      if (!expanded_) return false;
+      if (!expanded_)
+        return false;
       expanded_ = false;
       break;
     case RIME_PANEL_NEXT:
     case RIME_PANEL_PREVIOUS: {
       if (!ctx_->HasMenu() || (!start && action == RIME_PANEL_PREVIOUS))
         return false;
-      const auto target = action == RIME_PANEL_NEXT ? start + size : start - size;
+      const auto target =
+          action == RIME_PANEL_NEXT ? start + size : start - size;
       return seg.GetCandidateAt(target) && ctx_->Highlight(target);
     }
     case RIME_PANEL_FOCUS_AUX:
-      if (aux_.empty() || focus_ || emoji_) return false;
+      if (aux_.empty() || focus_ || emoji_)
+        return false;
       focus_ = true;
       Change();
       return true;
     case RIME_PANEL_FOCUS_MAIN:
-      if (!focused()) return false;
+      if (!focused())
+        return false;
       break;
     case RIME_PANEL_EMOJI:
-      if (!ctx_->HasMenu()) return false;
-      if (faces_.empty()) return false;
+      if (!ctx_->HasMenu())
+        return false;
+      if (faces_.empty())
+        return false;
       emoji_ = !emoji_;
       Change();
       return true;
@@ -284,11 +325,13 @@ bool Panel::Action(uint64_t revision, RimePanelAction action, size_t index,
 }
 
 bool Panel::ReleaseOrRepeat(const KeyEvent& key) {
-  if (!enabled()) return false;
+  if (!enabled())
+    return false;
   const int code = key.keycode();
   if (code == consumed_key_ && consumed_key_) {
     if (key.release() || key.alt()) {
-      if (key.release()) consumed_key_ = 0;
+      if (key.release())
+        consumed_key_ = 0;
       return true;
     }
     consumed_key_ = 0;
@@ -300,8 +343,10 @@ bool Panel::ReleaseOrRepeat(const KeyEvent& key) {
     ReleaseFocus();
     return consumed;
   }
-  if (held_ && code != XK_Alt_L && (!key.alt() || code == XK_Alt_R ||
-      key.ctrl() || key.super() || key.shift())) ReleaseFocus();
+  if (held_ && code != XK_Alt_L &&
+      (!key.alt() || code == XK_Alt_R || key.ctrl() || key.super() ||
+       key.shift()))
+    ReleaseFocus();
   return false;
 }
 
@@ -310,17 +355,22 @@ bool Panel::Key(const KeyEvent& key, size_t columns) {
       ctx_->composition().empty() || ctx_->get_option("_hide_candidate"))
     return false;
   const int code = key.keycode();
-  if (key.release()) return ReleaseOrRepeat(key);
+  if (key.release())
+    return ReleaseOrRepeat(key);
   if (code == XK_Escape) {
-    if (emoji_) return Action(revision_, RIME_PANEL_EMOJI, 0, columns);
-    if (focus_) return Action(revision_, RIME_PANEL_FOCUS_MAIN, 0, columns);
-    if (expanded_) return Action(revision_, RIME_PANEL_COLLAPSE, 0, columns);
+    if (emoji_)
+      return Action(revision_, RIME_PANEL_EMOJI, 0, columns);
+    if (focus_)
+      return Action(revision_, RIME_PANEL_FOCUS_MAIN, 0, columns);
+    if (expanded_)
+      return Action(revision_, RIME_PANEL_COLLAPSE, 0, columns);
     return false;
   }
   const bool digit = code >= XK_0 && code <= XK_9;
   const size_t slot = digit ? (code - XK_0 + 9) % 10 : 0;
   if (code == XK_Alt_L && (flags_ & RIME_PANEL_SHORTCUTS) && !emoji_) {
-    if (held_) return consume_alt_;
+    if (held_)
+      return consume_alt_;
     held_ = true;
     consume_alt_ = !aux_.empty() && ctx_->HasMenu();
     if (consume_alt_) {
@@ -330,11 +380,13 @@ bool Panel::Key(const KeyEvent& key, size_t columns) {
     return consume_alt_;
   }
   if (key.alt()) {
-    if (!held_) return false;
+    if (!held_)
+      return false;
     bool handled = false;
     if (code == XK_Up || code == XK_Down) {
-      handled = Action(revision_, code == XK_Up ? RIME_PANEL_COLLAPSE :
-                       RIME_PANEL_EXPAND, 0, columns);
+      handled = Action(revision_,
+                       code == XK_Up ? RIME_PANEL_COLLAPSE : RIME_PANEL_EXPAND,
+                       0, columns);
     } else if (digit && focus_ && (slot < 9 || columns >= 10)) {
       handled = SelectAux(slot);
     }
@@ -352,7 +404,8 @@ bool Panel::Key(const KeyEvent& key, size_t columns) {
   auto& seg = ctx_->composition().back();
   const size_t selected = seg.selected_index;
   if (code == XK_Up) {
-    if (selected >= columns) ctx_->Highlight(selected - columns);
+    if (selected >= columns)
+      ctx_->Highlight(selected - columns);
   } else {
     const auto next = selected + columns;
     auto count = seg.menu->Prepare(next + 1);
@@ -372,23 +425,37 @@ struct OwnedSnapshot : RimePanelSnapshot {
   }
 
   const char* Copy(string value) {
-    if (value.empty()) return "";
+    if (value.empty())
+      return "";
     strings.push_back(std::move(value));
     return strings.back().c_str();
   }
 
-  RimePanelItem Item(const an<Candidate>& cand, uint64_t stable_id,
-                     size_t index, const string& source, const string& label,
+  RimePanelItem Item(const an<Candidate>& cand,
+                     uint64_t stable_id,
+                     size_t index,
+                     const string& source,
+                     const string& label,
                      RimePanelAction action) {
-    return {stable_id, index, cand->start(), cand->end(), Copy(source),
-            Copy(cand->type()), Copy(cand->text()), Copy(cand->comment()),
-            Copy(label), RIME_PANEL_SELECTABLE, action};
+    return {stable_id,
+            index,
+            cand->start(),
+            cand->end(),
+            Copy(source),
+            Copy(cand->type()),
+            Copy(cand->text()),
+            Copy(cand->comment()),
+            Copy(label),
+            RIME_PANEL_SELECTABLE,
+            action};
   }
 };
 
 string Label(Schema* schema, size_t slot) {
-  if (slot < schema->select_labels().size()) return schema->select_labels()[slot];
-  if (slot < schema->select_keys().size()) return schema->select_keys().substr(slot, 1);
+  if (slot < schema->select_labels().size())
+    return schema->select_labels()[slot];
+  if (slot < schema->select_keys().size())
+    return schema->select_keys().substr(slot, 1);
   return slot < 10 ? std::to_string((slot + 1) % 10) : "";
 }
 }  // namespace
@@ -396,7 +463,8 @@ string Label(Schema* schema, size_t slot) {
 const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
   auto* ctx = session.context();
   auto* schema = session.schema();
-  if (!schema || schema->page_size() <= 0 || Menu::IsPreparing()) return nullptr;
+  if (!schema || schema->page_size() <= 0 || Menu::IsPreparing())
+    return nullptr;
   const auto& panel = ctx->panel();
   auto s = make_unique<OwnedSnapshot>();
   s->session_id = id;
@@ -418,9 +486,11 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
     s->can_expand = count > s->columns;
     for (size_t i = s->page_start; i < std::min(limit, count); ++i) {
       auto cand = seg.GetCandidateAt(i);
-      if (!cand) continue;
-      auto item = s->Item(cand, i + 1, i, cand->type(),
-                          Label(schema, i % s->columns), RIME_PANEL_SELECT_MAIN);
+      if (!cand)
+        continue;
+      auto item =
+          s->Item(cand, i + 1, i, cand->type(), Label(schema, i % s->columns),
+                  RIME_PANEL_SELECT_MAIN);
       if (i == s->highlighted) {
         using namespace user_rank;
         if (CanEdit(session.engine(), ctx, i, EditAction::kMoveUp))
@@ -436,18 +506,20 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
   if (!hidden) {
     for (const auto& entry : panel.aux()) {
       const auto i = s->side_items.size();
-      s->side_items.push_back(s->Item(entry.candidate, entry.id, i, entry.source,
-          i < 9 || (i == 9 && s->columns >= 10) ?
-          std::to_string((i + 1) % 10) : "", RIME_PANEL_SELECT_AUX));
+      s->side_items.push_back(s->Item(
+          entry.candidate, entry.id, i, entry.source,
+          i < 9 || (i == 9 && s->columns >= 10) ? std::to_string((i + 1) % 10)
+                                                : "",
+          RIME_PANEL_SELECT_AUX));
     }
   }
   for (const auto& tip : panel.Tips()) {
-    s->tip_items.push_back({s->Copy(tip.id), s->Copy(tip.text),
-                            s->Copy(tip.level), tip.priority});
+    s->tip_items.push_back(
+        {s->Copy(tip.id), s->Copy(tip.text), s->Copy(tip.level), tip.priority});
   }
   s->expanded = panel.expanded();
-  s->auxiliary_focus = panel.focused() ||
-      (s->main_items.empty() && !s->side_items.empty());
+  s->auxiliary_focus =
+      panel.focused() || (s->main_items.empty() && !s->side_items.empty());
   s->emoji_open = panel.emoji_open();
   s->generation = panel.generation();
   s->revision = panel.revision();

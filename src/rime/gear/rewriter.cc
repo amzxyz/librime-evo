@@ -45,13 +45,17 @@ void ReadStringList(Config* config, const string& key, vector<string>* values) {
 }
 // Repeated keys yield ordered alternatives; the optional third column
 // annotates an item and never becomes part of the committed text.
-an<Candidate> LookupItem(const RewriteResult& value, const string& type,
-                         size_t start, size_t end,
+an<Candidate> LookupItem(const RewriteResult& value,
+                         const string& type,
+                         size_t start,
+                         size_t end,
                          const set<string>& disabled_types) {
   const auto tab = value.value.find('\t');
   const auto text = value.value.substr(0, tab);
-  const auto comment = tab == string::npos ? string() : value.value.substr(tab + 1);
-  if (text.empty() || disabled_types.count(comment)) return nullptr;
+  const auto comment =
+      tab == string::npos ? string() : value.value.substr(tab + 1);
+  if (text.empty() || disabled_types.count(comment))
+    return nullptr;
   return New<SimpleCandidate>(type, start, end, text, comment, value.preedit);
 }
 }  // namespace
@@ -378,14 +382,17 @@ void Rewriter::LoadConfig() {
   if (auto settings = config->GetMap(name_space_ + "/exclude_settings")) {
     for (const auto& item : *settings) {
       vector<string> values;
-      ReadStringList(config, name_space_ + "/exclude_settings/" + item.first, &values);
+      ReadStringList(config, name_space_ + "/exclude_settings/" + item.first,
+                     &values);
       for (auto& value : values) {
-        if (!value.empty() && value.front() == '$') value.erase(0, 1);
+        if (!value.empty() && value.front() == '$')
+          value.erase(0, 1);
         options_.excluded_settings.emplace_back(item.first, std::move(value));
       }
     }
   }
-  config->GetBool(name_space_ + "/fallback_to_main", &options_.fallback_to_main);
+  config->GetBool(name_space_ + "/fallback_to_main",
+                  &options_.fallback_to_main);
   config->GetBool(name_space_ + "/enable_sentence", &options_.enable_sentence);
   config->GetBool(name_space_ + "/fallback_on_empty",
                   &options_.fallback_on_empty);
@@ -438,7 +445,8 @@ bool Rewriter::Active() const {
   if (!engine_ || !engine_->context())
     return false;
   for (const auto& [group, value] : options_.excluded_settings)
-    if (engine_->context()->setting_selected(group, value)) return false;
+    if (engine_->context()->setting_selected(group, value))
+      return false;
   if (options_.always_on) {
     return true;
   }
@@ -591,7 +599,8 @@ bool Rewriter::Transform(const RuntimeState& state,
   }
 
   const string comment = DerivedComment(candidate);
-  const bool derive_mode = options_.mode == Mode::kDerive || options_.mode == Mode::kLookup;
+  const bool derive_mode =
+      options_.mode == Mode::kDerive || options_.mode == Mode::kLookup;
   if (derive_mode) {
     result->push_back(candidate);
   }
@@ -662,10 +671,12 @@ an<Translation> Rewriter::Apply(an<Translation> translation,
     // Pin the resource, not the filter or the engine. This producer never
     // reads its own output or advances the main translation.
     auto publish = [state, options = options_, source = name_space_,
-                    generation = panel.generation(), segment_start, segment_end](
-                       Panel& target, const string& key, const an<Candidate>& cand) {
+                    generation = panel.generation(), segment_start,
+                    segment_end](Panel& target, const string& key,
+                                 const an<Candidate>& cand) {
       vector<RewriteResult> values;
-      if (!key.empty() && (!cand || !options.excluded_types.count(cand->type()))) {
+      if (!key.empty() &&
+          (!cand || !options.excluded_types.count(cand->type()))) {
         if (options.enable_sentence) {
           string converted;
           if (state->ConvertSentence(key, &converted))
@@ -674,8 +685,10 @@ an<Translation> Rewriter::Apply(an<Translation> translation,
                    options.ascii_lowercase_fallback) {
           string lower = key;
           for (auto& ch : lower)
-            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-          if (lower != key) state->LookupWithPreedit(lower, &values);
+            if (ch >= 'A' && ch <= 'Z')
+              ch += 'a' - 'A';
+          if (lower != key)
+            state->LookupWithPreedit(lower, &values);
         }
       }
       if (options.output == Output::kTips) {
@@ -685,22 +698,28 @@ an<Translation> Rewriter::Apply(an<Translation> translation,
       }
       CandidateList items;
       for (const auto& value : values) {
-        auto item = LookupItem(value, options.candidate_type.empty() ? source : options.candidate_type,
-                               segment_start, cand ? cand->end() : segment_end, options.disabled_types);
+        auto item = LookupItem(
+            value,
+            options.candidate_type.empty() ? source : options.candidate_type,
+            segment_start, cand ? cand->end() : segment_end,
+            options.disabled_types);
         if (item && (!cand || item->text() != key))
           items.push_back(std::move(item));
       }
       const bool found = !items.empty();
-      target.Publish(source, std::move(items), options.fallback_to_main, generation);
+      target.Publish(source, std::move(items), options.fallback_to_main,
+                     generation);
       return found;
     };
     const auto match = options_.source;
     if (match != Options::Source::kCandidate) {
-      const auto key = context->input().substr(segment_start, segment_end - segment_start);
+      const auto key =
+          context->input().substr(segment_start, segment_end - segment_start);
       if (publish(panel, key, nullptr) || match == Options::Source::kInput)
         return translation;
     }
-    panel.OnHighlight([publish = std::move(publish)](Panel& target, const an<Candidate>& cand) {
+    panel.OnHighlight([publish = std::move(publish)](
+                          Panel& target, const an<Candidate>& cand) {
       publish(target, cand ? cand->text() : string(), cand);
     });
     return translation;

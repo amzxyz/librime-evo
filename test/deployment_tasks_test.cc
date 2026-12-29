@@ -734,9 +734,11 @@ TEST_F(RimeWorkspacePrismTest, IndependentPanelSourcesAndSelection) {
   auto id = api->create_session();
   ASSERT_TRUE(api->select_schema(id, "workspace_prism_main"));
   ASSERT_FALSE(api->get_panel_snapshot(id));
-  ASSERT_TRUE(api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
+  ASSERT_TRUE(
+      api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
   auto read = [&]() {
-    return std::unique_ptr<const RimePanelSnapshot, decltype(api->free_panel_snapshot)>(
+    return std::unique_ptr<const RimePanelSnapshot,
+                           decltype(api->free_panel_snapshot)>(
         api->get_panel_snapshot(id), api->free_panel_snapshot);
   };
   ASSERT_TRUE(api->set_input(id, "ab"));
@@ -758,7 +760,8 @@ TEST_F(RimeWorkspacePrismTest, IndependentPanelSourcesAndSelection) {
   EXPECT_STREQ("😊", third->aux[3].text);
   EXPECT_EQ(first->aux[0].id, third->aux[0].id);
   EXPECT_EQ(first->generation, third->generation);
-  EXPECT_FALSE(api->panel_action(id, first->revision, RIME_PANEL_SELECT_AUX, 0));
+  EXPECT_FALSE(
+      api->panel_action(id, first->revision, RIME_PANEL_SELECT_AUX, 0));
   ASSERT_TRUE(api->process_key(id, XK_Alt_L, 0));
   EXPECT_TRUE(read()->auxiliary_focus);
   ASSERT_TRUE(api->process_key(id, XK_Alt_L, kReleaseMask));
@@ -786,8 +789,9 @@ TEST_F(RimeWorkspacePrismTest, ExpandedSelectionUsesTheActiveRowOnce) {
   {
     std::ofstream out(root_ / "workspace_prism.dict.yaml", std::ios::app);
     int weight = 10000;
-    for (const auto* text : {"是", "时", "事", "十", "使", "市", "式", "师",
-                             "世", "试", "室", "施", "诗", "石", "史", "视", "食"}) {
+    for (const auto* text :
+         {"是", "时", "事", "十", "使", "市", "式", "师", "世", "试", "室",
+          "施", "诗", "石", "史", "视", "食"}) {
       out << text << "\tshi\t" << weight << '\n';
       weight -= 500;
     }
@@ -807,7 +811,8 @@ TEST_F(RimeWorkspacePrismTest, ExpandedSelectionUsesTheActiveRowOnce) {
   auto* api = rime_get_api();
   auto id = api->create_session();
   ASSERT_TRUE(api->select_schema(id, "workspace_prism_main"));
-  ASSERT_TRUE(api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
+  ASSERT_TRUE(
+      api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
   for (bool click : {false, true}) {
     ASSERT_TRUE(api->set_input(id, "shi"));
     api->process_key(id, XK_Alt_L, 0);
@@ -822,8 +827,9 @@ TEST_F(RimeWorkspacePrismTest, ExpandedSelectionUsesTheActiveRowOnce) {
     EXPECT_TRUE(p->has_next);
     const auto revision = p->revision;
     api->free_panel_snapshot(p);
-    ASSERT_TRUE(click ? api->panel_action(id, revision, RIME_PANEL_SELECT_MAIN, 6)
-                      : api->process_key(id, XK_2, 0));
+    ASSERT_TRUE(click
+                    ? api->panel_action(id, revision, RIME_PANEL_SELECT_MAIN, 6)
+                    : api->process_key(id, XK_2, 0));
     RIME_STRUCT(RimeCommit, commit);
     ASSERT_TRUE(api->get_commit(id, &commit));
     EXPECT_STREQ("式", commit.text);

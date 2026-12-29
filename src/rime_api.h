@@ -311,9 +311,16 @@ typedef struct rime_string_slice_t {
 #define RIME_PANEL_CAN_RESET 8
 
 typedef enum {
-  RIME_PANEL_SELECT_MAIN, RIME_PANEL_SELECT_AUX, RIME_PANEL_HIGHLIGHT,
-  RIME_PANEL_NEXT, RIME_PANEL_PREVIOUS, RIME_PANEL_EXPAND, RIME_PANEL_COLLAPSE,
-  RIME_PANEL_FOCUS_AUX, RIME_PANEL_FOCUS_MAIN, RIME_PANEL_EMOJI,
+  RIME_PANEL_SELECT_MAIN,
+  RIME_PANEL_SELECT_AUX,
+  RIME_PANEL_HIGHLIGHT,
+  RIME_PANEL_NEXT,
+  RIME_PANEL_PREVIOUS,
+  RIME_PANEL_EXPAND,
+  RIME_PANEL_COLLAPSE,
+  RIME_PANEL_FOCUS_AUX,
+  RIME_PANEL_FOCUS_MAIN,
+  RIME_PANEL_EMOJI,
   RIME_PANEL_RESET
 } RimePanelAction;
 
@@ -815,8 +822,10 @@ typedef struct RIME_FLAVORED(rime_api_t) {
   Bool (*configure_panel)(RimeSessionId session_id, int flags);
   const RimePanelSnapshot* (*get_panel_snapshot)(RimeSessionId session_id);
   void (*free_panel_snapshot)(const RimePanelSnapshot* snapshot);
-  Bool (*panel_action)(RimeSessionId session_id, uint64_t revision,
-                       RimePanelAction action, size_t absolute_index);
+  Bool (*panel_action)(RimeSessionId session_id,
+                       uint64_t revision,
+                       RimePanelAction action,
+                       size_t absolute_index);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

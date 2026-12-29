@@ -101,8 +101,8 @@ bool Prepare(Engine* engine,
              size_t index,
              EditAction action,
              Edit* edit) {
-  if (!ctx || ctx->panel().focused() || !ctx->IsComposing() || !ctx->HasMenu() ||
-      ctx->composition().empty() || index == size_t(-1))
+  if (!ctx || ctx->panel().focused() || !ctx->IsComposing() ||
+      !ctx->HasMenu() || ctx->composition().empty() || index == size_t(-1))
     return false;
   const auto& seg = ctx->composition().back();
   edit->from = Resolve(engine, seg, index);

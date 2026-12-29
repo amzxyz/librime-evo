@@ -41,16 +41,25 @@ class RIME_DLL Panel {
   void Refresh();
   void OnHighlight(Provider provider);
   vector<Tip> Tips() const;
-  bool SetTip(const string& id, const string& text, const string& level,
-              int priority, uint64_t generation);
-  bool Publish(const string& source, CandidateList items, bool fallback,
+  bool SetTip(const string& id,
+              const string& text,
+              const string& level,
+              int priority,
+              uint64_t generation);
+  bool Publish(const string& source,
+               CandidateList items,
+               bool fallback,
                uint64_t generation);
   const vector<Item>& aux() const { return emoji_ ? faces_ : aux_; }
   bool ReleaseOrRepeat(const KeyEvent& key);
   bool Key(const KeyEvent& key, size_t columns);
-  bool Action(uint64_t revision, RimePanelAction action, size_t index,
+  bool Action(uint64_t revision,
+              RimePanelAction action,
+              size_t index,
               size_t columns);
-  size_t Capacity(size_t columns) const { return columns * (expanded_ ? 3 : 1); }
+  size_t Capacity(size_t columns) const {
+    return columns * (expanded_ ? 3 : 1);
+  }
   size_t PageStart(size_t columns) const;
   bool CanExpand(size_t columns) const;
 

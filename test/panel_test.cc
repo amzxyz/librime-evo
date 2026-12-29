@@ -27,7 +27,8 @@ class PanelTest : public ::testing::Test {
     auto tr = New<FifoTranslation>();
     for (size_t i = 0; i < count; ++i)
       tr->Append(New<SimpleCandidate>("test", 0, 3, std::to_string(i)));
-    if (count) menu->AddTranslation(tr);
+    if (count)
+      menu->AddTranslation(tr);
     comp.back().menu = menu;
     panel.Begin();
   }

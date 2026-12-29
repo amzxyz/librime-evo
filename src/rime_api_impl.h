@@ -1464,7 +1464,8 @@ static Bool RimeSetInputWithCaret(RimeSessionId session_id,
 
 static Bool RimeConfigurePanel(RimeSessionId id, int flags) {
   auto session = Service::instance().GetSession(id);
-  if (!session || !session->context()) return False;
+  if (!session || !session->context())
+    return False;
   session->context()->panel().Configure(flags);
   return True;
 }
@@ -1476,10 +1477,13 @@ static const RimePanelSnapshot* RimeGetPanelSnapshot(RimeSessionId id) {
   return MakePanelSnapshot(id, *session);
 }
 
-static Bool RimePanelActionForSession(RimeSessionId id, uint64_t revision,
-                                      RimePanelAction action, size_t index) {
+static Bool RimePanelActionForSession(RimeSessionId id,
+                                      uint64_t revision,
+                                      RimePanelAction action,
+                                      size_t index) {
   auto session = Service::instance().GetSession(id);
-  if (!session || !session->context() || !session->schema()) return False;
+  if (!session || !session->context() || !session->schema())
+    return False;
   auto* ctx = session->context();
   auto& panel = ctx->panel();
   if (!panel.enabled() || revision != panel.revision() || Menu::IsPreparing())
@@ -1495,14 +1499,16 @@ static Bool RimePanelActionForSession(RimeSessionId id, uint64_t revision,
       for (size_t i = 0; i < list->size(); ++i) {
         auto value = As<ConfigValue>(list->GetAt(i));
         if (value && !value->str().empty()) {
-          items.push_back(New<SimpleCandidate>("emoji", seg.start, seg.end,
-                                               value->str()));
+          items.push_back(
+              New<SimpleCandidate>("emoji", seg.start, seg.end, value->str()));
         }
       }
-      panel.Publish("emoji_library", std::move(items), false, panel.generation());
+      panel.Publish("emoji_library", std::move(items), false,
+                    panel.generation());
     }
   }
-  return Bool(panel.Action(revision, action, index, session->schema()->page_size()));
+  return Bool(
+      panel.Action(revision, action, index, session->schema()->page_size()));
 }
 
 static Bool RimeSetEditorContext(RimeSessionId session_id,
