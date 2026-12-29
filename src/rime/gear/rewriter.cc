@@ -15,6 +15,7 @@
 #include <rime/config/resource_config.h>
 #include <rime/context.h>
 #include <rime/engine.h>
+#include <rime/gear/script_translation.h>
 #include <rime/schema.h>
 #include <rime/service.h>
 #include <rime/translation.h>
@@ -86,7 +87,8 @@ class RewriterAbbrevTranslation : public Translation {
                             std::shared_ptr<const Rewriter::RuntimeState> state,
                             Context* context,
                             size_t start,
-                            size_t end)
+                            size_t end,
+                            size_t page_size)
       : translation_(translation),
         rewriter_(rewriter),
         state_(std::move(state)),
@@ -94,6 +96,7 @@ class RewriterAbbrevTranslation : public Translation {
         start_(start),
         end_(end) {
     BuildInjectedCandidates();
+    PrepareLeadingCandidates(page_size);
     PrepareNext();
   }
 
@@ -146,24 +149,40 @@ class RewriterAbbrevTranslation : public Translation {
     front_limit_ = std::min(rewriter_->options_.insert_count, injected_.size());
   }
 
+  void PrepareLeadingCandidates(size_t page_size) {
+    const auto& types = rewriter_->options_.promote_on_types;
+    if (injected_.empty() || types.empty())
+      return;
+    // Only inspect the leading group on the first page. A normal match ends
+    // the group, and codes without an abbreviation keep the original stream.
+    for (size_t i = 0; i < page_size && !translation_->exhausted(); ++i) {
+      auto candidate = translation_->Peek();
+      if (!candidate)
+        break;
+      if (candidate->start() == start_ && candidate->end() == end_ &&
+          IsCorrectionCandidate(candidate)) {
+        corrections_.push_back(std::move(candidate));
+      } else if (types.count(candidate->type())) {
+        deferred_.push_back(std::move(candidate));
+      } else {
+        break;
+      }
+      translation_->Next();
+    }
+    if (!deferred_.empty()) {
+      insertion_started_ = true;
+      release_all_ = true;
+      front_limit_ = injected_.size();
+    }
+  }
+
   void PrepareNext() {
     while (!current_) {
-      // Peek once at the first visible candidate. promote_on_types is
-      // explicitly configured because a filter cannot otherwise know
-      // translator priority.
-      if (!first_candidate_checked_) {
-        first_candidate_checked_ = true;
-        if (translation_) {
-          first_candidate_ = translation_->Peek();
-          if (first_candidate_ &&
-              rewriter_->options_.promote_on_types.find(
-                  first_candidate_->type()) !=
-                  rewriter_->options_.promote_on_types.end()) {
-            insertion_started_ = true;
-            release_all_ = true;
-            front_limit_ = injected_.size();
-          }
-        }
+      if (!corrections_.empty()) {
+        current_ = std::move(corrections_.front());
+        corrections_.pop_front();
+        current_is_injected_ = false;
+        break;
       }
 
       if (!injected_.empty() && injected_index_ < injected_.size()) {
@@ -173,8 +192,7 @@ class RewriterAbbrevTranslation : public Translation {
           break;
         }
         const bool has_regular_candidate =
-            first_candidate_ || regular_yielded_ > 0 ||
-            (translation_ && !translation_->exhausted());
+            regular_yielded_ > 0 || !translation_->exhausted();
         if (has_regular_candidate) {
           const size_t before = rewriter_->options_.insert_position > 0
                                     ? rewriter_->options_.insert_position - 1
@@ -188,13 +206,15 @@ class RewriterAbbrevTranslation : public Translation {
         }
       }
 
-      if (translation_ && (first_candidate_ || !translation_->exhausted())) {
-        if (first_candidate_) {
-          current_ = first_candidate_;
-          first_candidate_.reset();
-        } else {
-          current_ = translation_->Peek();
-        }
+      if (!deferred_.empty()) {
+        current_ = std::move(deferred_.front());
+        deferred_.pop_front();
+        current_is_injected_ = false;
+        break;
+      }
+
+      if (!translation_->exhausted()) {
+        current_ = translation_->Peek();
         translation_->Next();
         current_is_injected_ = false;
         if (current_) {
@@ -232,12 +252,12 @@ class RewriterAbbrevTranslation : public Translation {
   size_t start_;
   size_t end_;
   vector<an<Candidate>> injected_;
+  CandidateQueue corrections_;
+  CandidateQueue deferred_;
   an<Candidate> current_;
   size_t injected_index_ = 0;
   size_t front_limit_ = 0;
   size_t regular_yielded_ = 0;
-  an<Candidate> first_candidate_;
-  bool first_candidate_checked_ = false;
   bool insertion_started_ = false;
   bool release_all_ = false;
   bool current_is_injected_ = false;
@@ -569,7 +589,8 @@ an<Translation> Rewriter::Apply(an<Translation> translation,
       return translation;
     }
     return New<RewriterAbbrevTranslation>(translation, this, std::move(state),
-                                          context, segment_start, segment_end);
+                                          context, segment_start, segment_end,
+                                          engine_->schema()->page_size());
   }
   return New<RewriterTranslation>(translation, this, std::move(state),
                                   segment_start, has_segment_range);

@@ -325,8 +325,11 @@ an<Phrase> ScriptTranslation::RecoverFullInput(Dictionary* dict,
   // A complete fallback still needs more typed syllables than repairs.
   if (literal <= code.size() - literal)
     return nullptr;
-  if (literal < code.size() && !As<Sentence>(phrase))
+  if (literal < code.size()) {
+    if (auto sentence = As<Sentence>(phrase))
+      return New<CorrectedSentence>(*sentence);
     return New<CorrectedPhrase>(*phrase);
+  }
   return phrase;
 }
 
@@ -664,7 +667,7 @@ an<Translation> ScriptTranslator::ApplyLocalKeyCorrection(
     relative += start;
   final_vertices.insert(final_vertices.end(), spelling.begin(), spelling.end());
 
-  auto sentence = New<Sentence>(language());
+  auto sentence = New<CorrectedSentence>(language());
   const double weight = word->weight();
   auto append = [&](const DictEntry& entry, size_t boundary) {
     sentence->Extend(entry, boundary, weight);

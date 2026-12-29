@@ -27,6 +27,17 @@ class CorrectedPhrase final : public Phrase {
   explicit CorrectedPhrase(const Phrase& word) : Phrase(word) {}
 };
 
+class CorrectedSentence final : public Sentence {
+ public:
+  using Sentence::Sentence;
+  explicit CorrectedSentence(const Sentence& sentence) : Sentence(sentence) {}
+};
+
+inline bool IsCorrectionCandidate(const an<Candidate>& candidate) {
+  const auto genuine = Candidate::GetGenuineCandidate(candidate);
+  return Is<CorrectedPhrase>(genuine) || Is<CorrectedSentence>(genuine);
+}
+
 class ScriptTranslation : public Translation {
  public:
   ScriptTranslation(ScriptTranslator* translator,
