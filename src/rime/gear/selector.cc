@@ -116,9 +116,12 @@ inline static bool is_linear_layout(Context* ctx) {
 }
 
 ProcessResult Selector::ProcessKeyEvent(const KeyEvent& key_event) {
+  Context* ctx = engine_->context();
+  if (ctx->panel().enabled() &&
+      ctx->panel().Key(key_event, engine_->schema()->page_size()))
+    return kAccepted;
   if (key_event.release() || key_event.alt() || key_event.super())
     return kNoop;
-  Context* ctx = engine_->context();
   if (ctx->composition().empty())
     return kNoop;
   Segment& current_segment(ctx->composition().back());
@@ -160,7 +163,7 @@ bool Selector::PreviousPage(Context* ctx) {
   Composition& comp = ctx->composition();
   if (comp.empty())
     return false;
-  int page_size = engine_->schema()->page_size();
+  int page_size = ctx->panel().Capacity(engine_->schema()->page_size());
   int selected_index = comp.back().selected_index;
   int index = selected_index < page_size ? 0 : selected_index - page_size;
   ctx->Highlight(index);
@@ -172,7 +175,7 @@ bool Selector::NextPage(Context* ctx) {
   Composition& comp = ctx->composition();
   if (comp.empty() || !comp.back().menu)
     return false;
-  int page_size = engine_->schema()->page_size();
+  int page_size = ctx->panel().Capacity(engine_->schema()->page_size());
   int index = comp.back().selected_index + page_size;
   int page_start = (index / page_size) * page_size;
   int candidate_count = comp.back().menu->Prepare(page_start + page_size);

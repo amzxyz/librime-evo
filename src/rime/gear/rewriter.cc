@@ -5,6 +5,7 @@
 #include <rime/gear/rewriter.h>
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <utility>
 
@@ -41,6 +42,17 @@ void ReadStringList(Config* config, const string& key, vector<string>* values) {
       }
     }
   }
+}
+// Repeated keys yield ordered alternatives; the optional third column
+// annotates an item and never becomes part of the committed text.
+an<Candidate> LookupItem(const RewriteResult& value, const string& type,
+                         size_t start, size_t end,
+                         const set<string>& disabled_types) {
+  const auto tab = value.value.find('\t');
+  const auto text = value.value.substr(0, tab);
+  const auto comment = tab == string::npos ? string() : value.value.substr(tab + 1);
+  if (text.empty() || disabled_types.count(comment)) return nullptr;
+  return New<SimpleCandidate>(type, start, end, text, comment, value.preedit);
 }
 }  // namespace
 
@@ -80,9 +92,9 @@ class RewriterTranslation : public PrefetchTranslation {
   size_t candidate_rank_ = 0;
 };
 
-class RewriterAbbrevTranslation : public Translation {
+class RewriterLookupTranslation : public Translation {
  public:
-  RewriterAbbrevTranslation(an<Translation> translation,
+  RewriterLookupTranslation(an<Translation> translation,
                             const Rewriter* rewriter,
                             std::shared_ptr<const Rewriter::RuntimeState> state,
                             Context* context,
@@ -135,16 +147,11 @@ class RewriterAbbrevTranslation : public Translation {
     if (!rewriter_->RewriteWithPreedit(*state_, input, &values)) {
       return;
     }
-    const string type = rewriter_->options_.candidate_type.empty()
-                            ? "abbrev"
-                            : rewriter_->options_.candidate_type;
+    const auto& options = rewriter_->options_;
     for (const auto& value : values) {
-      if (value.value.empty()) {
-        continue;
-      }
-      auto candidate = New<SimpleCandidate>(type, start_, end_, value.value,
-                                            string(), value.preedit);
-      injected_.push_back(candidate);
+      if (auto item = LookupItem(value, options.candidate_type, start_, end_,
+                                 options.disabled_types))
+        injected_.push_back(std::move(item));
     }
     front_limit_ = std::min(rewriter_->options_.insert_count, injected_.size());
   }
@@ -327,12 +334,58 @@ void Rewriter::LoadConfig() {
     options_.mode = Mode::kReplace;
   } else if (mode == "comment") {
     options_.mode = Mode::kComment;
-  } else if (mode == "abbrev") {
-    options_.mode = Mode::kAbbrev;
+  } else if (mode == "lookup" || mode == "abbrev") {
+    options_.mode = Mode::kLookup;
+    if (mode == "lookup") {
+      options_.candidate_type = name_space_;
+      options_.insert_count = std::numeric_limits<size_t>::max();
+    } else {
+      // The former abbreviation mode only matched the segment input.
+      options_.candidate_type = "abbrev";
+      options_.source = Options::Source::kInput;
+    }
   } else {
     options_.mode = Mode::kDerive;
   }
 
+  string output;
+  config->GetString(name_space_ + "/output", &output);
+  vector<string> match;
+  ReadStringList(config, name_space_ + "/match_source", &match);
+  if (output == "aux_menu")
+    options_.output = Output::kAuxMenu;
+  else if (output == "tips")
+    options_.output = Output::kTips;
+  else if (!output.empty() && output != "menu") {
+    LOG(ERROR) << "invalid rewriter output for " << name_space_;
+    resource_.reset();
+    return;
+  }
+  if (match == vector<string>{"input", "candidate"})
+    options_.source = Options::Source::kInputThenCandidate;
+  else if (match == vector<string>{"input"})
+    options_.source = Options::Source::kInput;
+  else if (match == vector<string>{"candidate"})
+    options_.source = Options::Source::kCandidate;
+  else if (!match.empty()) {
+    LOG(ERROR) << "invalid rewriter match_source for " << name_space_;
+    resource_.reset();
+    return;
+  }
+  vector<string> disabled;
+  ReadStringList(config, name_space_ + "/disabled_types", &disabled);
+  options_.disabled_types.insert(disabled.begin(), disabled.end());
+  if (auto settings = config->GetMap(name_space_ + "/exclude_settings")) {
+    for (const auto& item : *settings) {
+      vector<string> values;
+      ReadStringList(config, name_space_ + "/exclude_settings/" + item.first, &values);
+      for (auto& value : values) {
+        if (!value.empty() && value.front() == '$') value.erase(0, 1);
+        options_.excluded_settings.emplace_back(item.first, std::move(value));
+      }
+    }
+  }
+  config->GetBool(name_space_ + "/fallback_to_main", &options_.fallback_to_main);
   config->GetBool(name_space_ + "/enable_sentence", &options_.enable_sentence);
   config->GetBool(name_space_ + "/fallback_on_empty",
                   &options_.fallback_on_empty);
@@ -382,11 +435,12 @@ bool Rewriter::AppliesToSegment(Segment* segment) {
 }
 
 bool Rewriter::Active() const {
+  if (!engine_ || !engine_->context())
+    return false;
+  for (const auto& [group, value] : options_.excluded_settings)
+    if (engine_->context()->setting_selected(group, value)) return false;
   if (options_.always_on) {
     return true;
-  }
-  if (!engine_ || !engine_->context()) {
-    return false;
   }
   for (const auto& option_name : options_.option_names) {
     if (engine_->context()->get_option(option_name)) {
@@ -537,7 +591,7 @@ bool Rewriter::Transform(const RuntimeState& state,
   }
 
   const string comment = DerivedComment(candidate);
-  const bool derive_mode = options_.mode == Mode::kDerive;
+  const bool derive_mode = options_.mode == Mode::kDerive || options_.mode == Mode::kLookup;
   if (derive_mode) {
     result->push_back(candidate);
   }
@@ -549,8 +603,15 @@ bool Rewriter::Transform(const RuntimeState& state,
     if (value.empty() || (derive_mode && value == candidate->text())) {
       continue;
     }
-    result->push_back(
-        New<ShadowCandidate>(candidate, type, value, comment, false));
+    if (options_.mode == Mode::kLookup) {
+      auto item = LookupItem({value, {}}, type, candidate->start(),
+                             candidate->end(), options_.disabled_types);
+      if (item && item->text() != candidate->text())
+        result->push_back(std::move(item));
+    } else {
+      result->push_back(
+          New<ShadowCandidate>(candidate, type, value, comment, false));
+    }
   }
 
   if (options_.mode == Mode::kReplace && result->empty()) {
@@ -583,12 +644,73 @@ an<Translation> Rewriter::Apply(an<Translation> translation,
     }
     return translation;
   }
-  if (options_.mode == Mode::kAbbrev) {
-    Context* context = engine_ ? engine_->context() : nullptr;
+  auto* context = engine_ ? engine_->context() : nullptr;
+  // Older frontends keep their menu-only paths. Pure messages must never
+  // become selectable, even when there is no panel consumer.
+  if (!context->panel().enabled() &&
+      (options_.output == Output::kTips ||
+       (options_.mode == Mode::kLookup && options_.output == Output::kAuxMenu &&
+        !options_.fallback_to_main)))
+    return translation;
+  if (context->panel().enabled() && options_.output != Output::kMenu) {
+    if (!has_segment_range || context->composition().empty() ||
+        context->composition().back().start != segment_start ||
+        context->composition().back().end != segment_end ||
+        segment_end > context->input().size())
+      return translation;
+    auto& panel = context->panel();
+    // Pin the resource, not the filter or the engine. This producer never
+    // reads its own output or advances the main translation.
+    auto publish = [state, options = options_, source = name_space_,
+                    generation = panel.generation(), segment_start, segment_end](
+                       Panel& target, const string& key, const an<Candidate>& cand) {
+      vector<RewriteResult> values;
+      if (!key.empty() && (!cand || !options.excluded_types.count(cand->type()))) {
+        if (options.enable_sentence) {
+          string converted;
+          if (state->ConvertSentence(key, &converted))
+            values.push_back({std::move(converted), {}});
+        } else if (!state->LookupWithPreedit(key, &values) &&
+                   options.ascii_lowercase_fallback) {
+          string lower = key;
+          for (auto& ch : lower)
+            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+          if (lower != key) state->LookupWithPreedit(lower, &values);
+        }
+      }
+      if (options.output == Output::kTips) {
+        target.SetTip(source, values.empty() ? string() : values.front().value,
+                      "info", 0, generation);
+        return !values.empty();
+      }
+      CandidateList items;
+      for (const auto& value : values) {
+        auto item = LookupItem(value, options.candidate_type.empty() ? source : options.candidate_type,
+                               segment_start, cand ? cand->end() : segment_end, options.disabled_types);
+        if (item && (!cand || item->text() != key))
+          items.push_back(std::move(item));
+      }
+      const bool found = !items.empty();
+      target.Publish(source, std::move(items), options.fallback_to_main, generation);
+      return found;
+    };
+    const auto match = options_.source;
+    if (match != Options::Source::kCandidate) {
+      const auto key = context->input().substr(segment_start, segment_end - segment_start);
+      if (publish(panel, key, nullptr) || match == Options::Source::kInput)
+        return translation;
+    }
+    panel.OnHighlight([publish = std::move(publish)](Panel& target, const an<Candidate>& cand) {
+      publish(target, cand ? cand->text() : string(), cand);
+    });
+    return translation;
+  }
+  if (options_.mode == Mode::kLookup &&
+      options_.source != Options::Source::kCandidate) {
     if (!context || !has_segment_range) {
       return translation;
     }
-    return New<RewriterAbbrevTranslation>(translation, this, std::move(state),
+    return New<RewriterLookupTranslation>(translation, this, std::move(state),
                                           context, segment_start, segment_end,
                                           engine_->schema()->page_size());
   }

@@ -12,6 +12,7 @@
 #include <rime/common.h>
 #include <rime/commit_history.h>
 #include <rime/composition.h>
+#include <rime/panel.h>
 #include <rime/config/runtime_settings.h>
 
 namespace rime {
@@ -28,6 +29,8 @@ class RIME_DLL Context {
   using KeyEventNotifier =
       signal<void(Context* ctx, const KeyEvent& key_event)>;
 
+  Panel& panel() { return panel_; }
+  const Panel& panel() const { return panel_; }
   Context() = default;
   ~Context() = default;
 
@@ -177,6 +180,7 @@ class RIME_DLL Context {
   PropertyUpdateNotifier property_update_notifier_;
   KeyEventNotifier unhandled_key_notifier_;
   bool* deferred_refresh_ = nullptr;
+  Panel panel_{this};
 };
 
 }  // namespace rime

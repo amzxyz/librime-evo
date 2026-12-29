@@ -55,6 +55,7 @@ void Context::SetEditorContext(std::optional<EditorContext> context) {
   if (editor_context_.has_value() != context.has_value() ||
       (context && editor_context_->id != context->id)) {
     ++editor_context_generation_;
+    panel_.ResetInteraction();
   }
   editor_context_ = std::move(context);
 }
@@ -76,7 +77,8 @@ string Context::GetSoftCursor() const {
 }
 
 Preedit Context::GetPreedit() const {
-  return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor());
+  return composition_.GetPreedit(input_, caret_pos_,
+                                 panel_.enabled() ? string() : GetSoftCursor());
 }
 
 bool Context::IsComposing() const {
@@ -138,6 +140,7 @@ bool Context::DeleteInput(size_t len) {
 }
 
 void Context::Clear() {
+  panel_.Begin();
   input_.clear();
   caret_pos_ = 0;
   composition_.clear();
@@ -177,6 +180,7 @@ bool Context::Highlight(size_t index) {
     return false;
   }
   seg.selected_index = new_index;
+  panel_.HighlightChanged();
   update_notifier_(this);
   DLOG(INFO) << "selection changed from: " << previous_index
              << " to: " << new_index;
@@ -339,6 +343,7 @@ void Context::set_caret_pos(size_t caret_pos) {
 }
 
 void Context::set_composition(Composition&& comp) {
+  panel_.Begin();
   composition_ = std::move(comp);
 }
 

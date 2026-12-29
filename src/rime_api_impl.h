@@ -1462,6 +1462,49 @@ static Bool RimeSetInputWithCaret(RimeSessionId session_id,
               session->context()->SetInputWithCaret(input, caret));
 }
 
+static Bool RimeConfigurePanel(RimeSessionId id, int flags) {
+  auto session = Service::instance().GetSession(id);
+  if (!session || !session->context()) return False;
+  session->context()->panel().Configure(flags);
+  return True;
+}
+
+static const RimePanelSnapshot* RimeGetPanelSnapshot(RimeSessionId id) {
+  auto session = Service::instance().GetSession(id);
+  if (!session || !session->context() || !session->context()->panel().enabled())
+    return nullptr;
+  return MakePanelSnapshot(id, *session);
+}
+
+static Bool RimePanelActionForSession(RimeSessionId id, uint64_t revision,
+                                      RimePanelAction action, size_t index) {
+  auto session = Service::instance().GetSession(id);
+  if (!session || !session->context() || !session->schema()) return False;
+  auto* ctx = session->context();
+  auto& panel = ctx->panel();
+  if (!panel.enabled() || revision != panel.revision() || Menu::IsPreparing())
+    return False;
+  // The library is a schema resource, fetched only on explicit activation.
+  // Ordinary keystrokes do not allocate the palette or scan its entries.
+  if (action == RIME_PANEL_EMOJI && !panel.emoji_open() && ctx->HasMenu()) {
+    auto* config = session->schema()->config();
+    auto list = config ? config->GetList("panel/emoji_library") : nullptr;
+    if (list) {
+      const auto& seg = ctx->composition().back();
+      CandidateList items;
+      for (size_t i = 0; i < list->size(); ++i) {
+        auto value = As<ConfigValue>(list->GetAt(i));
+        if (value && !value->str().empty()) {
+          items.push_back(New<SimpleCandidate>("emoji", seg.start, seg.end,
+                                               value->str()));
+        }
+      }
+      panel.Publish("emoji_library", std::move(items), false, panel.generation());
+    }
+  }
+  return Bool(panel.Action(revision, action, index, session->schema()->page_size()));
+}
+
 static Bool RimeSetEditorContext(RimeSessionId session_id,
                                  const RimeEditorContext* editor) {
   auto session = Service::instance().GetSession(session_id);
@@ -1961,6 +2004,10 @@ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)() {
     s_api.set_input_with_caret = &RimeSetInputWithCaret;
     s_api.set_log_handler = &RimeSetLogHandler;
     s_api.set_editor_context = &RimeSetEditorContext;
+    s_api.configure_panel = &RimeConfigurePanel;
+    s_api.get_panel_snapshot = &RimeGetPanelSnapshot;
+    s_api.free_panel_snapshot = &FreePanelSnapshot;
+    s_api.panel_action = &RimePanelActionForSession;
   }
   return &s_api;
 }

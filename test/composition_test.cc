@@ -74,17 +74,16 @@ TEST(CompositionTest, PreeditMarksCaretInsideInput) {
   EXPECT_EQ(7u, preedit.sel_end);
 }
 
-TEST(CompositionTest, PreeditShowsPromptAfterCaretAtEndOfInput) {
+TEST(CompositionTest, PreeditStopsAtCandidatePrompt) {
   Composition comp;
   comp.Reset("ni");
-  // A tab in the candidate preedit marks the caret; the part after it is a
-  // prompt that is only shown when the caret is at the end of the input.
+  // A legacy tab suffix is neither editable text nor a tip source.
   auto candidate = New<SimpleCandidate>("test", 0, 2, "你");
   candidate->set_preedit("ni\ta");
   comp.push_back(SelectedSegment(0, 2, candidate));
 
   Preedit preedit = comp.GetPreedit("ni", 2, "|");
-  EXPECT_EQ("ni|a", preedit.text);
+  EXPECT_EQ("ni|", preedit.text);
   EXPECT_EQ(2u, preedit.caret_pos);
 }
 

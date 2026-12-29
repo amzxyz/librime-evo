@@ -300,6 +300,50 @@ typedef struct rime_string_slice_t {
   size_t length;
 } RimeStringSlice;
 
+// All strings and arrays are immutable UTF-8 owned by the snapshot. Byte
+// offsets refer to their own string. Keep the snapshot until the last read.
+#define RIME_EVO_PANEL 1
+#define RIME_PANEL_ENABLED 1
+#define RIME_PANEL_SHORTCUTS 2
+#define RIME_PANEL_SELECTABLE 1
+#define RIME_PANEL_CAN_MOVE_UP 2
+#define RIME_PANEL_CAN_MOVE_DOWN 4
+#define RIME_PANEL_CAN_RESET 8
+
+typedef enum {
+  RIME_PANEL_SELECT_MAIN, RIME_PANEL_SELECT_AUX, RIME_PANEL_HIGHLIGHT,
+  RIME_PANEL_NEXT, RIME_PANEL_PREVIOUS, RIME_PANEL_EXPAND, RIME_PANEL_COLLAPSE,
+  RIME_PANEL_FOCUS_AUX, RIME_PANEL_FOCUS_MAIN, RIME_PANEL_EMOJI,
+  RIME_PANEL_RESET
+} RimePanelAction;
+
+typedef struct {
+  const char *id, *text, *level;
+  int priority;
+} RimePanelTip;
+
+typedef struct {
+  uint64_t id;
+  size_t index, start, end;  // absolute menu index and raw input span
+  const char *source, *type, *text, *comment, *label;
+  int capabilities;
+  RimePanelAction action;
+} RimePanelItem;
+
+typedef struct {
+  int data_size;
+  RimeSessionId session_id;
+  uint64_t revision, generation;
+  const char *input, *preedit;
+  size_t caret, sel_start, sel_end;
+  int expanded, auxiliary_focus, emoji_open, can_expand, has_next;
+  size_t columns, page_start, highlighted;
+  size_t num_tips, num_aux, num_candidates;
+  const RimePanelTip* tips;
+  const RimePanelItem* aux;
+  const RimePanelItem* candidates;
+} RimePanelSnapshot;
+
 #define RIME_EVO_EDITOR_CONTEXT 1
 #define RIME_EDITOR_CONTEXT_MAX_BYTES 256
 
@@ -767,6 +811,12 @@ typedef struct RIME_FLAVORED(rime_api_t) {
   //! issuing a notification. NULL clears the context on focus loss.
   Bool (*set_editor_context)(RimeSessionId session_id,
                              const RimeEditorContext* context);
+  // Opt-in per session. Unaware clients retain the original context ABI.
+  Bool (*configure_panel)(RimeSessionId session_id, int flags);
+  const RimePanelSnapshot* (*get_panel_snapshot)(RimeSessionId session_id);
+  void (*free_panel_snapshot)(const RimePanelSnapshot* snapshot);
+  Bool (*panel_action)(RimeSessionId session_id, uint64_t revision,
+                       RimePanelAction action, size_t absolute_index);
 } RIME_FLAVORED(RimeApi);
 
 //! API entry

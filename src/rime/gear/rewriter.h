@@ -19,7 +19,7 @@
 namespace rime {
 
 class RewriterTranslation;
-class RewriterAbbrevTranslation;
+class RewriterLookupTranslation;
 
 class Rewriter : public Filter, public TagMatching {
  public:
@@ -32,15 +32,22 @@ class Rewriter : public Filter, public TagMatching {
 
  private:
   friend class RewriterTranslation;
-  friend class RewriterAbbrevTranslation;
+  friend class RewriterLookupTranslation;
 
-  enum class Mode { kDerive, kReplace, kComment, kAbbrev };
+  enum class Mode { kDerive, kReplace, kComment, kLookup };
+  enum class Output { kMenu, kAuxMenu, kTips };
   enum class CommentSource { kNone, kText, kInherit };
 
   struct Options {
     bool always_on = false;
     vector<string> option_names;
     Mode mode = Mode::kDerive;
+    Output output = Output::kMenu;
+    enum class Source { kInput, kCandidate, kInputThenCandidate };
+    Source source = Source::kCandidate;
+    vector<std::pair<string, string>> excluded_settings;
+    set<string> disabled_types;
+    bool fallback_to_main = false;
     bool enable_sentence = false;
     bool fallback_on_empty = true;
     bool ascii_lowercase_fallback = false;

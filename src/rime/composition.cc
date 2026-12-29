@@ -56,20 +56,9 @@ Preedit Composition::GetPreedit(const string& full_input,
       const string cand_preedit = cand ? cand->preedit() : string();
       if (!cand_preedit.empty()) {
         end = cand->end();
-        auto caret_placeholder = cand_preedit.find('\t');
-        if (caret_placeholder != string::npos) {
-          preedit.text.append(cand_preedit, 0, caret_placeholder);
-          // the part after caret is considered prompt string,
-          // show it only when the caret is at the end of input.
-          if (caret_pos == end && end == full_input.length()) {
-            preedit.sel_end = preedit.sel_start + caret_placeholder;
-            preedit.caret_pos = preedit.sel_end;
-            preedit.text.append(cand_preedit, caret_placeholder + 1,
-                                string::npos);
-          }
-        } else {
-          preedit.text += cand_preedit;
-        }
+        // Discard legacy non-editable suffixes at the boundary. They have
+        // no meaning to the panel; only explicit producers can publish tips.
+        preedit.text.append(cand_preedit, 0, cand_preedit.find('\t'));
       } else {
         end = at(i).end;
         preedit.text.append(input_, start, end - start);
@@ -89,15 +78,13 @@ Preedit Composition::GetPreedit(const string& full_input,
   if (end < full_input.length()) {
     preedit.text.append(full_input, end, string::npos);
   }
-  // insert soft cursor and prompt string.
-  auto prompt = caret + GetPrompt();
-  if (!prompt.empty()) {
-    preedit.text.insert(preedit.caret_pos, prompt);
+  if (!caret.empty()) {
+    preedit.text.insert(preedit.caret_pos, caret);
     if (preedit.caret_pos < preedit.sel_start) {
-      preedit.sel_start += prompt.length();
+      preedit.sel_start += caret.length();
     }
     if (preedit.caret_pos < preedit.sel_end) {
-      preedit.sel_end += prompt.length();
+      preedit.sel_end += caret.length();
     }
   }
   return preedit;
@@ -157,7 +144,7 @@ string Composition::GetScriptText(bool keep_selection) const {
       // preedit() returns by value; keep one copy per segment.
       const string cand_preedit = cand ? cand->preedit() : string();
       if (!cand_preedit.empty())
-        result += boost::erase_first_copy(cand_preedit, "\t");
+        result.append(cand_preedit, 0, cand_preedit.find('\t'));
       else if (!seg.HasTag("phony"))
         result.append(input_, start, end - start);
     }

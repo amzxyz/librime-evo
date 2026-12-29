@@ -314,6 +314,8 @@ bool ConcreteEngine::ProcessKey(const KeyEvent& key_event, bool synthetic) {
   DLOG(INFO) << "process key: " << key_event << ", synthetic: " << synthetic;
   if (!pending_settings_.empty())
     FlushPendingSettings();
+  if (!synthetic && context_->panel().ReleaseOrRepeat(key_event))
+    return true;
   // The engine-owned switcher can apply settings synchronously and show
   // failures in its own menu. It runs before iterating schema components.
   ProcessResult ret = switcher_ ? switcher_->ProcessKeyEvent(key_event) : kNoop;
@@ -425,6 +427,8 @@ void ConcreteEngine::Compose(Context* ctx) {
     comp.Reset(ctx->input());
   }
   CalculateSegmentation(&comp);
+  if (comp.empty() && ctx->panel().enabled())
+    ctx->panel().Begin();
   TranslateSegments(&comp);
   DLOG(INFO) << "composition: [" << comp.GetDebugText() << "]";
 }
@@ -842,6 +846,8 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
     size_t len = segment.end - segment.start;
     string input = segments->input().substr(segment.start, len);
     DLOG(INFO) << "translating segment: [" << input << "]";
+    if (&segment == &segments->back())
+      context_->panel().Begin();
     auto menu = New<Menu>();
     for (auto& entry : translators_) {
       if (!entry.enabled || (segment.auxiliary_suffix &&
@@ -865,6 +871,8 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
     segment.status = Segment::kGuess;
     segment.menu = menu;
     segment.selected_index = 0;
+    if (&segment == &segments->back())
+      context_->panel().Refresh();
   }
 }
 
@@ -896,6 +904,7 @@ void ConcreteEngine::OnCommit(Context* ctx) {
 void ConcreteEngine::OnSelect(Context* ctx) {
   code_choices_current_ = false;
   Segment& seg(ctx->composition().back());
+  ctx->panel().Begin();
   seg.Close();
   if (seg.end == ctx->input().length()) {
     // composition has finished

@@ -20,6 +20,7 @@
 #include <rime/lever/build_compiler.h>
 #include <rime/lever/deployment_tasks.h>
 #include <rime/lever/user_dict_manager.h>
+#include <rime/key_event.h>
 #include <rime/service.h>
 #include <rime_api.h>
 #include <chrono>
@@ -695,6 +696,140 @@ TEST_F(RimeWorkspacePrismTest, DeploysAndSwitchesConditionalRewriter) {
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("你好", context->GetSelectedCandidate()->text());
   api->destroy_session(session);
+}
+
+TEST_F(RimeWorkspacePrismTest, IndependentPanelSourcesAndSelection) {
+  std::ofstream(root_ / "workspace_prism.dict.yaml", std::ios::app)
+      << "拟\tni\t10\n尼\tni\t1\n";
+  std::ofstream(root_ / "short.tsv")
+      << "ab\t我是谁\nab\t我试试\nab\t我说说\nzz\t没有主候选\n";
+  std::ofstream(root_ / "faces.tsv")
+      << "你\t🙂\t表情\n你\t😀\thidden\n拟\t🥳\n尼\t😊\n";
+  std::ofstream(root_ / "tips.tsv") << "ab\t整句输入\n";
+  std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
+  engine/processors: [speller, selector, express_editor]
+  engine/segmentors: [abc_segmentor]
+  engine/translators: [table_translator]
+  engine/filters: [rewriter@short, rewriter@faces, rewriter@help]
+  translator:
+    dictionary: workspace_prism
+    prism: shared
+    user_dict_mode: off
+  build/$short: {type: rewrite, files: [short.tsv]}
+  build/$faces: {type: rewrite, files: [faces.tsv]}
+  build/$tips: {type: rewrite, files: [tips.tsv]}
+  short:
+    data: short
+    option: true
+    mode: lookup
+    match_source: input
+    output: aux_menu
+    fallback_to_main: true
+  faces: {data: faces, mode: lookup, option: true, match_source: [input, candidate], output: aux_menu, disabled_types: [hidden]}
+  help: {data: tips, option: true, match_source: input, output: tips}
+)YAML";
+  WorkspaceUpdate update;
+  ASSERT_TRUE(update.Run(&deployer_));
+  auto* api = rime_get_api();
+  auto id = api->create_session();
+  ASSERT_TRUE(api->select_schema(id, "workspace_prism_main"));
+  ASSERT_FALSE(api->get_panel_snapshot(id));
+  ASSERT_TRUE(api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
+  auto read = [&]() {
+    return std::unique_ptr<const RimePanelSnapshot, decltype(api->free_panel_snapshot)>(
+        api->get_panel_snapshot(id), api->free_panel_snapshot);
+  };
+  ASSERT_TRUE(api->set_input(id, "ab"));
+  auto first = read();
+  ASSERT_NE(nullptr, first);
+  ASSERT_EQ(3u, first->num_candidates);
+  EXPECT_STREQ("你", first->candidates[0].text);
+  ASSERT_EQ(4u, first->num_aux);
+  EXPECT_STREQ("我是谁", first->aux[0].text);
+  EXPECT_STREQ("🙂", first->aux[3].text);
+  EXPECT_STREQ("表情", first->aux[3].comment);
+  EXPECT_STREQ("faces", first->aux[3].source);
+  ASSERT_EQ(1u, first->num_tips);
+  EXPECT_STREQ("整句输入", first->tips[0].text);
+  EXPECT_STREQ("ab", first->preedit);
+  ASSERT_TRUE(api->panel_action(id, first->revision, RIME_PANEL_HIGHLIGHT, 2));
+  auto third = read();
+  ASSERT_EQ(4u, third->num_aux);
+  EXPECT_STREQ("😊", third->aux[3].text);
+  EXPECT_EQ(first->aux[0].id, third->aux[0].id);
+  EXPECT_EQ(first->generation, third->generation);
+  EXPECT_FALSE(api->panel_action(id, first->revision, RIME_PANEL_SELECT_AUX, 0));
+  ASSERT_TRUE(api->process_key(id, XK_Alt_L, 0));
+  EXPECT_TRUE(read()->auxiliary_focus);
+  ASSERT_TRUE(api->process_key(id, XK_Alt_L, kReleaseMask));
+  EXPECT_EQ(2u, read()->highlighted);
+  ASSERT_TRUE(api->process_key(id, XK_Alt_L, 0));
+  ASSERT_TRUE(api->process_key(id, XK_1, kAltMask));
+  EXPECT_TRUE(api->process_key(id, XK_1, kAltMask));
+  EXPECT_TRUE(api->process_key(id, XK_Alt_L, kReleaseMask));
+  RIME_STRUCT(RimeCommit, commit);
+  ASSERT_TRUE(api->get_commit(id, &commit));
+  EXPECT_STREQ("我是谁", commit.text);
+  api->free_commit(&commit);
+  EXPECT_FALSE(api->get_commit(id, &commit));
+  ASSERT_TRUE(api->set_input(id, "zz"));
+  auto fallback = read();
+  ASSERT_EQ(1u, fallback->num_candidates);
+  EXPECT_STREQ("没有主候选", fallback->candidates[0].text);
+  EXPECT_EQ(RIME_PANEL_SELECTABLE, fallback->candidates[0].capabilities);
+  EXPECT_EQ(0u, fallback->num_aux);
+  EXPECT_EQ(0u, fallback->num_tips);
+  api->destroy_session(id);
+}
+
+TEST_F(RimeWorkspacePrismTest, ExpandedSelectionUsesTheActiveRowOnce) {
+  {
+    std::ofstream out(root_ / "workspace_prism.dict.yaml", std::ios::app);
+    int weight = 10000;
+    for (const auto* text : {"是", "时", "事", "十", "使", "市", "式", "师",
+                             "世", "试", "室", "施", "诗", "石", "史", "视", "食"}) {
+      out << text << "\tshi\t" << weight << '\n';
+      weight -= 500;
+    }
+  }
+  std::ofstream(root_ / "workspace_prism_main.custom.yaml") << R"YAML(patch:
+  engine/processors: [speller, selector, express_editor]
+  engine/segmentors: [abc_segmentor]
+  engine/translators: [table_translator]
+  menu/page_size: 5
+  translator:
+    dictionary: workspace_prism
+    prism: shared
+    user_dict_mode: off
+)YAML";
+  WorkspaceUpdate update;
+  ASSERT_TRUE(update.Run(&deployer_));
+  auto* api = rime_get_api();
+  auto id = api->create_session();
+  ASSERT_TRUE(api->select_schema(id, "workspace_prism_main"));
+  ASSERT_TRUE(api->configure_panel(id, RIME_PANEL_ENABLED | RIME_PANEL_SHORTCUTS));
+  for (bool click : {false, true}) {
+    ASSERT_TRUE(api->set_input(id, "shi"));
+    api->process_key(id, XK_Alt_L, 0);
+    ASSERT_TRUE(api->process_key(id, XK_Down, kAltMask));
+    api->process_key(id, XK_Alt_L, kReleaseMask);
+    ASSERT_TRUE(api->process_key(id, XK_Down, 0));
+    const auto* p = api->get_panel_snapshot(id);
+    ASSERT_NE(nullptr, p);
+    EXPECT_TRUE(p->expanded);
+    EXPECT_EQ(5u, p->highlighted);
+    EXPECT_EQ(15u, p->num_candidates);
+    EXPECT_TRUE(p->has_next);
+    const auto revision = p->revision;
+    api->free_panel_snapshot(p);
+    ASSERT_TRUE(click ? api->panel_action(id, revision, RIME_PANEL_SELECT_MAIN, 6)
+                      : api->process_key(id, XK_2, 0));
+    RIME_STRUCT(RimeCommit, commit);
+    ASSERT_TRUE(api->get_commit(id, &commit));
+    EXPECT_STREQ("式", commit.text);
+    api->free_commit(&commit);
+  }
+  api->destroy_session(id);
 }
 
 TEST_F(RimeWorkspacePrismTest, DeploysRewriterBoundToAuxiliarySetting) {
