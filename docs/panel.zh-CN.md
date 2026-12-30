@@ -50,7 +50,7 @@ punctuator:
       symbols: ["👋", "👍"]
 ```
 
-表情库使用展开主候选区，一页三行，每行八项。只有一行的宿主在配置面板时加上 `RIME_PANEL_EMOJI_SINGLE_ROW`，每页显示八项。快照中的 `emoji_groups` 保存分类名，`emoji_group` 是当前分类的下标。页起点和候选索引在当前分类内从零开始。`page_start > 0` 或 `emoji_group > 0` 时可以向前翻页，`has_next` 同时考虑本组和后续分类。客户端发送 `RIME_PANEL_EMOJI_GROUP` 跳转到指定分类的第一页，按快照中的 `action` 和 `index` 选择表情。按 Esc 或再次点击表情图标恢复原候选页、高亮和辅助项。
+表情库使用展开主候选区，一页三行，每行八项。只有一行的宿主在配置面板时加上 `RIME_PANEL_EMOJI_SINGLE_ROW`，每页显示八项。快照中的 `emoji_groups` 保存分类名，`emoji_group` 是当前分类的下标。页起点和候选索引在当前分类内从零开始。`page_start > 0` 或 `emoji_group > 0` 时可以向前翻页，`has_next` 同时考虑本组和后续分类。客户端发送 `RIME_PANEL_EMOJI_GROUP` 跳转到指定分类的第一页，按快照中的 `action` 和 `index` 选择表情。打开时保留原组合，普通候选接口和展开区只返回当前表情页。按 Esc、收起或再次点击表情图标恢复原候选页、高亮和辅助项。选中时只提交该表情，清空整段编码，包括已选前缀和光标以后的编码。
 
 ## 翻译器、滤镜和 Lua
 

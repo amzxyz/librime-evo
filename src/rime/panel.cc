@@ -75,7 +75,7 @@ void Panel::ResetInteraction() {
 }
 
 vector<Panel::Tip> Panel::Tips() const {
-  if (!ctx_->IsComposing())
+  if (!ctx_->IsComposing() || emoji_)
     return {};
   auto tips = tips_;
   auto legacy = ctx_->composition().GetPrompt();
@@ -291,16 +291,29 @@ bool Panel::EmojiAction(RimePanelAction action, size_t index) {
       if (index < first || index >= first + page_size || index >= words.size())
         return false;
       if (action == RIME_PANEL_SELECT_MAIN) {
-        const auto& seg = ctx_->composition().back();
-        return SelectCandidate(
-            New<SimpleCandidate>("emoji", seg.start, seg.end, words[index]));
+        // The library replaces the whole composition, including a previously
+        // selected prefix and any input to the right of the caret. Keep that
+        // composition untouched until the user confirms a symbol.
+        const auto end = ctx_->input().size();
+        auto menu = SelectionMenu(
+            {New<SimpleCandidate>("emoji", 0, end, words[index])});
+        Composition replacement;
+        replacement.Reset(ctx_->input());
+        replacement.emplace_back(0, end);
+        replacement.back().menu = menu;
+        ctx_->set_composition(std::move(replacement));
+        if (!ctx_->Select(0))
+          return false;
+        // Editors without auto-commit can leave the selected segment open.
+        // Never commit a new composition started by a notifier.
+        if (!ctx_->composition().empty() &&
+            ctx_->composition().front().menu == menu)
+          ctx_->Commit();
+        return true;
       }
       face_ = index;
       break;
     case RIME_PANEL_COLLAPSE:
-      expanded_ = false;
-      ReleaseFocus();
-      [[fallthrough]];
     case RIME_PANEL_EMOJI:
       emoji_ = false;
       break;
@@ -364,6 +377,8 @@ bool Panel::EmojiKey(int code) {
 }
 
 size_t Panel::PageStart(size_t columns) const {
+  if (emoji_)
+    return face_ / emoji_page_size() * emoji_page_size();
   if (!columns || ctx_->composition().empty())
     return 0;
   auto size = Capacity(columns);
@@ -474,7 +489,15 @@ bool Panel::InterceptKey(const KeyEvent& key) {
   // An explicitly opened palette owns its navigation and selection keys.
   // A schema processor could otherwise select the covered dictionary menu
   // before the event reaches the normal selector.
-  return emoji_ && !key.release() && Key(key, kEmojiColumns);
+  if (!emoji_ || key.release())
+    return false;
+  if (Key(key, kEmojiColumns))
+    return true;
+  // Don't let editing keys mutate the suspended composition. System and
+  // application shortcuts remain available.
+  return !key.ctrl() && !key.alt() && !key.super() &&
+         ((code >= XK_space && code <= 0x7e) || code == XK_BackSpace ||
+          code == XK_Delete || code == XK_Home || code == XK_End);
 }
 
 bool Panel::Key(const KeyEvent& key, size_t columns) {
@@ -607,7 +630,6 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
   s->sel_end = preedit.sel_end;
   const bool hidden = ctx->get_option("_hide_candidate");
   if (!hidden && ctx->HasMenu() && panel.emoji_open()) {
-    const auto& seg = ctx->composition().back();
     for (const auto& group : panel.emoji_groups())
       s->group_names.push_back(s->Copy(group.name));
     s->num_emoji_groups = s->group_names.size();
@@ -617,14 +639,14 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
     s->columns = Panel::kEmojiColumns;
     s->highlighted = panel.emoji_index();
     const size_t page_size = panel.emoji_page_size();
-    s->page_start = s->highlighted / page_size * page_size;
+    s->page_start = panel.PageStart(s->columns);
     const auto& words = panel.emoji_groups()[s->emoji_group].symbols;
     const size_t limit = s->page_start + page_size;
     s->has_next =
         words.size() > limit || s->emoji_group + 1 < s->num_emoji_groups;
     for (size_t i = s->page_start; i < std::min(limit, words.size()); ++i) {
       const uint64_t key = (uint64_t(s->emoji_group) << 32) | (i + 1);
-      s->main_items.push_back({key, i, seg.start, seg.end, "emoji_library",
+      s->main_items.push_back({key, i, 0, ctx->input().size(), "emoji_library",
                                "emoji", s->Copy(words[i]), "", "",
                                RIME_PANEL_SELECTABLE, RIME_PANEL_SELECT_MAIN});
     }

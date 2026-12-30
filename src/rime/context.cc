@@ -36,6 +36,11 @@ void Context::SwapSettingSelection(const string& group,
 }
 
 bool Context::Commit() {
+  // A focus change must not commit the hidden conversion behind a palette.
+  if (panel_.emoji_open()) {
+    Clear();
+    return false;
+  }
   if (!IsComposing())
     return false;
   // notify the engine and interesting components
@@ -77,6 +82,8 @@ string Context::GetSoftCursor() const {
 }
 
 Preedit Context::GetPreedit() const {
+  if (panel_.emoji_open())
+    return {input_, caret_pos_, 0, input_.size()};
   return composition_.GetPreedit(input_, caret_pos_,
                                  panel_.enabled() ? string() : GetSoftCursor());
 }
@@ -425,6 +432,8 @@ void Context::ClearTransientOptions() {
 }
 
 Composition::CandidatePreview Context::GetCandidatePreview() const {
+  if (panel_.emoji_open())
+    return {};
   // pass the un-truncated input_ so the preview can include chars past the
   // caret
   return composition_.GetCandidatePreview(input_);

@@ -243,13 +243,41 @@ RIME_DEPRECATED Bool RimeGetContext(RimeSessionId session_id,
     context->composition.cursor_pos = preedit.caret_pos;
     context->composition.sel_start = preedit.sel_start;
     context->composition.sel_end = preedit.sel_end;
-    if (RIME_STRUCT_HAS_MEMBER(*context, context->commit_text_preview)) {
+    if (!ctx->panel().emoji_open() &&
+        RIME_STRUCT_HAS_MEMBER(*context, context->commit_text_preview)) {
       string commit_text(ctx->GetCommitText());
       if (!commit_text.empty()) {
         context->commit_text_preview = new char[commit_text.length() + 1];
         std::strcpy(context->commit_text_preview, commit_text.c_str());
       }
     }
+  }
+  // A client may read both the ordinary context and the panel snapshot.
+  // Never advertise a second, hidden page of Chinese candidates.
+  const auto& panel = ctx->panel();
+  if (panel.emoji_open()) {
+    if (ctx->get_option("_hide_candidate"))
+      return True;
+    const auto& groups = panel.emoji_groups();
+    const auto& words = groups[panel.emoji_group()].symbols;
+    const size_t size = panel.emoji_page_size();
+    const size_t start = panel.PageStart(Panel::kEmojiColumns);
+    const size_t count = std::min(size, words.size() - start);
+    auto& menu = context->menu;
+    menu.page_size = static_cast<int>(size);
+    menu.page_no = static_cast<int>(start / size);
+    menu.is_last_page = Bool(start + count == words.size() &&
+                             panel.emoji_group() + 1 == groups.size());
+    menu.highlighted_candidate_index =
+        static_cast<int>(panel.emoji_index() - start);
+    menu.num_candidates = static_cast<int>(count);
+    menu.candidates = new RimeCandidate[count]{};
+    for (size_t i = 0; i < count; ++i) {
+      const auto& text = words[start + i];
+      menu.candidates[i].text = new char[text.size() + 1];
+      std::strcpy(menu.candidates[i].text, text.c_str());
+    }
+    return True;
   }
   if (ctx->HasMenu()) {
     Segment& seg(ctx->composition().back());
@@ -394,7 +422,7 @@ RimeCandidateListFromIndex(RimeSessionId session_id,
   if (!session)
     return False;
   Context* ctx = session->context();
-  if (!ctx || !ctx->HasMenu())
+  if (!ctx || !ctx->HasMenu() || ctx->panel().emoji_open())
     return False;
   memset(iterator, 0, sizeof(RimeCandidateListIterator));
   iterator->ptr = ctx->composition().back().menu.get();
@@ -1011,6 +1039,14 @@ static bool do_with_candidate(RimeSessionId session_id,
   Context* ctx = session->context();
   if (!ctx)
     return false;
+  auto& panel = ctx->panel();
+  if (panel.emoji_open()) {
+    if (verb != &Context::Select && verb != &Context::Highlight)
+      return false;
+    const auto action = verb == &Context::Select ? RIME_PANEL_SELECT_MAIN
+                                                 : RIME_PANEL_HIGHLIGHT;
+    return panel.Action(panel.revision(), action, index, Panel::kEmojiColumns);
+  }
   return (ctx->*verb)(index);
 }
 
@@ -1027,6 +1063,12 @@ static bool do_with_candidate_on_current_page(
   Schema* schema = session->schema();
   if (!schema)
     return false;
+  const auto& panel = ctx->panel();
+  if (panel.emoji_open()) {
+    return index < panel.emoji_page_size() &&
+           do_with_candidate(
+               session_id, panel.PageStart(Panel::kEmojiColumns) + index, verb);
+  }
   size_t page_size = (size_t)schema->page_size();
   if (index >= page_size)
     return false;
@@ -1045,6 +1087,11 @@ static Bool RimeChangePage(RimeSessionId session_id, Bool backward) {
   Schema* schema = session->schema();
   if (!schema)
     return False;
+  auto& panel = ctx->panel();
+  if (panel.emoji_open())
+    return Bool(panel.Action(panel.revision(),
+                             backward ? RIME_PANEL_PREVIOUS : RIME_PANEL_NEXT,
+                             0, Panel::kEmojiColumns));
   size_t page_size = (size_t)schema->page_size();
   auto& seg(ctx->composition().back());
   size_t current_index = seg.selected_index;

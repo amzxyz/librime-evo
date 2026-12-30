@@ -258,6 +258,59 @@ TEST_F(PanelTest, EmojiPagesCrossGroupsWithoutChangingTheMainSelection) {
   EXPECT_FALSE(panel.emoji_open());
 }
 
+TEST_F(PanelTest, LibrarySuspendsAndReplacesAllSegments) {
+  Start(18);
+  auto& comp = ctx.composition();
+  auto first = New<SimpleCandidate>("test", 0, 1, "你");
+  Segment prefix(0, 1);
+  prefix.status = Segment::kConfirmed;
+  prefix.menu = New<Menu>();
+  auto tr = New<FifoTranslation>();
+  tr->Append(first);
+  prefix.menu->AddTranslation(tr);
+  comp.insert(comp.begin(), prefix);
+  comp.back().start = 1;
+  comp.back().end = 2;
+  const auto menu = comp.back().menu;
+  ASSERT_TRUE(ctx.Highlight(2));
+  auto act = [&](RimePanelAction a) {
+    return panel.Action(panel.revision(), a, 0, 5);
+  };
+  ASSERT_TRUE(act(RIME_PANEL_EXPAND));
+  Library();
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI));
+  EXPECT_EQ("wss", ctx.GetPreedit().text);
+  EXPECT_TRUE(panel.InterceptKey(KeyEvent(XK_BackSpace, 0)));
+  EXPECT_TRUE(panel.InterceptKey(KeyEvent(XK_b, 0)));
+  EXPECT_TRUE(panel.emoji_open());
+  ASSERT_TRUE(act(RIME_PANEL_COLLAPSE));
+  ASSERT_TRUE(panel.expanded());
+  ASSERT_EQ(2u, comp.size());
+  EXPECT_EQ(menu, comp.back().menu);
+  EXPECT_EQ(2u, comp.back().selected_index);
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI));
+  vector<string> commits;
+  ctx.commit_notifier().connect(
+      [&](Context* c) { commits.push_back(c->GetCommitText()); });
+  ASSERT_TRUE(act(RIME_PANEL_SELECT_MAIN));
+  EXPECT_EQ(vector<string>({"🙂0"}), commits);
+  EXPECT_FALSE(ctx.IsComposing());
+  EXPECT_FALSE(panel.emoji_open());
+  EXPECT_TRUE(ctx.input().empty());
+  EXPECT_TRUE(comp.empty());
+}
+
+TEST_F(PanelTest, LosingFocusDoesNotCommitTheHiddenMenu) {
+  Start(2);
+  Library();
+  ASSERT_TRUE(panel.Action(panel.revision(), RIME_PANEL_EMOJI, 0, 5));
+  ctx.commit_notifier().connect(
+      [](Context*) { FAIL() << "hidden menu committed"; });
+  EXPECT_FALSE(ctx.Commit());
+  EXPECT_FALSE(ctx.IsComposing());
+  EXPECT_FALSE(panel.emoji_open());
+}
+
 TEST_F(PanelTest, SingleRowHostCanReachEveryEmoji) {
   Start(1);
   panel.Configure(RIME_PANEL_ENABLED | RIME_PANEL_EMOJI_SINGLE_ROW);
