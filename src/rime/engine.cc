@@ -314,7 +314,7 @@ bool ConcreteEngine::ProcessKey(const KeyEvent& key_event, bool synthetic) {
   DLOG(INFO) << "process key: " << key_event << ", synthetic: " << synthetic;
   if (!pending_settings_.empty())
     FlushPendingSettings();
-  if (!synthetic && context_->panel().ReleaseOrRepeat(key_event))
+  if (!synthetic && context_->panel().InterceptKey(key_event))
     return true;
   // The engine-owned switcher can apply settings synchronously and show
   // failures in its own menu. It runs before iterating schema components.

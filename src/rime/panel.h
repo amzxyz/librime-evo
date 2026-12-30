@@ -6,6 +6,7 @@
 #include <rime/candidate.h>
 
 namespace rime {
+class ConfigList;
 class Context;
 class KeyEvent;
 class Session;
@@ -30,8 +31,21 @@ class RIME_DLL Panel {
   explicit Panel(Context* context);
   void Configure(int flags);
   bool enabled() const { return flags_ & RIME_PANEL_ENABLED; }
-  bool expanded() const { return expanded_; }
-  bool focused() const { return focus_ || emoji_; }
+  bool expanded() const { return expanded_ || emoji_; }
+  bool focused() const { return focus_ && !emoji_; }
+  struct EmojiGroup {
+    string name;
+    vector<string> symbols;
+  };
+  static constexpr size_t kEmojiColumns = 8;
+  size_t emoji_page_size() const {
+    return (flags_ & RIME_PANEL_EMOJI_SINGLE_ROW) ? kEmojiColumns
+                                                  : 3 * kEmojiColumns;
+  }
+  void LoadEmojiLibrary(const an<ConfigList>& list);
+  const vector<EmojiGroup>& emoji_groups() const { return groups_; }
+  size_t emoji_group() const { return group_; }
+  size_t emoji_index() const { return face_; }
   bool emoji_open() const { return emoji_; }
   uint64_t revision() const { return revision_; }
   uint64_t generation() const { return generation_; }
@@ -50,8 +64,8 @@ class RIME_DLL Panel {
                CandidateList items,
                bool fallback,
                uint64_t generation);
-  const vector<Item>& aux() const { return emoji_ ? faces_ : aux_; }
-  bool ReleaseOrRepeat(const KeyEvent& key);
+  const vector<Item>& aux() const { return aux_; }
+  bool InterceptKey(const KeyEvent& key);
   bool Key(const KeyEvent& key, size_t columns);
   bool Action(uint64_t revision,
               RimePanelAction action,
@@ -73,6 +87,9 @@ class RIME_DLL Panel {
   void Rebuild();
   void ReleaseFocus();
   bool SelectAux(size_t index);
+  bool SelectCandidate(an<Candidate> candidate);
+  bool EmojiAction(RimePanelAction action, size_t index);
+  bool EmojiKey(int code);
   Context* const ctx_;
   uint64_t generation_ = 0, revision_ = 0;
   int flags_ = 0;
@@ -81,7 +98,9 @@ class RIME_DLL Panel {
   int consumed_key_ = 0;
   vector<Tip> tips_;
   vector<Source> sources_;
-  vector<Item> aux_, faces_;
+  vector<Item> aux_;
+  vector<EmojiGroup> groups_;
+  size_t group_ = 0, face_ = 0;
   vector<Provider> providers_;
 };
 }  // namespace rime

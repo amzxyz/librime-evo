@@ -2,6 +2,7 @@
 // Distributed under the BSD License
 #include <gtest/gtest.h>
 #include <rime/candidate.h>
+#include <rime/config.h>
 #include <rime/context.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
@@ -31,6 +32,25 @@ class PanelTest : public ::testing::Test {
       menu->AddTranslation(tr);
     comp.back().menu = menu;
     panel.Begin();
+  }
+  void Library() {
+    auto groups = New<ConfigList>();
+    auto add = [&](string name, int count) {
+      auto group = New<ConfigMap>();
+      group->Set("name", New<ConfigValue>(name));
+      auto symbols = New<ConfigList>();
+      for (int i = 0; i < count; ++i)
+        symbols->Append(New<ConfigValue>(name + std::to_string(i)));
+      if (count)
+        symbols->Append(symbols->GetAt(0));  // duplicate
+      group->Set("symbols", symbols);
+      groups->Append(group);
+    };
+    add("🙂", 25);
+    add("空", 0);
+    add("手势", 24);
+    add("旗帜", 1);
+    panel.LoadEmojiLibrary(groups);
   }
   an<Candidate> Word(string text = "我是谁") {
     return New<SimpleCandidate>("abbrev", 0, 3, text, "简码", "wss");
@@ -89,8 +109,8 @@ TEST_F(PanelTest, AuxiliaryKeepsSelectionAndRejectsStaleClicks) {
   EXPECT_TRUE(panel.Key(KeyEvent(XK_Alt_L, 0), 5));
   EXPECT_FALSE(panel.Key(KeyEvent(XK_3, kAltMask), 5));
   EXPECT_TRUE(panel.Key(KeyEvent(XK_1, kAltMask), 5));
-  EXPECT_TRUE(panel.ReleaseOrRepeat(KeyEvent(XK_1, kAltMask)));
-  EXPECT_TRUE(panel.ReleaseOrRepeat(KeyEvent(XK_1, kAltMask | kReleaseMask)));
+  EXPECT_TRUE(panel.InterceptKey(KeyEvent(XK_1, kAltMask)));
+  EXPECT_TRUE(panel.InterceptKey(KeyEvent(XK_1, kAltMask | kReleaseMask)));
   EXPECT_EQ(1, selected);
 }
 
@@ -164,10 +184,13 @@ TEST_F(PanelTest, FrozenSourcesAndIndependentLibrary) {
   EXPECT_EQ(frozen, panel.revision());
   ASSERT_EQ(1u, panel.aux().size());
   EXPECT_EQ("原候选", panel.aux()[0].candidate->text());
-  ASSERT_TRUE(panel.Publish("emoji_library", {Word("🙂")}, false, gen));
+  Library();
   ASSERT_TRUE(panel.Action(panel.revision(), RIME_PANEL_EMOJI, 0, 5));
   ASSERT_TRUE(panel.emoji_open());
-  EXPECT_EQ("🙂", panel.aux().front().candidate->text());
+  EXPECT_TRUE(panel.expanded());
+  EXPECT_FALSE(panel.focused());
+  EXPECT_EQ("原候选", panel.aux().front().candidate->text());
+  EXPECT_FALSE(panel.Action(panel.revision(), RIME_PANEL_SELECT_AUX, 0, 5));
   ASSERT_TRUE(panel.Key(KeyEvent(XK_Escape, 0), 5));
   EXPECT_TRUE(panel.focused());
   EXPECT_FALSE(panel.emoji_open());
@@ -183,6 +206,71 @@ TEST_F(PanelTest, FrozenSourcesAndIndependentLibrary) {
   Start(2);
   EXPECT_FALSE(panel.Publish("custom", {Word()}, false, gen));
   EXPECT_TRUE(panel.aux().empty());
+}
+
+TEST_F(PanelTest, EmojiPagesCrossGroupsWithoutChangingTheMainSelection) {
+  Start(2);
+  ASSERT_TRUE(ctx.Highlight(1));
+  auto act = [&](RimePanelAction action, size_t index = 0) {
+    return panel.Action(panel.revision(), action, index, 5);
+  };
+  EXPECT_FALSE(act(RIME_PANEL_EMOJI));
+  EXPECT_FALSE(panel.InterceptKey(KeyEvent(XK_2, 0)));
+  Library();
+  ASSERT_EQ(3u, panel.emoji_groups().size());
+  ASSERT_EQ(25u, panel.emoji_groups()[0].symbols.size());
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI));
+  EXPECT_TRUE(panel.expanded());
+  EXPECT_FALSE(act(RIME_PANEL_PREVIOUS));
+  const auto stale = panel.revision();
+  ASSERT_TRUE(act(RIME_PANEL_NEXT));
+  EXPECT_EQ(24u, panel.emoji_index());
+  EXPECT_FALSE(act(RIME_PANEL_SELECT_MAIN, 25));
+  EXPECT_FALSE(act(RIME_PANEL_SELECT_MAIN, 0));
+  ASSERT_TRUE(act(RIME_PANEL_NEXT));
+  EXPECT_EQ(1u, panel.emoji_group());
+  EXPECT_EQ(0u, panel.emoji_index());
+  EXPECT_FALSE(panel.Action(stale, RIME_PANEL_SELECT_MAIN, 0, 5));
+  ASSERT_TRUE(act(RIME_PANEL_PREVIOUS));
+  EXPECT_EQ(0u, panel.emoji_group());
+  EXPECT_EQ(24u, panel.emoji_index());
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI_GROUP, 2));
+  EXPECT_EQ(0u, panel.emoji_index());
+  EXPECT_FALSE(act(RIME_PANEL_NEXT));
+  EXPECT_FALSE(act(RIME_PANEL_EMOJI_GROUP, 3));
+  ASSERT_TRUE(panel.Key(KeyEvent(XK_Page_Up, 0), 5));
+  EXPECT_EQ(1u, panel.emoji_group());
+  EXPECT_EQ(0u, panel.emoji_index());
+  ASSERT_TRUE(panel.Key(KeyEvent(XK_Page_Down, 0), 5));
+  EXPECT_EQ(2u, panel.emoji_group());
+  ASSERT_TRUE(act(RIME_PANEL_COLLAPSE));
+  EXPECT_FALSE(panel.emoji_open());
+  EXPECT_FALSE(panel.expanded());
+  EXPECT_EQ(1u, ctx.composition().back().selected_index);
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI));
+  ASSERT_TRUE(act(RIME_PANEL_EMOJI_GROUP, 0));
+  ASSERT_TRUE(act(RIME_PANEL_HIGHLIGHT, 16));
+  string selected;
+  ctx.select_notifier().connect(
+      [&](Context* ctx) { selected = ctx->GetSelectedCandidate()->text(); });
+  ASSERT_TRUE(panel.InterceptKey(KeyEvent(XK_2, 0)));
+  EXPECT_EQ("🙂17", selected);
+  EXPECT_FALSE(panel.emoji_open());
+}
+
+TEST_F(PanelTest, SingleRowHostCanReachEveryEmoji) {
+  Start(1);
+  panel.Configure(RIME_PANEL_ENABLED | RIME_PANEL_EMOJI_SINGLE_ROW);
+  Library();
+  ASSERT_TRUE(panel.Action(panel.revision(), RIME_PANEL_EMOJI, 0, 5));
+  EXPECT_FALSE(panel.Action(panel.revision(), RIME_PANEL_SELECT_MAIN, 8, 5));
+  for (size_t index : {8u, 16u, 24u, 0u}) {
+    ASSERT_TRUE(panel.Action(panel.revision(), RIME_PANEL_NEXT, 0, 5));
+    EXPECT_EQ(index, panel.emoji_index());
+  }
+  EXPECT_EQ(1u, panel.emoji_group());
+  ASSERT_TRUE(panel.Action(panel.revision(), RIME_PANEL_PREVIOUS, 0, 5));
+  EXPECT_EQ(24u, panel.emoji_index());
 }
 
 TEST_F(PanelTest, OptionalShortcutsDoNotDisableMouseActions) {

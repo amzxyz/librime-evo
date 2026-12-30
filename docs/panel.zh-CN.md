@@ -38,7 +38,19 @@ wss	我说说
 - `output: menu` 走普通候选链。`aux_menu` 保留独立列表，相同正文且起止范围相同的项只显示一次。`tips` 以命名空间为来源显示首条消息，不占候选编号。
 - `fallback_to_main: true` 允许主列表为空时把该来源的候选转入主菜单。关闭时，只有辅助项也能用空格或数字选择。没有启用面板的客户端可通过该选项保留旧菜单插入方式，沿用 `insert_position`、`insert_count`、`promote_on_types`。
 - `option` 可使用方案开关名。`exclude_settings: {input_types: $pinyin}` 可排除指定的运行时配置。`disabled_types: [表情]` 排除第三列为「表情」的值。
-- 表情库按钮单独读取方案的 `panel/emoji_library` 字符串列表。退出表情库后恢复当前辅助项。
+- 跟随高亮词的表情由 `lookup` 输出到 `aux_menu`。设置 `option: true` 后常开。
+- 点击表情库按钮才读取 `punctuator/emoji`，和 `full_shape`、`half_shape` 同级。每组包含 `name` 和 `symbols` 字符串列表。分类顺序跟随配置，组内去重，忽略空组。
+
+```yaml
+punctuator:
+  emoji:
+    - name: 笑脸
+      symbols: ["😀", "😁"]
+    - name: 手势
+      symbols: ["👋", "👍"]
+```
+
+表情库使用展开主候选区，一页三行，每行八项。只有一行的宿主在配置面板时加上 `RIME_PANEL_EMOJI_SINGLE_ROW`，每页显示八项。快照中的 `emoji_groups` 保存分类名，`emoji_group` 是当前分类的下标。页起点和候选索引在当前分类内从零开始。`page_start > 0` 或 `emoji_group > 0` 时可以向前翻页，`has_next` 同时考虑本组和后续分类。客户端发送 `RIME_PANEL_EMOJI_GROUP` 跳转到指定分类的第一页，按快照中的 `action` 和 `index` 选择表情。按 Esc 或再次点击表情图标恢复原候选页、高亮和辅助项。
 
 ## 翻译器、滤镜和 Lua
 

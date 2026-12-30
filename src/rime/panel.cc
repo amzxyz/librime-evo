@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <tuple>
+#include <rime/config.h>
 #include <rime/context.h>
 #include <rime/service.h>
 #include <rime/schema.h>
@@ -58,7 +59,8 @@ void Panel::Begin() {
   providers_.clear();
   sources_.clear();
   aux_.clear();
-  faces_.clear();
+  groups_.clear();
+  group_ = face_ = 0;
   tips_.clear();
   focus_ = held_ = expanded_ = emoji_ = false;
   Change();
@@ -123,19 +125,6 @@ bool Panel::Publish(const string& source,
     if (!cand || cand->text().empty() || cand->start() != seg.start ||
         cand->end() <= seg.start || cand->end() > seg.end)
       return false;
-  }
-  // A library is an explicitly opened source, never part of the inline
-  // suggestions. Keep its objects separately so Escape restores the exact row.
-  if (source == "emoji_library") {
-    if (emoji_)
-      return false;
-    faces_.clear();
-    set<string> seen;
-    for (auto& item : items) {
-      if (seen.insert(item->text()).second)
-        faces_.push_back({source, std::move(item), faces_.size() + 1});
-    }
-    return !faces_.empty();
   }
   auto it = std::find_if(sources_.begin(), sources_.end(),
                          [&](const Source& s) { return s.id == source; });
@@ -224,10 +213,12 @@ void Panel::ReleaseFocus() {
 }
 
 bool Panel::SelectAux(size_t index) {
-  if (index >= aux().size() || ctx_->composition().empty() ||
-      Menu::IsPreparing())
+  return index < aux_.size() && SelectCandidate(aux_[index].candidate);
+}
+
+bool Panel::SelectCandidate(an<Candidate> candidate) {
+  if (ctx_->composition().empty() || Menu::IsPreparing())
     return false;
-  const auto candidate = aux()[index].candidate;
   auto& seg = ctx_->composition().back();
   if (seg.status >= Segment::kSelected || candidate->start() != seg.start ||
       candidate->end() > seg.end || candidate->end() <= seg.start)
@@ -237,6 +228,139 @@ bool Panel::SelectAux(size_t index) {
   seg.menu = SelectionMenu({candidate});
   Begin();
   return ctx_->Select(0);
+}
+
+// Retain symbols as text only while this composition is alive. The snapshot
+// materialises one page, and only the chosen symbol enters the real menu.
+void Panel::LoadEmojiLibrary(const an<ConfigList>& list) {
+  if (!list || !groups_.empty() || emoji_)
+    return;
+  for (const auto& row : *list) {
+    auto group = As<ConfigMap>(row);
+    if (!group)
+      continue;
+    auto name = group->GetValue("name");
+    auto symbols = As<ConfigList>(group->Get("symbols"));
+    if (!name || name->empty() || !symbols)
+      continue;
+    EmojiGroup entry{name->str(), {}};
+    set<string> seen;
+    for (const auto& item : *symbols) {
+      auto word = As<ConfigValue>(item);
+      if (word && !word->empty() && seen.insert(word->str()).second)
+        entry.symbols.push_back(word->str());
+    }
+    if (!entry.symbols.empty())
+      groups_.push_back(std::move(entry));
+  }
+}
+
+bool Panel::EmojiAction(RimePanelAction action, size_t index) {
+  const auto& words = groups_[group_].symbols;
+  const size_t page_size = emoji_page_size();
+  const size_t first = face_ / page_size * page_size;
+  switch (action) {
+    case RIME_PANEL_EMOJI_GROUP:
+      if (index >= groups_.size())
+        return false;
+      group_ = index;
+      face_ = 0;
+      break;
+    case RIME_PANEL_PREVIOUS:
+      if (first) {
+        face_ = first - page_size;
+      } else if (group_) {
+        const auto last = groups_[--group_].symbols.size() - 1;
+        face_ = last / page_size * page_size;
+      } else {
+        return false;
+      }
+      break;
+    case RIME_PANEL_NEXT:
+      if (first + page_size < words.size()) {
+        face_ = first + page_size;
+      } else if (group_ + 1 < groups_.size()) {
+        ++group_;
+        face_ = 0;
+      } else {
+        return false;
+      }
+      break;
+    case RIME_PANEL_HIGHLIGHT:
+    case RIME_PANEL_SELECT_MAIN:
+      if (index < first || index >= first + page_size || index >= words.size())
+        return false;
+      if (action == RIME_PANEL_SELECT_MAIN) {
+        const auto& seg = ctx_->composition().back();
+        return SelectCandidate(
+            New<SimpleCandidate>("emoji", seg.start, seg.end, words[index]));
+      }
+      face_ = index;
+      break;
+    case RIME_PANEL_COLLAPSE:
+      expanded_ = false;
+      ReleaseFocus();
+      [[fallthrough]];
+    case RIME_PANEL_EMOJI:
+      emoji_ = false;
+      break;
+    default:
+      return false;
+  }
+  Change();
+  return true;
+}
+
+bool Panel::EmojiKey(int code) {
+  const auto count = groups_[group_].symbols.size();
+  if (code >= XK_0 && code <= XK_9) {
+    const size_t slot = (code - XK_0 + 9) % 10;
+    if (slot < kEmojiColumns)
+      EmojiAction(RIME_PANEL_SELECT_MAIN,
+                  face_ / kEmojiColumns * kEmojiColumns + slot);
+    return true;
+  }
+  switch (code) {
+    case XK_space:
+    case XK_Return:
+      return EmojiAction(RIME_PANEL_SELECT_MAIN, face_);
+    case XK_Page_Up:
+    case XK_Page_Down:
+      EmojiAction(code == XK_Page_Up ? RIME_PANEL_PREVIOUS : RIME_PANEL_NEXT,
+                  0);
+      return true;
+    case XK_Tab:
+      return EmojiAction(RIME_PANEL_EMOJI_GROUP, (group_ + 1) % groups_.size());
+    case XK_Left:
+    case XK_Right:
+    case XK_Up:
+    case XK_Down: {
+      const size_t step =
+          code == XK_Left || code == XK_Right ? 1 : kEmojiColumns;
+      if (code == XK_Left || code == XK_Up) {
+        if (face_ >= step) {
+          face_ -= step;
+        } else if (group_) {
+          face_ = groups_[--group_].symbols.size() - 1;
+        } else {
+          return true;
+        }
+      } else if (face_ + step < count) {
+        face_ += step;
+      } else if (face_ + 1 < count && face_ / step < (count - 1) / step) {
+        face_ = count - 1;
+      } else if (group_ + 1 < groups_.size()) {
+        ++group_;
+        face_ = 0;
+      } else {
+        return true;
+      }
+      Change();
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 size_t Panel::PageStart(size_t columns) const {
@@ -266,6 +390,8 @@ bool Panel::Action(uint64_t revision,
   }
   if (ctx_->composition().empty() || ctx_->get_option("_hide_candidate"))
     return false;
+  if (emoji_)
+    return EmojiAction(action, index);
   auto& seg = ctx_->composition().back();
   const size_t start = PageStart(columns);
   const size_t size = Capacity(columns);
@@ -308,11 +434,9 @@ bool Panel::Action(uint64_t revision,
         return false;
       break;
     case RIME_PANEL_EMOJI:
-      if (!ctx_->HasMenu())
+      if (!ctx_->HasMenu() || groups_.empty())
         return false;
-      if (faces_.empty())
-        return false;
-      emoji_ = !emoji_;
+      emoji_ = true;
       Change();
       return true;
     default:
@@ -324,7 +448,7 @@ bool Panel::Action(uint64_t revision,
   return true;
 }
 
-bool Panel::ReleaseOrRepeat(const KeyEvent& key) {
+bool Panel::InterceptKey(const KeyEvent& key) {
   if (!enabled())
     return false;
   const int code = key.keycode();
@@ -347,7 +471,10 @@ bool Panel::ReleaseOrRepeat(const KeyEvent& key) {
       (!key.alt() || code == XK_Alt_R || key.ctrl() || key.super() ||
        key.shift()))
     ReleaseFocus();
-  return false;
+  // An explicitly opened palette owns its navigation and selection keys.
+  // A schema processor could otherwise select the covered dictionary menu
+  // before the event reaches the normal selector.
+  return emoji_ && !key.release() && Key(key, kEmojiColumns);
 }
 
 bool Panel::Key(const KeyEvent& key, size_t columns) {
@@ -356,7 +483,7 @@ bool Panel::Key(const KeyEvent& key, size_t columns) {
     return false;
   const int code = key.keycode();
   if (key.release())
-    return ReleaseOrRepeat(key);
+    return InterceptKey(key);
   if (code == XK_Escape) {
     if (emoji_)
       return Action(revision_, RIME_PANEL_EMOJI, 0, columns);
@@ -366,6 +493,8 @@ bool Panel::Key(const KeyEvent& key, size_t columns) {
       return Action(revision_, RIME_PANEL_COLLAPSE, 0, columns);
     return false;
   }
+  if (emoji_)
+    return !key.alt() && EmojiKey(code);
   const bool digit = code >= XK_0 && code <= XK_9;
   const size_t slot = digit ? (code - XK_0 + 9) % 10 : 0;
   if (code == XK_Alt_L && (flags_ & RIME_PANEL_SHORTCUTS) && !emoji_) {
@@ -419,6 +548,7 @@ struct OwnedSnapshot : RimePanelSnapshot {
   deque<string> strings;
   vector<RimePanelItem> main_items, side_items;
   vector<RimePanelTip> tip_items;
+  vector<const char*> group_names;
 
   OwnedSnapshot() : RimePanelSnapshot{} {
     RIME_STRUCT_INIT(RimePanelSnapshot, *this);
@@ -476,7 +606,29 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
   s->sel_start = preedit.sel_start;
   s->sel_end = preedit.sel_end;
   const bool hidden = ctx->get_option("_hide_candidate");
-  if (!hidden && ctx->HasMenu()) {
+  if (!hidden && ctx->HasMenu() && panel.emoji_open()) {
+    const auto& seg = ctx->composition().back();
+    for (const auto& group : panel.emoji_groups())
+      s->group_names.push_back(s->Copy(group.name));
+    s->num_emoji_groups = s->group_names.size();
+    s->emoji_groups = s->group_names.data();
+    s->emoji_group = panel.emoji_group();
+    s->emoji_open = true;
+    s->columns = Panel::kEmojiColumns;
+    s->highlighted = panel.emoji_index();
+    const size_t page_size = panel.emoji_page_size();
+    s->page_start = s->highlighted / page_size * page_size;
+    const auto& words = panel.emoji_groups()[s->emoji_group].symbols;
+    const size_t limit = s->page_start + page_size;
+    s->has_next =
+        words.size() > limit || s->emoji_group + 1 < s->num_emoji_groups;
+    for (size_t i = s->page_start; i < std::min(limit, words.size()); ++i) {
+      const uint64_t key = (uint64_t(s->emoji_group) << 32) | (i + 1);
+      s->main_items.push_back({key, i, seg.start, seg.end, "emoji_library",
+                               "emoji", s->Copy(words[i]), "", "",
+                               RIME_PANEL_SELECTABLE, RIME_PANEL_SELECT_MAIN});
+    }
+  } else if (!hidden && ctx->HasMenu()) {
     const auto& seg = ctx->composition().back();
     s->page_start = panel.PageStart(s->columns);
     s->highlighted = seg.selected_index;
@@ -503,7 +655,7 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
       s->main_items.push_back(item);
     }
   }
-  if (!hidden) {
+  if (!hidden && !s->emoji_open) {
     for (const auto& entry : panel.aux()) {
       const auto i = s->side_items.size();
       s->side_items.push_back(s->Item(
@@ -520,7 +672,6 @@ const RimePanelSnapshot* MakePanelSnapshot(RimeSessionId id, Session& session) {
   s->expanded = panel.expanded();
   s->auxiliary_focus =
       panel.focused() || (s->main_items.empty() && !s->side_items.empty());
-  s->emoji_open = panel.emoji_open();
   s->generation = panel.generation();
   s->revision = panel.revision();
   s->num_candidates = s->main_items.size();

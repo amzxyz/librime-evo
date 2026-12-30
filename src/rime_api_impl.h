@@ -1492,20 +1492,8 @@ static Bool RimePanelActionForSession(RimeSessionId id,
   // Ordinary keystrokes do not allocate the palette or scan its entries.
   if (action == RIME_PANEL_EMOJI && !panel.emoji_open() && ctx->HasMenu()) {
     auto* config = session->schema()->config();
-    auto list = config ? config->GetList("panel/emoji_library") : nullptr;
-    if (list) {
-      const auto& seg = ctx->composition().back();
-      CandidateList items;
-      for (size_t i = 0; i < list->size(); ++i) {
-        auto value = As<ConfigValue>(list->GetAt(i));
-        if (value && !value->str().empty()) {
-          items.push_back(
-              New<SimpleCandidate>("emoji", seg.start, seg.end, value->str()));
-        }
-      }
-      panel.Publish("emoji_library", std::move(items), false,
-                    panel.generation());
-    }
+    if (config)
+      panel.LoadEmojiLibrary(config->GetList("punctuator/emoji"));
   }
   return Bool(
       panel.Action(revision, action, index, session->schema()->page_size()));

@@ -303,8 +303,10 @@ typedef struct rime_string_slice_t {
 // All strings and arrays are immutable UTF-8 owned by the snapshot. Byte
 // offsets refer to their own string. Keep the snapshot until the last read.
 #define RIME_EVO_PANEL 1
+#define RIME_EVO_EMOJI_GROUPS 1
 #define RIME_PANEL_ENABLED 1
 #define RIME_PANEL_SHORTCUTS 2
+#define RIME_PANEL_EMOJI_SINGLE_ROW 4  // Single-strip hosts.
 #define RIME_PANEL_SELECTABLE 1
 #define RIME_PANEL_CAN_MOVE_UP 2
 #define RIME_PANEL_CAN_MOVE_DOWN 4
@@ -321,7 +323,8 @@ typedef enum {
   RIME_PANEL_FOCUS_AUX,
   RIME_PANEL_FOCUS_MAIN,
   RIME_PANEL_EMOJI,
-  RIME_PANEL_RESET
+  RIME_PANEL_RESET,
+  RIME_PANEL_EMOJI_GROUP  // Zero-based group index in the open library.
 } RimePanelAction;
 
 typedef struct {
@@ -349,6 +352,9 @@ typedef struct {
   const RimePanelTip* tips;
   const RimePanelItem* aux;
   const RimePanelItem* candidates;
+  // Only while emoji_open. The visible page is in candidates, never in aux.
+  size_t num_emoji_groups, emoji_group;
+  const char* const* emoji_groups;
 } RimePanelSnapshot;
 
 #define RIME_EVO_EDITOR_CONTEXT 1
