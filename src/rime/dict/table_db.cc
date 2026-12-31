@@ -31,12 +31,13 @@ static bool rime_table_entry_parser(const TsvView& row,
   key->assign(code);
   key->append(" \t");
   key->append(row[0]);
-  UserDbValue v;
+  UserDbState v;
   if (row.size() >= 3 && !row[2].empty()) {
     try {
       v.commits = std::stoi(string(row[2]));
       const double kS = 1e8;
-      v.dynamic = (v.commits + 1) / kS;
+      if (v.commits >= 0)
+        v.dynamic = (v.commits + 1.0) / kS;
     } catch (...) {
       LOG(WARNING) << "invalid commit count: " << row[2];
     }
@@ -53,7 +54,7 @@ static bool rime_table_entry_formatter(const string& key,
   boost::algorithm::split(row, key, boost::algorithm::is_any_of("\t"));
   if (row.size() != 2 || row[0].empty() || row[1].empty())
     return false;
-  UserDbValue v;
+  UserDbState v;
   if (!v.Unpack(value))
     return false;
   if (v.commits < 0)  // deleted entry

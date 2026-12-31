@@ -6,6 +6,7 @@
 //
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
@@ -110,29 +111,22 @@ TEST(RimeUserDbTest, Query) {
   db.Close();
 }
 
-TEST(RimeUserDbValueTest, Denormal) {
-  const string denormal_entry =
-      "commits=16 dynamic=9.88131e-324 last_tick=1449225";
-  UserDbValue v(denormal_entry);
-  EXPECT_EQ(16, v.commits);
-  EXPECT_EQ(1449225u, v.last_tick);
-  EXPECT_GE(v.dynamic, 0.0);
-  EXPECT_FALSE(std::isnan(v.dynamic));
-}
-
-TEST(RimeUserDbValueTest, NamedFieldsRoundTripAndRejectInvalid) {
-  UserDbValue value;
-  value.commits = -2;
-  value.dynamic = 0.75;
-  value.last_tick = 42;
-  EXPECT_EQ("commits=-2 dynamic=0.75 last_tick=42", value.Pack());
-  UserDbValue parsed;
-  ASSERT_TRUE(parsed.Unpack(value.Pack()));
-  EXPECT_EQ(value.Pack(), parsed.Pack());
-  EXPECT_FALSE(parsed.Unpack("unknown=-2 dynamic=0.75 last_tick=42"));
-  EXPECT_FALSE(parsed.Unpack("commits=2 dynamic=1"));
-  EXPECT_FALSE(parsed.Unpack("commits=2 dynamic=1 last_tick=abc"));
-  EXPECT_FALSE(parsed.Unpack("commits=2 dynamic=1 last_tick=3 junk=1"));
+TEST(RimeUserDbStateTest, NormalizesOnlyDenormalDynamicWeights) {
+  UserDbState state;
+  for (const char* weight : {"5.45605e-314", "9.88131e-324"}) {
+    ASSERT_TRUE(state.Unpack(string("-2,") + weight + ",8,2,5"));
+    EXPECT_EQ(0.0, state.dynamic);
+    EXPECT_EQ("-2,0,8,2,5", state.Pack());
+  }
+  state.dynamic = (std::numeric_limits<double>::denorm_min)();
+  EXPECT_EQ("-2,0,8,2,5", state.Pack());
+  ASSERT_TRUE(state.Unpack("2,1e-300,8,2,5"));
+  EXPECT_EQ(1e-300, state.dynamic);
+  for (const char* weight :
+       {"", "inf", "nan", "1e999", "-5.45605e-314", "5.45605e-314x", "10001"}) {
+    EXPECT_FALSE(state.Unpack(string("7,") + weight + ",0,0,0")) << weight;
+    EXPECT_EQ("2,1e-300,8,2,5", state.Pack());
+  }
 }
 
 // 五字段：前三个自动学习，后两个手排。
@@ -313,6 +307,15 @@ TEST(RimeUserDbStateTest, CanonicalSnapshotOnly) {
   }
   EXPECT_TRUE(userdb_tsv::ValidateSnapshot(file, &count));
   EXPECT_EQ(1u, count);
+  for (const char* invalid :
+       {"2,5.456050e-314,8,2,5", "02,5.45605e-314,8,2,5",
+        "2,5.45605e-314,08,2,5", "2,1e999,8,2,5", "2,1.50,8,2,5",
+        "commits=2 dynamic=0 last_tick=8"}) {
+    std::ofstream(static_cast<const std::filesystem::path&>(file))
+        << header << metadata << "#@/record_count\t1\n"
+        << "cè shì\t侧室\t" << invalid << '\n';
+    EXPECT_FALSE(userdb_tsv::ValidateSnapshot(file, &count)) << invalid;
+  }
   {
     std::string unsupported = metadata;
     const auto pos = unsupported.find("userdb-v1");

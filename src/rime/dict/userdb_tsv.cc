@@ -11,8 +11,7 @@ namespace userdb_tsv {
 
 bool FormatUserEntry(const std::string& key,
                      const std::string& value,
-                     std::string* line,
-                     UserDbState* parsed_state) {
+                     std::string* line) {
   if (!line)
     return false;
   const size_t tab = key.find('\t');
@@ -29,8 +28,6 @@ bool FormatUserEntry(const std::string& key,
   UserDbState state;
   if (!state.Unpack(value))
     return false;
-  if (parsed_state)
-    *parsed_state = state;
   *line = code + '\t' + word + '\t' + state.Pack() + '\n';
   return true;
 }
@@ -166,13 +163,14 @@ bool ValidateSnapshot(const path& snapshot,
     const std::string word = line.substr(first + 1, second - first - 1);
     const std::string value = line.substr(second + 1);
     if (code.empty() || code.front() == '#' || code.back() == ' ' ||
-        word.empty() || code.find_first_of("\r\n") != std::string::npos)
+        word.empty() || code.find_first_of("\r\n") != std::string::npos ||
+        word.find_first_of("\r\n") != std::string::npos)
       return fail("词条编码或词语内容无效", line_number);
     std::string normalized;
     UserDbState state;
-    if (!FormatUserEntry(code + " \t" + word, value, &normalized, &state))
+    if (!DecodeValue(value, &state, &normalized))
       return fail("词条五字段值无法解析", line_number);
-    if (normalized != line + "\n")
+    if (normalized != value)
       return fail("词条格式不是规范 TSV 格式", line_number);
     max_revision = (std::max)(max_revision, state.manual_stamp);
     max_last_tick = (std::max)(max_last_tick, state.last_tick);

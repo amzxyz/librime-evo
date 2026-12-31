@@ -11,6 +11,7 @@
 #include <rime/dict/prism.h>
 #include <rime/dict/schema_resource_validation.h>
 #include <rime/dict/user_db.h>
+#include <rime/dict/userdb_tsv.h>
 #include <rime/dict/rewrite_store.h>
 #include <rime/context.h>
 #include <rime/menu.h>
@@ -26,6 +27,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <system_error>
 #include "rime/config/config_component.h"
@@ -296,6 +298,52 @@ plain:
                           &value));
   EXPECT_EQ("c=12 d=0 t=0", value);
   ASSERT_TRUE(stats.Close());
+}
+
+TEST_F(RimeWorkspacePrismTest, SyncsDenormalWeightsAndPreservesManualOrder) {
+  Deployer sync;
+  sync.user_data_dir = sync.prebuilt_data_dir = root_;
+  const auto build = root_ / "build";
+  sync.staging_dir = build;
+  sync.sync_dir = root_ / "sync";
+  sync.user_id = "local";
+  fs::create_directories(build);
+  std::ofstream(build / "default.yaml") << "schema_list: [{schema: one}]\n";
+  std::ofstream(build / "one.schema.yaml")
+      << "engine: {translators: [script_translator]}\ntranslator: {user_dict: "
+         "zc}\n";
+
+  UserDbWrapper<LevelDb> db(root_ / "zc.userdb", "zc");
+  ASSERT_TRUE(db.Open());
+  ASSERT_TRUE(db.MetaUpdate("/tick", "8"));
+  ASSERT_TRUE(db.Update("ni \t你", "3,9.88131e-324,8,0,0"));
+  ASSERT_TRUE(db.Close());
+  const fs::path remote = sync.sync_dir / "remote";
+  fs::create_directories(remote);
+  std::ofstream(remote / "zc.userdb.tsv")
+      << "#@/value_fields\tcommits,dynamic,last_tick,position,manual_stamp\n"
+      << "#@/db_name\tzc\n#@/db_type\tuserdb\n#@/user_id\tremote\n"
+      << "#@/rime_version\t1.18.0\n#@/userdb_format\tuserdb-v1\n"
+      << "#@/manual_clock\t5\n#@/tick\t8\n#@/record_count\t1\n"
+      << "ce shi\t测试\t-2,5.45605e-314,8,2,5\n";
+
+  UserDictManager manager(&sync);
+  const fs::path snapshot = sync.user_data_sync_dir() / "zc.userdb.tsv";
+  for (int round = 0; round < 2; ++round) {
+    ASSERT_TRUE(manager.Synchronize("zc"));
+    size_t count = 0;
+    ASSERT_TRUE(userdb_tsv::ValidateSnapshot(snapshot, &count));
+    EXPECT_EQ(2u, count);
+    std::ifstream in(snapshot);
+    const string content((std::istreambuf_iterator<char>(in)), {});
+    EXPECT_NE(string::npos, content.find("ni\t你\t3,0,8,0,0\n"));
+    EXPECT_NE(string::npos, content.find("ce shi\t测试\t-2,0,8,2,5\n"));
+  }
+  ASSERT_TRUE(db.OpenReadOnly());
+  string value;
+  ASSERT_TRUE(db.Fetch("ce shi \t测试", &value));
+  EXPECT_EQ("-2,0,8,2,5", value);
+  ASSERT_TRUE(db.Close());
 }
 
 TEST_F(RimeWorkspacePrismTest, SharesPrismOnlyWhenAlgebraMatches) {

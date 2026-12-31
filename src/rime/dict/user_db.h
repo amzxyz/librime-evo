@@ -19,19 +19,6 @@ inline constexpr char kUserDbFormat[] = "userdb-v1";
 
 using TickCount = uint64_t;
 
-/// Properties of a user db entry value.
-struct RIME_DLL UserDbValue {
-  int commits = 0;
-  double dynamic = 0.0;
-  TickCount last_tick = 0;
-
-  UserDbValue() = default;
-  UserDbValue(const string& value);
-
-  string Pack() const;
-  bool Unpack(const string& value);
-};
-
 // 五字段：commits,dynamic,last_tick,position,manual_stamp。
 struct RIME_DLL UserDbState {
   int commits = 0;
@@ -164,17 +151,6 @@ class UserDbMerger : public Sink {
   TickCount remote_tick_ = 0;
   TickCount max_tick_ = 0;
   bool remote_tick_ready_ = false;
-};
-
-class UserDbImporter : public Sink {
- public:
-  explicit UserDbImporter(Db* db);
-
-  bool MetaPut(const string& key, const string& value) override;
-  bool Put(const string& key, const string& value) override;
-
- protected:
-  Db* db_;
 };
 
 }  // namespace rime

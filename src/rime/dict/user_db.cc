@@ -28,71 +28,6 @@
 
 namespace rime {
 
-UserDbValue::UserDbValue(const string& value) {
-  Unpack(value);
-}
-
-string UserDbValue::Pack() const {
-  std::ostringstream packed;
-  packed << "commits=" << commits << " dynamic=" << dynamic
-         << " last_tick=" << last_tick;
-  return packed.str();
-}
-
-bool UserDbValue::Unpack(const string& value) {
-  UserDbValue decoded;
-  bool has_commits = false;
-  bool has_dynamic = false;
-  bool has_last_tick = false;
-  vector<string> fields;
-  boost::split(fields, value, boost::is_any_of(" "));
-  try {
-    for (const string& field : fields) {
-      const size_t separator = field.find('=');
-      if (separator == string::npos || separator == 0 ||
-          separator + 1 == field.size()) {
-        return false;
-      }
-      const string name = field.substr(0, separator);
-      const string number = field.substr(separator + 1);
-      size_t consumed = 0;
-      if (name == "commits" && !has_commits) {
-        decoded.commits = std::stoi(number, &consumed);
-        has_commits = true;
-      } else if (name == "dynamic" && !has_dynamic) {
-        try {
-          const double parsed_dynamic = std::stod(number, &consumed);
-          if (!std::isfinite(parsed_dynamic) || parsed_dynamic < 0)
-            return false;
-          decoded.dynamic = (std::min)(10000.0, parsed_dynamic);
-        } catch (const std::out_of_range&) {
-          // 极小动态值下溢时按零处理。
-          decoded.dynamic = 0;
-          consumed = number.size();
-        }
-        has_dynamic = true;
-      } else if (name == "last_tick" && !has_last_tick) {
-        if (number.front() < '0' || number.front() > '9')
-          return false;
-        decoded.last_tick = std::stoull(number, &consumed);
-        has_last_tick = true;
-      } else {
-        return false;
-      }
-      if (consumed != number.size())
-        return false;
-    }
-  } catch (const std::exception&) {
-    return false;
-  }
-  if (!has_commits || !has_dynamic || !has_last_tick ||
-      !std::isfinite(decoded.dynamic) || decoded.dynamic < 0) {
-    return false;
-  }
-  *this = decoded;
-  return true;
-}
-
 namespace {
 bool UnsignedNumber(const string& s, uint64_t* out) {
   if (s.empty())
@@ -124,10 +59,24 @@ bool NonnegativePosition(const string& s, int* out) {
   *out = static_cast<int>(n);
   return true;
 }
+// 动态权重衰减到非正规数后不再参与学习，也不再写回数据库。
+double NormalizeDynamic(double value) {
+  return value > 0 && value < DBL_MIN ? 0.0 : value;
+}
+
+string PackState(const UserDbState& state, double dynamic) {
+  std::ostringstream stream;
+  stream << state.commits << ',' << dynamic << ',' << state.last_tick << ','
+         << state.position << ','
+         << manual_stamp_codec::Format(state.manual_stamp);
+  return stream.str();
+}
 }  // namespace
 
-bool UserDbState::Unpack(const string& raw) {
-  if (raw.empty() || raw.size() > 120)
+bool userdb_tsv::DecodeValue(const string& raw,
+                             UserDbState* state,
+                             string* canonical) {
+  if (!state || raw.empty() || raw.size() > 120)
     return false;
   string fields[5];
   size_t begin = 0;
@@ -145,27 +94,32 @@ bool UserDbState::Unpack(const string& raw) {
       !NonnegativePosition(fields[3], &parsed.position) ||
       !manual_stamp_codec::Parse(fields[4], &parsed.manual_stamp))
     return false;
-  try {
-    size_t used = 0;
-    parsed.dynamic = std::stod(fields[1], &used);
-    if (used != fields[1].size() || !std::isfinite(parsed.dynamic) ||
-        parsed.dynamic < 0 || parsed.dynamic > 10000)
-      return false;
-  } catch (...) {
+  // stod 会把合法的非正规数也报告为 out_of_range。strtod 保留其数值，
+  // 仍须拒绝空字段、未消费的字符、负数和超出权重范围的值。
+  const char* start = fields[1].c_str();
+  char* end = nullptr;
+  parsed.dynamic = std::strtod(start, &end);
+  if (end == start || end != start + fields[1].size() ||
+      !std::isfinite(parsed.dynamic) || std::signbit(parsed.dynamic) ||
+      parsed.dynamic > 10000)
     return false;
-  }
   // last_tick 允许为 0；手排位置大于 0 时必须有版本。
   if (!parsed.manual_stamp && parsed.position != 0)
     return false;
-  *this = parsed;
+  // 先按原始精度核对已有五字段快照，再将极小权重归零。
+  if (canonical)
+    *canonical = PackState(parsed, parsed.dynamic);
+  parsed.dynamic = NormalizeDynamic(parsed.dynamic);
+  *state = parsed;
   return true;
 }
 
+bool UserDbState::Unpack(const string& raw) {
+  return userdb_tsv::DecodeValue(raw, this, nullptr);
+}
+
 string UserDbState::Pack() const {
-  std::ostringstream stream;
-  stream << commits << ',' << dynamic << ',' << last_tick << ',' << position
-         << ',' << manual_stamp_codec::Format(manual_stamp);
-  return stream.str();
+  return PackState(*this, NormalizeDynamic(dynamic));
 }
 
 void UserDbState::MergeAutomatic(const UserDbState& other,
@@ -679,38 +633,6 @@ void UserDbMerger::CloseMerge() {
                          manual_stamp_codec::Format(observed_manual_stamp_)))
       failed_ = true;
   }
-}
-
-UserDbImporter::UserDbImporter(Db* db) : db_(db) {}
-
-bool UserDbImporter::MetaPut(const string& /*key*/, const string& /*value*/) {
-  return true;
-}
-
-bool UserDbImporter::Put(const string& key, const string& value) {
-  if (!db_)
-    return false;
-  // 普通导入与快照同步使用不同合并入口。
-  UserDbState incoming;
-  UserDbState local;
-  if (!incoming.Unpack(value))
-    return false;
-  string raw;
-  const bool exists = db_->Fetch(key, &raw);
-  if (exists && !local.Unpack(raw))
-    return false;
-  if (incoming.commits > 0) {
-    local.commits = (std::max)(local.commits, incoming.commits);
-    local.dynamic = (std::max)(local.dynamic, incoming.dynamic);
-  } else if (incoming.commits < 0) {
-    const int64_t magnitude =
-        local.commits < 0 ? -int64_t(local.commits) : int64_t(local.commits);
-    local.commits =
-        static_cast<int>((std::min)(int64_t(incoming.commits), -magnitude));
-  }
-  local.MergeManual(incoming);
-  const string merged = local.Pack();
-  return (exists && merged == raw) || db_->Update(key, merged);
 }
 
 }  // namespace rime

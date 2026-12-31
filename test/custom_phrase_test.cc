@@ -2,7 +2,7 @@
 // Copyright RIME Developers
 // Distributed under the BSD License
 //
-// 固定短语沿用 TableDb 三列格式，内部值字段不等于 UserDB 五字段。
+// 固定短语文件沿用 TableDb 三列格式，内部与 UserDB 共用五字段。
 //
 #include <gtest/gtest.h>
 #include <rime/dict/table_db.h>
@@ -16,8 +16,8 @@ TEST(TableDb, UnweightedCustomPhraseRoundTrip) {
   string encoded;
   ASSERT_TRUE(TableDb::format.parser(original, &key, &encoded));
   EXPECT_EQ("zdydu \t自定义短语", key);
-  EXPECT_EQ("commits=0 dynamic=0 last_tick=0", encoded);
-  UserDbValue parsed;
+  EXPECT_EQ("0,0,0,0,0", encoded);
+  UserDbState parsed;
   ASSERT_TRUE(parsed.Unpack(encoded));
   EXPECT_EQ(0, parsed.commits);
   EXPECT_EQ(0, parsed.last_tick);
@@ -35,7 +35,7 @@ TEST(TableDb, WeightedCustomPhraseRoundTrip) {
   string encoded;
   const TsvView row(original.begin(), original.end());
   ASSERT_TRUE(TableDb::format.parser(row, &key, &encoded));
-  UserDbValue value;
+  UserDbState value;
   ASSERT_TRUE(value.Unpack(encoded));
   EXPECT_EQ(100, value.commits);
   EXPECT_GT(value.dynamic, 0.0);
@@ -43,5 +43,5 @@ TEST(TableDb, WeightedCustomPhraseRoundTrip) {
   ASSERT_TRUE(TableDb::format.formatter(key, encoded, &formatted));
   EXPECT_EQ(original, formatted);
   EXPECT_FALSE(TableDb::format.formatter(
-      key, "unknown=100 dynamic=0 last_tick=0", &formatted));
+      key, "commits=100 dynamic=0 last_tick=0", &formatted));
 }
