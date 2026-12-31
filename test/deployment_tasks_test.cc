@@ -320,16 +320,18 @@ TEST_F(RimeWorkspacePrismTest, SyncsDenormalWeightsAndPreservesManualOrder) {
   ASSERT_TRUE(db.Close());
   const fs::path remote = sync.sync_dir / "remote";
   fs::create_directories(remote);
-  std::ofstream(remote / "zc.userdb.tsv")
-      << "#@/value_fields\tcommits,dynamic,last_tick,position,manual_stamp\n"
-      << "#@/db_name\tzc\n#@/db_type\tuserdb\n#@/user_id\tremote\n"
-      << "#@/rime_version\t1.18.0\n#@/userdb_format\tuserdb-v1\n"
-      << "#@/manual_clock\t5\n#@/tick\t8\n#@/record_count\t1\n"
-      << "ce shi\t测试\t-2,5.45605e-314,8,2,5\n";
-
   UserDictManager manager(&sync);
   const fs::path snapshot = sync.user_data_sync_dir() / "zc.userdb.tsv";
-  for (int round = 0; round < 2; ++round) {
+  // 同一份快照用两种换行重复同步，不依赖测试机的文本模式。
+  for (const char* eol : {"\r\n", "\n"}) {
+    SCOPED_TRACE(eol[0] == '\r' ? "CRLF" : "LF");
+    std::ofstream(remote / "zc.userdb.tsv", std::ios::binary)
+        << "#@/value_fields\tcommits,dynamic,last_tick,position,manual_stamp"
+        << eol << "#@/db_name\tzc" << eol << "#@/db_type\tuserdb" << eol
+        << "#@/user_id\tremote" << eol << "#@/rime_version\t1.18.0" << eol
+        << "#@/userdb_format\tuserdb-v1" << eol << "#@/manual_clock\t5" << eol
+        << "#@/tick\t8" << eol << "#@/record_count\t1" << eol
+        << "ce shi\t测试\t-2,5.45605e-314,8,2,5" << eol;
     ASSERT_TRUE(manager.Synchronize("zc"));
     size_t count = 0;
     ASSERT_TRUE(userdb_tsv::ValidateSnapshot(snapshot, &count));

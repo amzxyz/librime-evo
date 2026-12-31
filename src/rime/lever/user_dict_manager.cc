@@ -298,6 +298,9 @@ int SnapshotEntryCount(const path& text_file) {
   string line;
   constexpr char kRecordCount[] = "#@/record_count\t";
   while (std::getline(input, line)) {
+    // 与 ValidateSnapshot 一致，只去掉 CRLF 留下的回车。
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
     if (line.compare(0, sizeof(kRecordCount) - 1, kRecordCount) == 0) {
       const string raw = line.substr(sizeof(kRecordCount) - 1);
       if (raw.empty() || raw.find_first_not_of("0123456789") != string::npos)
