@@ -124,6 +124,10 @@ bool NonnegativePosition(const string& s, int* out) {
   *out = static_cast<int>(n);
   return true;
 }
+// 衰减到次正规范围的动态值已无意义，且 std::stod 读取时会抛出异常，统一归零。
+double FlushSubnormal(double value) {
+  return std::fpclassify(value) == FP_SUBNORMAL ? 0.0 : value;
+}
 }  // namespace
 
 bool UserDbState::Unpack(const string& raw) {
@@ -145,15 +149,15 @@ bool UserDbState::Unpack(const string& raw) {
       !NonnegativePosition(fields[3], &parsed.position) ||
       !manual_stamp_codec::Parse(fields[4], &parsed.manual_stamp))
     return false;
-  try {
-    size_t used = 0;
-    parsed.dynamic = std::stod(fields[1], &used);
-    if (used != fields[1].size() || !std::isfinite(parsed.dynamic) ||
-        parsed.dynamic < 0 || parsed.dynamic > 10000)
-      return false;
-  } catch (...) {
+  // strtod 下溢时返回次正规数或零，不会像 std::stod 那样抛出异常。
+  const char* const number = fields[1].c_str();
+  char* number_end = nullptr;
+  parsed.dynamic = std::strtod(number, &number_end);
+  if (fields[1].empty() || number_end != number + fields[1].size() ||
+      !std::isfinite(parsed.dynamic) || parsed.dynamic < 0 ||
+      parsed.dynamic > 10000)
     return false;
-  }
+  parsed.dynamic = FlushSubnormal(parsed.dynamic);
   // last_tick 允许为 0；手排位置大于 0 时必须有版本。
   if (!parsed.manual_stamp && parsed.position != 0)
     return false;
@@ -163,8 +167,8 @@ bool UserDbState::Unpack(const string& raw) {
 
 string UserDbState::Pack() const {
   std::ostringstream stream;
-  stream << commits << ',' << dynamic << ',' << last_tick << ',' << position
-         << ',' << manual_stamp_codec::Format(manual_stamp);
+  stream << commits << ',' << FlushSubnormal(dynamic) << ',' << last_tick << ','
+         << position << ',' << manual_stamp_codec::Format(manual_stamp);
   return stream.str();
 }
 

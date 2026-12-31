@@ -153,6 +153,64 @@ TEST(RimeUserDbStateTest, FiveNumbersAndUpstreamDynamics) {
   ASSERT_TRUE(decoded.Unpack(value.Pack()));
   EXPECT_EQ(decoded.Pack(), value.Pack());
 }
+
+TEST(RimeUserDbStateTest, SubnormalDynamicReadsAsZero) {
+  for (const string dynamic : {"5.45605e-314", "9.88131e-324", "1e-400"}) {
+    UserDbState state;
+    ASSERT_TRUE(state.Unpack("3," + dynamic + ",100,2,5")) << dynamic;
+    EXPECT_EQ("3,0,100,2,5", state.Pack());
+  }
+  UserDbState state;
+  ASSERT_TRUE(state.Unpack("3,1e-300,100,0,0"));
+  EXPECT_EQ("3,1e-300,100,0,0", state.Pack());
+  for (const string dynamic :
+       {"", "abc", "1x", "-1", "-5.45605e-314", "10001", "1e999", "nan"})
+    EXPECT_FALSE(state.Unpack("3," + dynamic + ",100,0,0")) << dynamic;
+}
+
+TEST(RimeUserDbStateTest, MergeDecayNeverWritesSubnormalDynamic) {
+  for (const TickCount tick : {142000u, 145000u, 150000u}) {
+    UserDbState local;
+    UserDbState remote;
+    ASSERT_TRUE(local.Unpack("1,1,0,0,0"));
+    ASSERT_TRUE(remote.Unpack("1,1,0,0,0"));
+    local.Merge(remote, tick, tick);
+    EXPECT_EQ("1,0," + std::to_string(tick) + ",0,0", local.Pack());
+  }
+}
+
+// 旧版本可能已把次正规数写进本机词库或快照，两边都要能读取、合并和导出。
+TEST(RimeUserDbStateTest, SubnormalRecordsMergeAndExport) {
+  using StreamDb = UserDbWrapper<LevelDb>;
+  const path directory("subnormal_merge.userdb");
+  const path snapshot("subnormal_merge.userdb.tsv");
+  std::filesystem::remove_all(directory);
+  std::filesystem::remove(snapshot);
+  StreamDb db(directory, "subnormal_merge");
+  ASSERT_TRUE(db.Open());
+  ASSERT_TRUE(db.MetaUpdate("/user_id", "test-device"));
+  ASSERT_TRUE(db.MetaUpdate("/tick", "100"));
+  ASSERT_TRUE(db.Update("ben di \t本地", "3,5.45605e-314,100,0,0"));
+  {
+    UserDbMerger merger(&db);
+    merger.ObserveTick(100);
+    merger.ObserveClock(0);
+    EXPECT_TRUE(merger.Put("ben di \t本地", "2,1,100,0,0"));
+    EXPECT_TRUE(merger.Put("yuan duan \t远端", "4,5.45605e-314,100,0,0"));
+    merger.CloseMerge();
+    EXPECT_FALSE(merger.failed());
+  }
+  // 未参与合并的旧记录也不能阻止导出。
+  ASSERT_TRUE(db.Update("jiu ci \t旧词", "5,5.45605e-314,100,0,0"));
+  EXPECT_TRUE(db.Backup(snapshot));
+  size_t count = 0;
+  EXPECT_TRUE(userdb_tsv::ValidateSnapshot(snapshot, &count));
+  EXPECT_EQ(3u, count);
+  ASSERT_TRUE(db.Close());
+  ASSERT_TRUE(db.Remove());
+  std::filesystem::remove(snapshot);
+}
+
 TEST(RimeUserDbStateTest, ManualStampAndClear) {
   UserDbState a;
   UserDbState b;
