@@ -177,6 +177,7 @@ class ConcreteEngine : public Engine {
 
   bool code_choice_layers_requested_ = false;
   bool code_choices_current_ = false;
+  bool composed_at_end_ = false;
   size_t code_choice_offset_ = 0;
   bool code_choices_are_final_ = false;
   CodeChoiceGraph code_choice_graph_;
@@ -422,10 +423,12 @@ void ConcreteEngine::Compose(Context* ctx) {
   DLOG(INFO) << "active input: " << active_input;
   // Keep only the visible head of the immediately preceding unselected input.
   an<Candidate> previous;
-  if (comp.size() == 1 && comp.front().status == Segment::kGuess &&
-      comp.front().menu && comp.front().menu->candidate_count() &&
-      !comp.front().menu->retired() && !comp.front().auxiliary_suffix &&
-      ctx->caret_pos() == ctx->input().size() &&
+  const bool was_at_end = composed_at_end_;
+  composed_at_end_ = ctx->caret_pos() == ctx->input().size();
+  if (was_at_end && composed_at_end_ && comp.size() == 1 &&
+      comp.front().status == Segment::kGuess && comp.front().menu &&
+      comp.front().menu->candidate_count() && !comp.front().menu->retired() &&
+      !comp.front().auxiliary_suffix &&
       active_input.size() == comp.input().size() + 1 &&
       active_input.compare(0, comp.input().size(), comp.input()) == 0 &&
       std::isalpha(static_cast<unsigned char>(active_input.back()))) {

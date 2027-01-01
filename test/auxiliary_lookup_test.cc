@@ -468,6 +468,10 @@ translator:
   EXPECT_EQ("收势", at(0));
   EXPECT_EQ("收拾", at(1));
   EXPECT_EQ("收势", ctx->GetCommitText());
+  ctx->set_caret_pos(4);
+  EXPECT_EQ("收拾", at(0));
+  ctx->set_caret_pos(5);
+  EXPECT_EQ("收拾", at(0));
   ctx->PopInput(1);
   EXPECT_EQ("收拾", at(0));
   ctx->PushInput('p');
@@ -479,6 +483,13 @@ translator:
   ctx->PopInput(1);
   EXPECT_EQ("收拾", at(0));
   ctx->PushInput('f');
+  EXPECT_EQ("收拾", at(0));
+  ASSERT_TRUE(engine->SelectSetting("direct_aux_mode", {"char"}));
+  ctx->PopInput(1);
+  EXPECT_EQ("收拾", at(0));
+  ctx->PushInput('f');
+  EXPECT_EQ("收势", at(0));
+  ASSERT_TRUE(engine->SelectSetting("enable_aux_yield", {"false"}));
   EXPECT_EQ("收拾", at(0));
   ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
 }

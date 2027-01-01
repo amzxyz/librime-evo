@@ -129,6 +129,26 @@ runtime_settings:
   EXPECT_TRUE(groups.empty());
 }
 
+TEST(SchemaSwitchesTest, RejectsBrokenVisibilityDependencies) {
+  Config config;
+  std::istringstream yaml(R"(
+runtime_settings:
+  parent: {mode: boolean}
+  child: {mode: boolean, visible_if: {parent: true}}
+)");
+  ASSERT_TRUE(config.LoadFromStream(yaml));
+  map<string, SettingGroupConfig> groups;
+  ASSERT_TRUE(SettingGroupConfig::LoadGroups(&config, &groups));
+  const string path = "runtime_settings/child/visible_if/parent";
+  ASSERT_TRUE(config.SetString(path, "invalid"));
+  EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
+  ASSERT_TRUE(config.SetString(path, "true"));
+  const string cycle = "runtime_settings/parent/visible_if/child";
+  ASSERT_TRUE(config.SetString(cycle, "true"));
+  EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
+  EXPECT_TRUE(groups.empty());
+}
+
 TEST(SchemaSwitchesTest, FixedSettingPreservesSavedChoice) {
   Config config;
   Config user;
