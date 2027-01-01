@@ -35,6 +35,11 @@ name: aux_path_test
 version: "1.0"
 sort: by_weight
 ...
+收	shou	100
+拾	shi2	100
+视	shi4	100
+收拾	shou shi	100
+收视	shou shi4	100
 你	ni	100
 拟	ni	80
 泥	ni	50
@@ -81,6 +86,8 @@ sort: by_weight
 你	weak
 拟	norm
 逆	zn
+拾	fk
+视	pj
 锃	jw
 哀	wy
 里	zt
@@ -94,6 +101,9 @@ sort: by_weight
     prism:
       $pinyin: []
       $zrm:
+        - xform/^shou$/ub/
+        - xform/^shi/ui/
+        - derive/^ui[24]$/ui/
         - xform/^hao$/hk/
         - xform/^zai$/zl/
         - xform/^lin$/ln/
@@ -385,6 +395,20 @@ TEST_F(RimeAuxiliaryLookupTest, KeepsOrdinaryPhraseAndAuxiliaryContinuation) {
   EXPECT_LT(Position(short_phrase, "你在"), short_phrase.size());
   const auto entries = Lookup("nizlnali");
   EXPECT_LT(Position(entries, "你在哪里"), entries.size());
+}
+
+TEST_F(RimeAuxiliaryLookupTest, DirectAuxKeepsPhraseOnlyReading) {
+  // Only the phrase uses neutral shi. The single character uses shi2.
+  const auto plain = Lookup("ubui", "zrm", false, false);
+  ASSERT_LT(Position(plain, "收拾"), plain.size());
+  const auto filtered = Lookup("ubuif", "zrm", true, false);
+  ASSERT_LT(Position(filtered, "收拾"), filtered.size());
+  EXPECT_EQ(Position(filtered, "收视"), filtered.size());
+  EXPECT_EQ(plain[Position(plain, "收拾")]->code,
+            filtered[Position(filtered, "收拾")]->code);
+
+  const auto explicit_tone = Lookup("ubui2f", "zrm", true, false);
+  EXPECT_EQ(Position(explicit_tone, "收拾"), explicit_tone.size());
 }
 
 TEST_F(RimeAuxiliaryLookupTest, UnrelatedCharactersDoNotCreateAuxiliaryEdges) {

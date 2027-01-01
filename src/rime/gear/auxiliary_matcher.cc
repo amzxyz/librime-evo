@@ -52,6 +52,7 @@ void AuxiliaryMatcher::Lookup(
     SpellingType type;
     double credibility;
     const set<string>* characters;
+    bool plain;
   };
   vector<BaseSpelling> bases;
   vector<SyllableId> readings;
@@ -77,8 +78,12 @@ void AuxiliaryMatcher::Lookup(
       auto [it, inserted] = characters_by_syllable_.try_emplace(id);
       if (inserted)
         primary_->LookupCharacters(id, &it->second);
-      if (!it->second.empty()) {
-        bases.push_back({id, base.type, base.credibility, &it->second});
+      // An ordinary spelling can cover a phrase-only reading (e.g. shi in
+      // 收拾) even when the character itself is listed only under shi2.
+      const bool plain = base.type == kNormalSpelling && !base.fuzzy_mask &&
+                         base.credibility == 0.0;
+      if (plain || !it->second.empty()) {
+        bases.push_back({id, base.type, base.credibility, &it->second, plain});
         readings.push_back(id);
       }
     }
@@ -98,23 +103,41 @@ void AuxiliaryMatcher::Lookup(
       cached.readings = readings;
       cached.prefixes = suffixes;
     }
+    bool emitted_plain = false;
     for (const auto& base : bases) {
+      if (base.plain) {
+        if (emitted_plain)
+          continue;
+        emitted_plain = true;
+      }
+      auto accepts = [&](const string& text) {
+        if (!base.plain)
+          return base.characters->count(text) != 0;
+        return std::any_of(bases.begin(), bases.end(), [&](const auto& b) {
+          return b.plain && b.characters->count(text);
+        });
+      };
       for (const auto& suffix : cached.matches) {
         // Character membership and spelling metadata belong to the same edge.
         // Combining metadata across groups would promote abbreviated AUX hits.
         map<pair<SpellingType, double>, std::set<string>> groups;
         for (const auto& item : suffix.second) {
-          if ((bases.size() > 1 && !base.characters->count(item.text)) ||
+          if ((bases.size() > 1 && !accepts(item.text)) ||
               (accepts_character && !accepts_character(item.text)))
             continue;
           const auto type = (std::max)(base.type, item.type);
           groups[{type, base.credibility + item.credibility}].insert(item.text);
         }
         for (auto& group : groups) {
-          result->push_back({match.length + suffix.first, base.id,
-                             std::make_shared<const std::set<string>>(
-                                 std::move(group.second)),
-                             group.first.first, group.first.second});
+          // Share the set, not the syllable ID. The dictionary checks the
+          // actual character at this position on each phrase path.
+          auto allowed =
+              std::make_shared<const std::set<string>>(std::move(group.second));
+          for (const auto& target : bases) {
+            if (&target == &base || (base.plain && target.plain))
+              result->push_back({match.length + suffix.first, target.id, allowed,
+                                 group.first.first, group.first.second});
+          }
         }
       }
     }
