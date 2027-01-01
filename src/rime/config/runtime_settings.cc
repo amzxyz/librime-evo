@@ -255,9 +255,8 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
   return true;
 }
 
-bool SettingGroupConfig::Visible(
-    const map<string, SettingGroupConfig>& groups,
-    const Selected& selected) const {
+bool SettingGroupConfig::Visible(const map<string, SettingGroupConfig>& groups,
+                                 const Selected& selected) const {
   auto* current = this;
   for (size_t depth = 0; !current->visible_group.empty(); ++depth) {
     auto parent = groups.find(current->visible_group);
