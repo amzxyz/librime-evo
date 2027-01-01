@@ -61,6 +61,21 @@ its inputs, detecting unchanged data and installing outputs atomically.
 may execute on workers. Do not write compiled outputs from lifecycle
 observers or access another unit's output without declaring a dependency.
 
+### Shared keys for auxiliary codes
+
+Set `key_xlit: "rx>ez"` on a `type: auxiliary` resource to project generated
+codes from `rx` to `ez` and their uppercase variants from `RX` to `EZ`.
+Use equal-length sequences of printable non-space ASCII keys with unique
+source keys. Unlisted keys pass through. Direct character, word and suffix
+matching all use the projection. Display and Lua lookups retain the original
+codes.
+
+Schemas share the group's `<group>.aux.bin`. Each distinct mapping adds a
+`<group>.<mapping-checksum>.auxidx.bin` file containing projected keys and
+original code IDs. Include these files when distributing precompiled schemas.
+Redeploy to regenerate a missing or outdated index. Schemas without a mapping
+use the base table directly.
+
 ## Notifications
 
 Subscribe to `Deployer::before_deploy()` to prepare source files/configs

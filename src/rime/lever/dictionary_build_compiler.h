@@ -49,6 +49,7 @@ class AuxiliaryBuildCompiler : public BuildCompiler {
   };
   map<string, SourceBuild> sources_;
   map<string, GroupBuild> groups_;
+  map<string, size_t> indexes_;
 };
 
 }  // namespace rime

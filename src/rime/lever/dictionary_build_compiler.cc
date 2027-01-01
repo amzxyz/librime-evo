@@ -6,6 +6,7 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <rime/config.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/path_resolver.h>
 
 namespace rime {
@@ -101,6 +102,27 @@ bool AuxiliaryBuildCompiler::Collect(const BuildRequest& request,
     for (const auto& group : groups) {
       if (!safe_path::ValidRelativeName(group.first, false))
         return false;
+      // Even an already scheduled base group can have a new keyboard layout.
+      string xlit;
+      if (!AuxiliaryKeyIndex::ReadMapping(request.config, group.first, &xlit))
+        return false;
+      if (!xlit.empty()) {
+        const auto name = AuxiliaryKeyIndex::Name(group.first, xlit);
+        const auto [index, added] = indexes_.try_emplace(name);
+        if (added) {
+          const auto id = "auxiliary_index:" + name;
+          CompileUnit unit(
+              id, 1U << 20,
+              [group = group.first, xlit, rebuild = request.rebuild] {
+                return AuxiliaryKeyIndex::Compile(group, xlit, rebuild);
+              });
+          unit.AddOutput(name + AuxiliaryKeyIndex::kSuffix);
+          index->second = plan->AddUnit(std::move(unit), request.schema_id);
+          plan->AddDependency("auxiliary:" + group.first, id);
+        } else {
+          plan->AddOwner(index->second, request.schema_id);
+        }
+      }
       const auto existing = groups_.find(group.first);
       if (existing != groups_.end()) {
         const auto& build = existing->second;

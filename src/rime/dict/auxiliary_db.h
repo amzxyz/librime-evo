@@ -57,8 +57,13 @@ class AuxiliaryDb : public MappedFile {
 
  private:
   friend class AuxiliaryMatcher;
+  friend class AuxiliaryKeyIndex;
   struct Metadata;
 
+  void AppendCharacters(
+      StringId code,
+      const std::function<bool(const string&)>& accepts_character,
+      vector<AuxiliaryCharacter>* result) const;
   void PrefixCodeIds(const string& input, vector<StringId>* ids) const;
   void LookupPrefixes(
       const vector<StringId>& ids,

@@ -20,6 +20,7 @@
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/text_db.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/gear/auxiliary_matcher.h>
@@ -251,6 +252,78 @@ TEST_F(RimeAuxiliaryLookupTest,
   ASSERT_TRUE(other.ReverseLookup("你", &codes));
   EXPECT_FALSE(std::any_of(codes.begin(), codes.end(),
                            [](const auto& code) { return code.code == "rx"; }));
+}
+
+TEST_F(RimeAuxiliaryLookupTest, SharedKeysMatchBothWaysAndKeepDisplayCodes) {
+  const path file{"aux_path_test.schema.yaml"};
+  Config schema;
+  ASSERT_TRUE(schema.LoadFromFile(file));
+  auto rules = schema.GetList("build/$aux_path_test_aux/aux/$aux_path_test");
+  ASSERT_TRUE(rules->Append(New<ConfigValue>("aux|^rx$|rx|abbrev,display")));
+  ASSERT_TRUE(rules->Append(New<ConfigValue>("aux|^abcdef$|ex|")));
+  ASSERT_TRUE(rules->Append(New<ConfigValue>("aux|^rx$|RX/|")));
+  ASSERT_TRUE(schema.SetString("build/$aux_path_test_aux/key_xlit", "rx>ez"));
+  ASSERT_TRUE(schema.SaveToFile(file));
+  database_->Close();
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(file));
+
+  {
+    auto source = AuxiliaryBinding::Open(&schema, "aux_path_test");
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(source->index);
+    string display;
+    ASSERT_TRUE(source->db->LookupDisplay("你", &display));
+    EXPECT_EQ("rx", display);
+    auto dict = OpenDictionary("pinyin");
+    AuxiliaryMatcher matcher(dict.get(), source);
+    EXPECT_TRUE(matcher.HasCode("ez"));
+    EXPECT_TRUE(matcher.HasCode("EZ/"));
+    EXPECT_FALSE(matcher.HasCode("rx"));
+    EXPECT_TRUE(matcher.MatchWord("你好", "ez/"));
+    EXPECT_TRUE(matcher.Match("你里", "ezzt"));
+    EXPECT_FALSE(matcher.Match("你", "rx"));
+
+    vector<AuxGraphMatch> edges;
+    matcher.Lookup("niez", &edges);
+    size_t exact = 0;
+    for (const auto& edge : edges) {
+      if (edge.length == 4 && edge.allowed_chars->count("你")) {
+        ++exact;
+        EXPECT_EQ(kNormalSpelling, edge.type);
+      }
+    }
+    EXPECT_EQ(1u, exact);
+    Config raw;
+    auto plain = AuxiliaryBinding::Open(&raw, "aux_path_test");
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(source->db, plain->db);
+    EXPECT_FALSE(plain->index);
+    AuxiliaryMatcher original(dict.get(), plain);
+    EXPECT_TRUE(original.Match("你", "rx"));
+    EXPECT_FALSE(original.HasCode("ez"));
+  }
+
+  const auto index = AuxiliaryKeyIndex::Name("aux_path_test", "rx>ez") +
+                     AuxiliaryKeyIndex::kSuffix;
+  std::ofstream(index, std::ios::binary | std::ios::trunc) << "broken";
+  EXPECT_FALSE(AuxiliaryBinding::Open(&schema, "aux_path_test"));
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(file));
+  EXPECT_TRUE(AuxiliaryBinding::Open(&schema, "aux_path_test"));
+  std::remove(index.c_str());
+  std::remove((AuxiliaryKeyIndex::Name("aux_path_other", "rx>ez") +
+               AuxiliaryKeyIndex::kSuffix)
+                  .c_str());
+}
+
+TEST_F(RimeAuxiliaryLookupTest, RejectsMalformedAuxiliaryKeyMappings) {
+  Config schema;
+  const path file{"aux_path_test.schema.yaml"};
+  ASSERT_TRUE(schema.LoadFromFile(file));
+  for (const auto* rule : {"rx", "r>ez", "rx>e", "rr>ee", "r>>z", "你>好"}) {
+    ASSERT_TRUE(schema.SetString("build/$aux_path_test_aux/key_xlit", rule));
+    ASSERT_TRUE(schema.SaveToFile(file));
+    EXPECT_FALSE(DictCompiler::CompileAuxiliary(file)) << rule;
+  }
 }
 
 TEST_F(RimeAuxiliaryLookupTest, DisplayCodesAreExplicitAndGroupSpecific) {

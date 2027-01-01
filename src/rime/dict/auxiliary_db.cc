@@ -328,9 +328,16 @@ bool AuxiliaryDb::Lookup(const string& code,
   const auto id = code_keys_->Lookup(code);
   if (id == kInvalidStringId)
     return false;
-  const auto value_id = metadata_->code_index[id];
-  DecodeCharacters(code_values_->GetString(value_id), {}, result);
+  AppendCharacters(id, {}, result);
   return !result->empty();
+}
+
+void AuxiliaryDb::AppendCharacters(
+    StringId id,
+    const std::function<bool(const string&)>& accepts_character,
+    vector<AuxiliaryCharacter>* result) const {
+  DecodeCharacters(code_values_->GetString(metadata_->code_index[id]),
+                   accepts_character, result);
 }
 
 void AuxiliaryDb::CommonPrefixLookup(
@@ -365,9 +372,7 @@ void AuxiliaryDb::LookupPrefixes(
   for (const auto id : ids) {
     const string code = code_keys_->GetString(id);
     vector<AuxiliaryCharacter> matches;
-    const auto value_id = metadata_->code_index[id];
-    DecodeCharacters(code_values_->GetString(value_id), accepts_character,
-                     &matches);
+    AppendCharacters(id, accepts_character, &matches);
     if (!matches.empty())
       result->push_back({code.size(), std::move(matches)});
   }

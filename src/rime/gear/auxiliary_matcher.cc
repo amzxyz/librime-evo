@@ -3,7 +3,7 @@
 // Distributed under the BSD License
 //
 #include <rime/gear/auxiliary_matcher.h>
-#include <rime/dict/auxiliary_db.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/dict/dictionary.h>
 #include <utf8.h>
 
@@ -25,9 +25,21 @@ AuxiliaryMatcher::AuxiliaryMatcher(Dictionary* primary, AuxiliaryDb* database)
     : primary_(primary), database_(database) {}
 
 AuxiliaryMatcher::AuxiliaryMatcher(Dictionary* primary, an<AuxiliaryDb> db)
+    : primary_(primary), source_(New<AuxiliaryBinding>()), database_(db.get()) {
+  source_->db = std::move(db);
+}
+
+AuxiliaryMatcher::AuxiliaryMatcher(Dictionary* primary,
+                                   an<AuxiliaryBinding> source)
     : primary_(primary),
-      owned_database_(std::move(db)),
-      database_(owned_database_.get()) {}
+      source_(std::move(source)),
+      database_(source_ ? source_->db.get() : nullptr) {}
+
+bool AuxiliaryMatcher::HasCode(std::string_view code) const {
+  if (source_ && source_->index)
+    return source_->index->HasCode(code);
+  return database_ && database_->HasCode(code);
+}
 
 void AuxiliaryMatcher::Lookup(const string& input,
                               vector<AuxGraphMatch>* result) {
@@ -45,6 +57,7 @@ void AuxiliaryMatcher::Lookup(
     const function<bool(const string&)>& accepts_character) {
   if (!primary_ || !primary_->loaded() || !database_ || !result)
     return;
+  const auto* index = source_ ? source_->index.get() : nullptr;
   auto& prism = *primary_->prism();
   const auto* view = primary_->spelling_view();
   struct BaseSpelling {
@@ -65,7 +78,11 @@ void AuxiliaryMatcher::Lookup(
         prism.QuerySpelling(match.value, primary_->fuzzy_mask(), view);
     if (accessor.exhausted())
       continue;
-    database_->PrefixCodeIds(string(input.substr(match.length)), &suffixes);
+    const string suffix(input.substr(match.length));
+    if (index)
+      index->PrefixCodeIds(suffix, &suffixes);
+    else
+      database_->PrefixCodeIds(suffix, &suffixes);
     if (suffixes.empty())
       continue;
     bases.clear();
@@ -93,13 +110,16 @@ void AuxiliaryMatcher::Lookup(
     // membership is cached; the caller's charset and spelling rank can change.
     auto& cached = forward_cache_[readings.front() % forward_cache_.size()];
     if (cached.readings != readings || cached.prefixes != suffixes) {
-      database_->LookupPrefixes(
-          suffixes, &cached.matches, [&](const string& text) {
-            return std::any_of(bases.begin(), bases.end(),
-                               [&](const BaseSpelling& base) {
-                                 return base.characters->count(text);
-                               });
-          });
+      auto accepts = [&](const string& text) {
+        return std::any_of(bases.begin(), bases.end(),
+                           [&](const BaseSpelling& base) {
+                             return base.characters->count(text);
+                           });
+      };
+      if (index)
+        index->LookupPrefixes(*database_, suffixes, &cached.matches, accepts);
+      else
+        database_->LookupPrefixes(suffixes, &cached.matches, accepts);
       cached.readings = readings;
       cached.prefixes = suffixes;
     }
@@ -164,8 +184,14 @@ const vector<string>& AuxiliaryMatcher::CodesForCharacter(const string& text) {
   database_->ReverseLookup(text, &codes);
   auto& result = auxiliary_cache_[text];
   result.reserve(codes.size());
-  for (auto& code : codes)
+  for (auto& code : codes) {
+    if (source_ && source_->index) {
+      source_->index->Fold(&code.code);
+      if (std::find(result.begin(), result.end(), code.code) != result.end())
+        continue;
+    }
     result.push_back(std::move(code.code));
+  }
   return result;
 }
 

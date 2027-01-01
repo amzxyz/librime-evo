@@ -18,7 +18,7 @@
 #include <rime/engine.h>
 #include <rime/config/resource_config.h>
 #include <rime/config/runtime_settings.h>
-#include <rime/dict/auxiliary_db.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/rewrite_store.h>
@@ -1243,7 +1243,8 @@ void Engine::PrepareSchemaResources(Schema* schema,
     }
   }
   for (const auto& name : auxiliary) {
-    prepare(name, [&]() -> an<void> { return AuxiliaryDb::OpenShared(name); });
+    prepare(name,
+            [&]() -> an<void> { return AuxiliaryBinding::Open(config, name); });
   }
   for (const auto& name : rewrites) {
     prepare(name, [&]() -> an<void> {

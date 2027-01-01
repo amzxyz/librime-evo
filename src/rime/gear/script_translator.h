@@ -20,7 +20,7 @@ namespace rime {
 class Code;
 class Corrector;
 class AuxiliaryMatcher;
-class AuxiliaryDb;
+struct AuxiliaryBinding;
 struct DictEntry;
 class Dictionary;
 class EnglishTranslator;
@@ -96,8 +96,8 @@ class ScriptTranslator : public Translator,
   the<Projection> canonicalizer_;
   the<Corrector> corrector_;
   std::shared_ptr<AuxiliaryMatcher> auxiliary_matcher_;
-  an<AuxiliaryDb> auxiliary_db_;
-  map<string, an<AuxiliaryDb>> auxiliary_databases_;
+  an<AuxiliaryBinding> auxiliary_source_;
+  map<string, an<AuxiliaryBinding>> auxiliary_sources_;
   string auxiliary_type_;
   string auxiliary_setting_;
   string active_auxiliary_type_;

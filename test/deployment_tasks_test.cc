@@ -7,6 +7,7 @@
 #include <rime/candidate.h>
 #include <rime/component.h>
 #include <rime/deployer.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/schema_resource_validation.h>
@@ -1257,6 +1258,41 @@ TEST_F(RimeWorkspacePrismTest, ForcedCompilationRebuildsAuxiliaryGroups) {
   ASSERT_TRUE(update.Run(&deployer_));
   EXPECT_GT(fs::last_write_time(direct), direct_time);
   EXPECT_GT(fs::last_write_time(suffix), suffix_time);
+}
+
+TEST_F(RimeWorkspacePrismTest, AuxiliaryGroupSupportsSeveralKeyboardLayouts) {
+  WriteSecondSchema("ab");
+  std::ofstream(root_ / "default.custom.yaml") << R"YAML(patch:
+  schema_list:
+    - schema: workspace_prism_main
+    - schema: workspace_prism_sub
+)YAML";
+  std::ofstream(root_ / "workspace_prism_aux.yaml") << "你\trx\n";
+  auto layout = [&](const string& name, const string& xlit) {
+    std::ofstream(root_ / ("workspace_prism_" + name + ".custom.yaml"))
+        << "patch:\n  build/$aux:\n    type: auxiliary\n"
+        << "    source: workspace_prism_aux.yaml\n    key_xlit: " << xlit
+        << "\n    aux:\n      $direct: [\"aux|^([a-z]+)$|$1|\"]\n";
+  };
+  layout("main", "rx>ez");
+  layout("sub", "rx>rz");
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  auto index = [&](const string& xlit) {
+    return deployer_.staging_dir / (AuxiliaryKeyIndex::Name("direct", xlit) +
+                                    AuxiliaryKeyIndex::kSuffix);
+  };
+  const auto base = deployer_.staging_dir / "direct.aux.bin";
+  ASSERT_TRUE(fs::exists(base));
+  ASSERT_TRUE(fs::exists(index("rx>ez")));
+  ASSERT_TRUE(fs::exists(index("rx>rz")));
+  const auto past = fs::last_write_time(base) - std::chrono::hours(24);
+  fs::last_write_time(base, past);
+  fs::last_write_time(index("rx>ez"), past);
+  fs::remove(index("rx>rz"));
+  ASSERT_TRUE(WorkspaceUpdate().Run(&deployer_));
+  EXPECT_TRUE(fs::exists(index("rx>rz")));
+  EXPECT_EQ(past, fs::last_write_time(base));
+  EXPECT_EQ(past, fs::last_write_time(index("rx>ez")));
 }
 
 TEST_F(RimeWorkspacePrismTest, RejectsConflictingAuxiliaryGroups) {

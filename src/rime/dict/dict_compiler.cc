@@ -20,6 +20,7 @@
 #include <rime/algo/calculus.h>
 #include <rime/algo/utilities.h>
 #include <rime/dict/auxiliary_db.h>
+#include <rime/dict/auxiliary_key_index.h>
 #include <rime/dict/compact_entries.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dict_settings.h>
@@ -803,9 +804,17 @@ bool DictCompiler::CompileAuxiliary(const path& schema_file, bool rebuild) {
   if (!schema.LoadFromFile(schema_file) || !ValidateSchemaResources(&schema) ||
       !ReadAuxiliaryBuildSpecs(&schema, &sources))
     return false;
-  for (const auto& source : sources)
+  for (const auto& source : sources) {
     if (!CompileAuxiliary(source.source, source.groups, rebuild))
       return false;
+    for (const auto& group : source.groups) {
+      string xlit;
+      if (!AuxiliaryKeyIndex::ReadMapping(&schema, group.first, &xlit) ||
+          (!xlit.empty() &&
+           !AuxiliaryKeyIndex::Compile(group.first, xlit, rebuild)))
+        return false;
+    }
+  }
   return true;
 }
 

@@ -14,12 +14,16 @@
 namespace rime {
 
 class Dictionary;
+struct AuxiliaryBinding;
 
 // Shared AUX lookup and matching logic for direct and indirect AUX input.
 class AuxiliaryMatcher {
  public:
   AuxiliaryMatcher(Dictionary* primary, AuxiliaryDb* database = nullptr);
   AuxiliaryMatcher(Dictionary* primary, an<AuxiliaryDb> database);
+
+  AuxiliaryMatcher(Dictionary* primary, an<AuxiliaryBinding> source);
+  bool HasCode(std::string_view code) const;
 
   void Lookup(const string& input, vector<AuxGraphMatch>* result);
   void Lookup(std::string_view input,
@@ -41,7 +45,7 @@ class AuxiliaryMatcher {
   };
 
   Dictionary* primary_ = nullptr;
-  an<AuxiliaryDb> owned_database_;
+  an<AuxiliaryBinding> source_;
   AuxiliaryDb* database_ = nullptr;
   map<SyllableId, set<string>> characters_by_syllable_;
   std::array<ForwardMatches, 32> forward_cache_;

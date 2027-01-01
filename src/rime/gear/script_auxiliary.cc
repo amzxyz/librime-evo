@@ -9,7 +9,8 @@
 #include <rime/config.h>
 #include <rime/context.h>
 #include <rime/engine.h>
-#include <rime/dict/auxiliary_db.h>
+#include <rime/dict/auxiliary_key_index.h>
+#include <rime/schema.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/gear/auxiliary_matcher.h>
@@ -464,7 +465,7 @@ an<Translation> ScriptTranslator::QueryDirectWordAuxiliary(
   for (size_t length = 1; length < raw.size(); ++length) {
     const size_t split = raw.size() - length;
     const auto code = raw.substr(split);
-    if (!auxiliary_db_->HasCode(code))
+    if (!auxiliary_matcher_->HasCode(code))
       continue;
     auto auxiliary = New<DirectWordAuxiliary>(
         DirectWordAuxiliary{string(code), auxiliary_matcher_});
@@ -482,12 +483,12 @@ an<Translation> ScriptTranslator::QueryDirectWordAuxiliary(
 }
 
 bool ScriptTranslator::PrepareAuxiliary(const string& value) {
-  if (auxiliary_databases_.count(value))
+  if (auxiliary_sources_.count(value))
     return true;
-  auto database = AuxiliaryDb::OpenShared(value);
+  auto database = AuxiliaryBinding::Open(engine_->schema()->config(), value);
   if (!database)
     return false;
-  auxiliary_databases_.emplace(value, std::move(database));
+  auxiliary_sources_.emplace(value, std::move(database));
   return true;
 }
 
@@ -499,26 +500,16 @@ bool ScriptTranslator::LoadAuxiliaryMatcher() {
   }
   if (selected != active_auxiliary_type_) {
     auxiliary_matcher_.reset();
-    auxiliary_db_.reset();
+    auxiliary_source_.reset();
     active_auxiliary_type_ = selected;
   }
   if (auxiliary_matcher_)
     return true;
-  if (selected.empty())
+  if (selected.empty() || !PrepareAuxiliary(selected))
     return false;
-  if (!auxiliary_db_) {
-    if (!auxiliary_setting_.empty()) {
-      if (!PrepareAuxiliary(selected))
-        return false;
-      auxiliary_db_ = auxiliary_databases_.at(selected);
-    } else {
-      auxiliary_db_ = AuxiliaryDb::OpenShared(selected);
-      if (!auxiliary_db_)
-        return false;
-    }
-  }
+  auxiliary_source_ = auxiliary_sources_.at(selected);
   auxiliary_matcher_ =
-      std::make_shared<AuxiliaryMatcher>(dict_.get(), auxiliary_db_);
+      std::make_shared<AuxiliaryMatcher>(dict_.get(), auxiliary_source_);
   return true;
 }
 
