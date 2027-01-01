@@ -1,6 +1,6 @@
 ---
 name: rime-evo
-description: 配置、排障和维护 librime-evo。适用于 EVO 方案、词典、转写、共键和辅助码、Lua、部署、用户词同步、候选排序、Plum 配方以及 Windows 小狼毫前端接入。
+description: 配置、排障和维护 librime-evo。适用于 EVO 方案、词典、转写、共键和辅助码、Lua、部署、用户词同步、候选排序、Plum 配方以及 EVO 输入面板、preedit、tips、辅助候选和跨端 API 接入。
 ---
 
 # librime-evo
@@ -9,6 +9,7 @@ description: 配置、排障和维护 librime-evo。适用于 EVO 方案、词�
 
 | 要处理的工作 | 打开的参考 |
 | --- | --- |
+| 迁移官方预编辑和提示、开发辅助候选、展开选词或表情库 | [EVO 输入面板](references/panel.md) |
 | 定位异常、核对日志、回放原码、比较性能 | [排查与验证](references/diagnosis.md) |
 | 编写方案、字词表、补丁、原生资源与运行时变量 | [方案与词典](references/configuration.md) |
 | 选择处理器、分段器、翻译器、滤镜和反查 | [引擎组件](references/gears.md) |
@@ -21,6 +22,8 @@ description: 配置、排障和维护 librime-evo。适用于 EVO 方案、词�
 | Windows 小狼毫候选窗、配色、应用规则和部署入口 | [Windows 前端](references/weasel.md) |
 | 迁移旧配置、核对 EVO 独立维护后的能力和取舍 | [EVO 演进](references/evolution.md) |
 
+涉及面板时先分清原码、编辑文本、只读提示和可选词。禁止把提示拼进 `preedit`、用假候选占位或靠前端解析 Tab。写入提示和辅助候选用本轮 `generation`，执行点击用显示时的 `revision`。以 EVO 内核和配套 Lua 插件的实际接口为准。
+
 从当前层能修复的最小入口开始。公共能力用中性方案举例，具体转写和词条由方案维护。使用同版本的内核在隔离数据目录验证目标行为，并留一条应保持原样的对照。区分控制台、插件和实际前端的验证结果。
 
-[示例方案](assets/example/)可以直接用本仓库已编译的 EVO 控制台回放，包含音节、表码、独立英文词源、具名 Prism、运行时变量和复写注释。通用主题取自 [RimeInn Agent Skills](https://github.com/rimeinn/agent-skills)，EVO 的语义按当前源码及演进记录核对。
+[示例方案](assets/example/)可以直接用本仓库已编译的 EVO 控制台回放，包含音节、表码、独立英文词源、具名 Prism、运行时变量、复写注释和多值辅助候选。通用主题取自 [RimeInn Agent Skills](https://github.com/rimeinn/agent-skills)，EVO 的语义按当前源码及演进记录核对。
