@@ -135,8 +135,9 @@ void AuxiliaryMatcher::Lookup(
               std::make_shared<const std::set<string>>(std::move(group.second));
           for (const auto& target : bases) {
             if (&target == &base || (base.plain && target.plain))
-              result->push_back({match.length + suffix.first, target.id, allowed,
-                                 group.first.first, group.first.second});
+              result->push_back({match.length + suffix.first, target.id,
+                                 allowed, group.first.first,
+                                 group.first.second});
           }
         }
       }
