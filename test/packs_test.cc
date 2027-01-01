@@ -445,8 +445,7 @@ TEST_F(RimePacksTest, PredictiveLongEntryRetainsCanonicalTailCodes) {
   EXPECT_TRUE(found);
 }
 
-TEST_F(RimePacksTest,
-       AuxiliaryUsesSingleCharacterEntriesWithoutAReverseDatabase) {
+TEST_F(RimePacksTest, AuxiliaryKeepsPackReadingWithoutReverseDatabase) {
   std::ofstream("packs_test_aux.yaml") << "的\tkd\n";
   std::ifstream source("packs_test.schema.yaml");
   string text((std::istreambuf_iterator<char>(source)), {});
@@ -486,7 +485,8 @@ TEST_F(RimePacksTest,
     codes.insert(code.ToString());
     full->second.Next();
   }
-  EXPECT_EQ((set<string>{"hao3 de1"}), codes);
+  // The AUX key selects 的, not the tone of its standalone entry.
+  EXPECT_EQ((set<string>{"hao3 de", "hao3 de1"}), codes);
 }
 
 TEST_F(RimePacksTest, AlgebraEditsRebuildOnlyTheSelectedPrism) {
