@@ -141,7 +141,7 @@ class ConcreteEngine : public Engine {
   void RefreshOptionComponents(Context* ctx, bool recompose = false);
   void NotifyOption(Context* ctx, const string& option);
   void CalculateSegmentation(Segmentation* segments);
-  void TranslateSegments(Segmentation* segments);
+  void TranslateSegments(Segmentation* segments, const an<Candidate>& previous);
   void FormatText(string* text);
   void OnCommit(Context* ctx);
   void OnSelect(Context* ctx);
@@ -420,6 +420,17 @@ void ConcreteEngine::Compose(Context* ctx) {
   Composition& comp = ctx->composition();
   const string active_input = ctx->input().substr(0, ctx->caret_pos());
   DLOG(INFO) << "active input: " << active_input;
+  // Keep only the visible head of the immediately preceding unselected input.
+  an<Candidate> previous;
+  if (comp.size() == 1 && comp.front().status == Segment::kGuess &&
+      comp.front().menu && comp.front().menu->candidate_count() &&
+      !comp.front().menu->retired() && !comp.front().auxiliary_suffix &&
+      ctx->caret_pos() == ctx->input().size() &&
+      active_input.size() == comp.input().size() + 1 &&
+      active_input.compare(0, comp.input().size(), comp.input()) == 0 &&
+      std::isalpha(static_cast<unsigned char>(active_input.back()))) {
+    previous = comp.front().GetCandidateAt(0);
+  }
   comp.Reset(active_input);
   if (ctx->caret_pos() < ctx->input().length() &&
       ctx->caret_pos() == comp.GetConfirmedPosition()) {
@@ -429,7 +440,7 @@ void ConcreteEngine::Compose(Context* ctx) {
   CalculateSegmentation(&comp);
   if (comp.empty() && ctx->panel().enabled())
     ctx->panel().Begin();
-  TranslateSegments(&comp);
+  TranslateSegments(&comp, previous);
   DLOG(INFO) << "composition: [" << comp.GetDebugText() << "]";
 }
 
@@ -836,7 +847,8 @@ void ConcreteEngine::CalculateSegmentation(Segmentation* segments) {
     segments->Forward();
 }
 
-void ConcreteEngine::TranslateSegments(Segmentation* segments) {
+void ConcreteEngine::TranslateSegments(Segmentation* segments,
+                                       const an<Candidate>& previous) {
   DLOG(INFO) << "TranslateSegments: " << *segments;
   for (Segment& segment : *segments) {
     DLOG(INFO) << "segment [" << segment.start << ", " << segment.end
@@ -871,6 +883,9 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
     segment.status = Segment::kGuess;
     segment.menu = menu;
     segment.selected_index = 0;
+    if (previous && segments->size() == 1 && !segment.auxiliary_suffix &&
+        segment.end == segments->input().size())
+      menu->YieldRepeatedAuxHead(previous, segment.end);
     if (&segment == &segments->back())
       context_->panel().Refresh();
   }

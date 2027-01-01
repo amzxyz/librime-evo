@@ -370,6 +370,8 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
       }
     }
     LoadAuxiliarySuffixSources(config);
+    if (name_space_ == "translator")
+      config->GetBool("translator/enable_aux_yield", &enable_aux_yield_);
     string mode;
     if (config->GetString(name_space_ + "/direct_aux_mode", &mode)) {
       if (mode == "char")
@@ -380,6 +382,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
         LOG(ERROR) << "invalid direct_aux_mode: " << mode;
     }
   }
+  enable_aux_yield_ &= direct_aux_mode_ == DirectAuxMode::kChar;
   if (enable_correction_) {
     if (auto* corrector = Corrector::Require("corrector")) {
       corrector_.reset(corrector->Create(ticket));

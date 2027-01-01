@@ -32,6 +32,7 @@ struct SyllabifyTask {
   bool require_ordinary_prefix = false;
   bool full_spelling_only = false;
   bool allow_auxiliary = true;
+  bool exclude_aux_tail = false;
 };
 
 bool IsOrdinarySpelling(const EdgeProperties& spelling) {
@@ -76,6 +77,9 @@ bool syllabify_dfs(SyllabifyTask* task, size_t depth, size_t current_pos) {
   // The spelling index lists longer interpretations first.
   for (const auto* props : spellings->second) {
     if (props->end_pos > task->target_pos)
+      continue;
+    if (task->exclude_aux_tail && props->auxiliary_chars &&
+        depth + 1 == task->code.size())
       continue;
     if (task->full_spelling_only &&
         (props->type != kNormalSpelling || props->is_correction ||
@@ -241,6 +245,27 @@ bool ScriptSyllabifier::CanHaveCompleteTail() const {
     }
   }
   return false;
+}
+
+bool ScriptSyllabifier::AllowsAuxYield() const {
+  return translator_->enable_aux_yield();
+}
+
+bool ScriptSyllabifier::EndsWithCharAux(const Phrase& phrase) const {
+  if (!syllable_graph_.has_auxiliary || phrase.code().empty())
+    return false;
+  auto push = [](SyllabifyTask*, size_t, size_t, size_t) {};
+  auto pop = [](SyllabifyTask*, size_t) {};
+  SyllabifyTask task{phrase.code(), syllable_graph_, phrase.end() - start_,
+                     push, pop};
+  task.characters = SplitCharacters(phrase.text());
+  // An earlier AUX edge does not make an ordinary final syllable an AUX hit.
+  // Prefer an ordinary interpretation when both paths exist.
+  task.exclude_aux_tail = true;
+  if (syllabify_dfs(&task, 0, phrase.start() - start_))
+    return false;
+  task.exclude_aux_tail = false;
+  return syllabify_dfs(&task, 0, phrase.start() - start_);
 }
 
 bool ScriptSyllabifier::HasCompleteTail(const Phrase& phrase) const {

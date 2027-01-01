@@ -75,6 +75,7 @@ class ScriptTranslator : public Translator,
   uint32_t fuzzy_mask() const;
 
   // options
+  bool enable_aux_yield() const { return enable_aux_yield_; }
   int max_homophones() const { return max_homophones_; }
   int spelling_hints() const { return spelling_hints_; }
   bool always_show_comments() const { return always_show_comments_; }
@@ -89,6 +90,7 @@ class ScriptTranslator : public Translator,
   int spelling_hints_ = 0;
   int max_word_length_ = 0;
   bool always_show_comments_ = false;
+  bool enable_aux_yield_ = false;
   bool enable_correction_ = false;
   bool enable_word_completion_ = false;
   the<Projection> canonicalizer_;

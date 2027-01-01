@@ -8,6 +8,7 @@
 #include <iterator>
 #include <boost/scope_exit.hpp>
 #include <rime/filter.h>
+#include <rime/gear/translator_commons.h>
 #include <rime/menu.h>
 #include <rime/translation.h>
 
@@ -105,6 +106,35 @@ an<Candidate> Menu::GetCandidateAt(size_t index) {
     return nullptr;
   }
   return candidates_[index];
+}
+
+void Menu::YieldRepeatedAuxHead(const an<Candidate>& previous, size_t end) {
+  auto word = [](const an<Candidate>& candidate, size_t length) -> an<Phrase> {
+    if (!candidate || candidate->start() != 0 || candidate->end() != length)
+      return nullptr;
+    auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(candidate));
+    if (!phrase || !phrase->is_exact_match() ||
+        phrase->entry().remaining_code_length ||
+        (phrase->type() != "phrase" &&
+         !IsUserPhraseCandidateType(phrase->type())))
+      return nullptr;
+    return phrase;
+  };
+  const auto before = word(previous, end - 1);
+  if (!before || !before->AllowsAuxYield())
+    return;
+  const auto first = GetCandidateAt(0);
+  if (!first || first->text() != previous->text())
+    return;
+  const auto head = word(first, end);
+  if (!head || head->language() != before->language() ||
+      !head->AllowsAuxYield() || !head->EndsWithCharAux())
+    return;
+  const auto second = GetCandidateAt(1);
+  const auto next = word(second, end);
+  if (next && next->language() == head->language() &&
+      second->text() != first->text())
+    std::swap(candidates_[0], candidates_[1]);
 }
 
 bool Menu::empty() const {

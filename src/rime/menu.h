@@ -46,6 +46,7 @@ class Menu {
   size_t candidate_count() const { return candidates_.size(); }
 
   bool empty() const;
+  void YieldRepeatedAuxHead(const an<Candidate>& previous, size_t end);
 
  private:
   an<MergedTranslation> merged_;

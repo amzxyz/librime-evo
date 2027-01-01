@@ -25,6 +25,9 @@ struct SettingGroupConfig {
       SettingGroupConfig* fallback);
   RIME_DLL static bool LoadGroups(Config* config,
                                   map<string, SettingGroupConfig>* groups);
+  using Selected = function<bool(const string&, const string&)>;
+  bool Visible(const map<string, SettingGroupConfig>& groups,
+               const Selected& selected) const;
   RIME_DLL bool Contains(const string& value) const;
   RIME_DLL bool Normalize(vector<string>* values) const;
   an<ConfigItem> MakeConfigItem(const vector<string>& values,
@@ -43,6 +46,8 @@ struct SettingGroupConfig {
   string resource_type;
   string label;
   bool fixed = false;
+  string visible_group;
+  string visible_value;
 };
 
 }  // namespace rime

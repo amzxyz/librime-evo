@@ -48,6 +48,8 @@ class PhraseSyllabifier {
 
   virtual Spans Syllabify(const Phrase* phrase) = 0;
   virtual string SyllableReading(SyllableId) { return {}; }
+  virtual bool AllowsAuxYield() const { return false; }
+  virtual bool EndsWithCharAux(const Phrase&) const { return false; }
 };
 
 //
@@ -96,6 +98,12 @@ class Phrase : public Candidate {
                ? entry_->code
                : Code(entry_->code.begin(),
                       entry_->code.begin() + entry_->matching_code_size);
+  }
+  bool AllowsAuxYield() const {
+    return syllabifier_ && syllabifier_->AllowsAuxYield();
+  }
+  bool EndsWithCharAux() const {
+    return syllabifier_ && syllabifier_->EndsWithCharAux(*this);
   }
   Spans spans() {
     return syllabifier_ ? syllabifier_->Syllabify(this) : Spans();

@@ -25,6 +25,8 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                     size_t word_auxiliary_length);
 
   Spans Syllabify(const Phrase* phrase) override;
+  bool AllowsAuxYield() const override;
+  bool EndsWithCharAux(const Phrase& phrase) const override;
   string SyllableReading(SyllableId id) override;
   size_t BuildSyllableGraph(Prism& prism, const prism::SpellingView* view);
   void EnableNeighborRecovery() { syllabifier_.EnableNeighborRecovery(); }

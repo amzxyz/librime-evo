@@ -271,6 +271,9 @@ TEST(TypeGroupsTest, ApiEnumeratesDisplayReadyOptions) {
     values:
       - {value: $aux_primary, label: 主辅助}
       - {value: $aux_zrm, label: ""}
+  detail:
+    mode: boolean
+    visible_if: {input_types: $zrm}
 schema: {schema_id: type_options_api_test}
 )YAML";
     ASSERT_TRUE(file.good());
@@ -280,6 +283,16 @@ schema: {schema_id: type_options_api_test}
   const string path = "var/type_groups/" + id;
   ASSERT_TRUE(user->SetItem(path, nullptr));
   ASSERT_TRUE(user->Save());
+  auto visible = [&] {
+    RimeStringList groups{};
+    EXPECT_TRUE(api->get_settings(id.c_str(), &groups));
+    set<string> names;
+    for (size_t i = 0; i < groups.size; ++i)
+      names.insert(groups.list[i]);
+    api->free_string_list(&groups);
+    return names.count("detail") != 0;
+  };
+  EXPECT_FALSE(visible());
   RimeTypeOption* items = nullptr;
   size_t count = 0;
   ASSERT_TRUE(
@@ -309,6 +322,7 @@ schema: {schema_id: type_options_api_test}
   ASSERT_TRUE(api->select_schema(session, id.c_str()));
   ASSERT_TRUE(
       api->select_type_option(session, id.c_str(), "input_types", "zrm"));
+  EXPECT_TRUE(visible());
   RimeSettingMode mode = kRimeSettingBoolean;
   RimeSettingValue* values = nullptr;
   EXPECT_TRUE(api->get_setting(session, id.c_str(), "input_types", &mode,

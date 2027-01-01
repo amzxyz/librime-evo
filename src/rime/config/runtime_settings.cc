@@ -2,6 +2,7 @@
 // Distributed under the BSD License
 //
 #include <algorithm>
+#include <iterator>
 #include <rime/config.h>
 #include <rime/config/resource_config.h>
 #include <rime/config/runtime_settings.h>
@@ -145,6 +146,18 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
   auto definition = config->GetMap("runtime_settings/" + group);
   if (!definition)
     return false;
+  if (auto condition = definition->Get("visible_if")) {
+    auto pair = As<ConfigMap>(condition);
+    if (!pair || pair->empty() || std::next(pair->begin()) != pair->end())
+      return false;
+    visible_group = pair->begin()->first;
+    auto value = pair->GetValue(visible_group);
+    if (!value || !ValidSymbol(visible_group))
+      return false;
+    visible_value = value->str();
+    if (!visible_value.empty() && visible_value.front() == '$')
+      visible_value.erase(0, 1);
+  }
   auto kind = definition->GetValue("mode");
   if (!kind)
     return false;
@@ -242,6 +255,20 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
   return true;
 }
 
+bool SettingGroupConfig::Visible(
+    const map<string, SettingGroupConfig>& groups,
+    const Selected& selected) const {
+  auto* current = this;
+  for (size_t depth = 0; !current->visible_group.empty(); ++depth) {
+    auto parent = groups.find(current->visible_group);
+    if (depth >= groups.size() || parent == groups.end() ||
+        !selected(parent->first, current->visible_value))
+      return false;
+    current = &parent->second;
+  }
+  return true;
+}
+
 bool SettingGroupConfig::LoadGroups(Config* config,
                                     map<string, SettingGroupConfig>* groups) {
   if (!config || !groups)
@@ -260,6 +287,14 @@ bool SettingGroupConfig::LoadGroups(Config* config,
       return false;
     }
     loaded.emplace(entry.first, std::move(setting));
+  }
+  for (const auto& [name, setting] : loaded) {
+    if (!setting.Visible(loaded, [&](const string& id, const string& value) {
+          return loaded.at(id).Contains(value);
+        })) {
+      LOG(ERROR) << "invalid or cyclic visible_if for " << name;
+      return false;
+    }
   }
   *groups = std::move(loaded);
   return true;

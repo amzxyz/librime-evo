@@ -1728,8 +1728,20 @@ static Bool RimeGetSettings(const char* schema_id, RimeStringList* groups) {
   if (!SettingGroupConfig::LoadGroups(schema.config(), &settings))
     return False;
   vector<string> names;
-  for (const auto& entry : settings)
-    names.push_back(entry.first);
+  the<Config> user;
+  auto selected = [&](const string& group, const string& value) {
+    if (!user) {
+      if (auto* component = Config::Require("user_config"))
+        user.reset(component->Create("user"));
+    }
+    const auto values =
+        settings.at(group).RestoreValues(user.get(), schema_id, group);
+    return std::find(values.begin(), values.end(), value) != values.end();
+  };
+  for (const auto& entry : settings) {
+    if (entry.second.Visible(settings, selected))
+      names.push_back(entry.first);
+  }
   CopyStringList(names, groups);
   return True;
 }

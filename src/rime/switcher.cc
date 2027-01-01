@@ -123,7 +123,12 @@ void Switcher::RefreshSettingsMenu(string group,
   string prompt = "〔" + engine_->schema()->schema_name() + " · 设置〕";
   if (found == groups.end()) {
     setting_group_.clear();
+    auto selected = [&](const string& id, const string& value) {
+      return engine_->context()->setting_selected(id, value);
+    };
     for (const auto& [id, setting] : groups) {
+      if (!setting.Visible(groups, selected))
+        continue;
       auto label = setting.label.empty() ? id : setting.label;
       auto summary = SettingSummary(setting, engine_->context(), id);
       if (setting.fixed)

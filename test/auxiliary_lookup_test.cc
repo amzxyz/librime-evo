@@ -39,7 +39,9 @@ sort: by_weight
 拾	shi2	100
 视	shi4	100
 收拾	shou shi	100
-收视	shou shi4	100
+收视	shou shi4	50
+势	shi4	80
+收势	shou shi4	20
 你	ni	100
 拟	ni	80
 泥	ni	50
@@ -88,6 +90,7 @@ sort: by_weight
 逆	zn
 拾	fk
 视	pj
+势	fl
 锃	jw
 哀	wy
 里	zt
@@ -409,6 +412,75 @@ TEST_F(RimeAuxiliaryLookupTest, DirectAuxKeepsPhraseOnlyReading) {
 
   const auto explicit_tone = Lookup("ubui2f", "zrm", true, false);
   EXPECT_EQ(Position(explicit_tone, "收拾"), explicit_tone.size());
+}
+
+TEST_F(RimeAuxiliaryLookupTest, YieldOnlyRepeatedDirectCharAuxHead) {
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  const string id = "aux_yield_test";
+  ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
+  auto config = std::make_unique<Config>();
+  ASSERT_TRUE(config->LoadFromFile(path{"aux_path_test.schema.yaml"}));
+  std::istringstream yaml(R"YAML(engine:
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+  filters: [uniquifier]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+runtime_settings:
+  direct_aux_mode:
+    mode: single
+    default: char
+    values: [{value: char}, {value: word}, {value: off}]
+  enable_aux_yield:
+    mode: boolean
+    visible_if: {direct_aux_mode: char}
+translator:
+  dictionary: aux_path_test
+  prism: zrm
+  user_dict_mode: off
+  aux: aux_path_test
+  direct_aux_mode: ${direct_aux_mode}
+  enable_aux_yield: ${enable_aux_yield}
+  enable_completion: false
+)YAML");
+  Config settings;
+  ASSERT_TRUE(settings.LoadFromStream(yaml));
+  for (const string key :
+       {"engine", "speller", "runtime_settings", "translator"})
+    ASSERT_TRUE(config->SetItem(key, settings.GetItem(key)));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema(id, config.release()));
+  auto* ctx = engine->context();
+  auto at = [&](size_t index) -> string {
+    auto candidate = ctx->composition().back().GetCandidateAt(index);
+    return candidate ? candidate->text() : "";
+  };
+  ctx->set_input("ubui");
+  EXPECT_EQ("收拾", at(0));
+  EXPECT_EQ("收视", at(1));
+  ctx->PushInput('f');
+  EXPECT_EQ("收拾", at(0));
+  EXPECT_EQ("收势", at(1));
+  ASSERT_TRUE(engine->SelectSetting("enable_aux_yield", {"true"}));
+  ctx->PopInput(1);
+  EXPECT_EQ("收拾", at(0));
+  ctx->PushInput('f');
+  EXPECT_EQ("收势", at(0));
+  EXPECT_EQ("收拾", at(1));
+  EXPECT_EQ("收势", ctx->GetCommitText());
+  ctx->PopInput(1);
+  EXPECT_EQ("收拾", at(0));
+  ctx->PushInput('p');
+  EXPECT_EQ("收视", at(0));
+  ctx->Clear();
+  ctx->set_input("ubuif");
+  EXPECT_EQ("收拾", at(0));
+  ASSERT_TRUE(engine->SelectSetting("direct_aux_mode", {"word"}));
+  ctx->PopInput(1);
+  EXPECT_EQ("收拾", at(0));
+  ctx->PushInput('f');
+  EXPECT_EQ("收拾", at(0));
+  ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
 }
 
 TEST_F(RimeAuxiliaryLookupTest, UnrelatedCharactersDoNotCreateAuxiliaryEdges) {
