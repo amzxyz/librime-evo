@@ -98,6 +98,7 @@ class ScriptTranslator : public Translator,
   std::shared_ptr<AuxiliaryMatcher> auxiliary_matcher_;
   an<AuxiliaryBinding> auxiliary_source_;
   map<string, an<AuxiliaryBinding>> auxiliary_sources_;
+  string suffix_auxiliary_type_;
   string auxiliary_type_;
   string auxiliary_setting_;
   string active_auxiliary_type_;

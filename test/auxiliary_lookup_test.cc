@@ -495,31 +495,40 @@ TEST_F(RimeAuxiliaryLookupTest, YieldOnlyRepeatedDirectCharAuxHead) {
   ASSERT_TRUE(config->LoadFromFile(path{"aux_path_test.schema.yaml"}));
   std::istringstream yaml(R"YAML(engine:
   segmentors: [abc_segmentor, fallback_segmentor]
-  translators: [script_translator]
+  translators: [script_translator@custom]
   filters: [uniquifier]
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyz
 runtime_settings:
+  input:
+    mode: single
+    values: [{value: direct}, {value: indirect}, {value: disabled}]
+  effective_mode:
+    derive:
+      input:
+        direct: {from: direct_aux_mode}
+        indirect: char
+        disabled: off
   direct_aux_mode:
     mode: single
     default: char
     values: [{value: char}, {value: word}, {value: off}]
   enable_aux_yield:
     mode: boolean
-    visible_if: {direct_aux_mode: char}
-translator:
+    visible_if: {input: [direct, indirect]}
+custom:
   dictionary: aux_path_test
   prism: zrm
   user_dict_mode: off
   aux: aux_path_test
-  direct_aux_mode: ${direct_aux_mode}
+  direct_aux_mode: ${effective_mode}
   enable_aux_yield: ${enable_aux_yield}
   enable_completion: false
 )YAML");
   Config settings;
   ASSERT_TRUE(settings.LoadFromStream(yaml));
   for (const string key :
-       {"engine", "speller", "runtime_settings", "translator"})
+       {"engine", "speller", "runtime_settings", "custom"})
     ASSERT_TRUE(config->SetItem(key, settings.GetItem(key)));
   the<Engine> engine(Engine::Create());
   engine->ApplySchema(new Schema(id, config.release()));
@@ -557,11 +566,19 @@ translator:
   EXPECT_EQ("收拾", at(0));
   ctx->PushInput('f');
   EXPECT_EQ("收拾", at(0));
-  ASSERT_TRUE(engine->SelectSetting("direct_aux_mode", {"char"}));
+  EXPECT_FALSE(engine->SelectSetting("effective_mode", {"char"}));
+  ASSERT_TRUE(engine->SelectSetting("input", {"indirect"}));
+  EXPECT_EQ("word", ctx->setting_values("direct_aux_mode").front());
+  EXPECT_EQ("char", ctx->setting_values("effective_mode").front());
   ctx->PopInput(1);
   EXPECT_EQ("收拾", at(0));
   ctx->PushInput('f');
   EXPECT_EQ("收势", at(0));
+  ASSERT_TRUE(engine->SelectSetting("input", {"disabled"}));
+  EXPECT_EQ("off", ctx->setting_values("effective_mode").front());
+  ASSERT_TRUE(engine->SelectSetting("input", {"direct"}));
+  EXPECT_EQ("word", ctx->setting_values("effective_mode").front());
+  ASSERT_TRUE(engine->SelectSetting("direct_aux_mode", {"char"}));
   ASSERT_TRUE(engine->SelectSetting("enable_aux_yield", {"false"}));
   EXPECT_EQ("收拾", at(0));
   ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));

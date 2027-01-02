@@ -370,8 +370,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
       }
     }
     LoadAuxiliarySuffixSources(config);
-    if (name_space_ == "translator")
-      config->GetBool("translator/enable_aux_yield", &enable_aux_yield_);
+    config->GetBool(name_space_ + "/enable_aux_yield", &enable_aux_yield_);
     string mode;
     if (config->GetString(name_space_ + "/direct_aux_mode", &mode)) {
       if (mode == "char")

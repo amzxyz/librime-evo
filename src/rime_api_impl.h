@@ -1176,15 +1176,19 @@ static const SettingGroupConfig* FindRuntimeSetting(
   if (!schema_id || !group ||
       Service::instance().deployer().SchemaDeploymentFailed(schema_id))
     return nullptr;
-  if (session)
-    return SettingGroupConfig::Find(
+  if (session) {
+    auto* setting = SettingGroupConfig::Find(
         nullptr, group, &session->engine()->context()->setting_groups(),
         nullptr);
+    return setting && !setting->derived() ? setting : nullptr;
+  }
   if (!safe_path::ValidRelativeName(schema_id) ||
       !safe_path::ValidRelativeName(group))
     return nullptr;
   Schema schema(schema_id);
-  return fallback->Load(schema.config(), group) ? fallback : nullptr;
+  return fallback->Load(schema.config(), group) && !fallback->derived()
+             ? fallback
+             : nullptr;
 }
 
 static vector<string> ResolveSettingValues(const an<Session>& session,

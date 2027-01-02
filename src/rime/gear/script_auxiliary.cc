@@ -365,6 +365,7 @@ an<Translation> MergeAuxiliarySuffixTranslations(
 void ScriptTranslator::LoadAuxiliarySuffixSources(Config* config) {
   const auto prefix = name_space_ + "/auxiliary_suffix/";
   vector<string> sources{"aux", "db"};
+  config->GetResource(prefix + "aux", &suffix_auxiliary_type_);
   if (auto list = config->GetList(prefix + "data_source")) {
     sources.clear();
     for (size_t i = 0; i < list->size(); ++i) {
@@ -403,9 +404,17 @@ vector<an<const AuxiliarySuffixLookup>> ScriptTranslator::LookupAuxiliarySuffix(
   for (auto source : suffix_sources_) {
     if (source == SuffixSource::kAux) {
       tried_aux = true;
-      if (tone_only || LoadAuxiliaryMatcher())
+      if (!tone_only && !suffix_auxiliary_type_.empty()) {
+        if (PrepareAuxiliary(suffix_auxiliary_type_)) {
+          auto matcher = std::make_shared<AuxiliaryMatcher>(
+              dict_.get(), auxiliary_sources_.at(suffix_auxiliary_type_));
+          sources.push_back(New<AuxiliarySuffixLookup>(
+              AuxiliarySuffixLookup{code, matcher, {}}));
+        }
+      } else if (tone_only || LoadAuxiliaryMatcher()) {
         sources.push_back(New<AuxiliarySuffixLookup>(
             AuxiliarySuffixLookup{code, auxiliary_matcher_, {}}));
+      }
       continue;
     }
     auto characters = New<hash_set<uint32_t>>();

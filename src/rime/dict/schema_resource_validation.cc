@@ -86,8 +86,10 @@ bool ValidateTranslator(Config* config,
                    prism.Load(config, ns, &settings, &name);
           }))
     return false;
-  string aux;
-  if (config->GetString(ns + "/aux", &aux)) {
+  for (const auto& path : {ns + "/aux", ns + "/auxiliary_suffix/aux"}) {
+    string aux;
+    if (!config->GetString(path, &aux))
+      continue;
     if (const auto* setting = ReferencedSetting(settings, aux)) {
       if (setting->mode != SettingGroupConfig::kSingle ||
           setting->resource_type != "auxiliary")

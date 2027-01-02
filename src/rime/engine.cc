@@ -60,11 +60,6 @@ struct ComponentEntry {
   bool enabled = true;
 };
 
-static bool DependsOnSetting(const Config::SettingReads& reads,
-                             const string& group) {
-  return reads && reads->count(group);
-}
-
 inline bool EvaluateCondition(const Condition& condition, Context* ctx) {
   if (!ctx)
     return false;
@@ -392,8 +387,16 @@ static void RestoreRuntimeSettings(Config* config,
     return;
   context->SetSettingGroups(std::move(groups));
   for (const auto& [group, setting] : context->setting_groups()) {
-    context->SetSettingValues(group,
-                              setting.RestoreValues(user, schema_id, group));
+    if (!setting.derived())
+      context->SetSettingValues(group,
+                                setting.RestoreValues(user, schema_id, group));
+  }
+  auto read = [&](const string& id) {
+    return context->setting_values(id).front();
+  };
+  for (const auto& [group, setting] : context->setting_groups()) {
+    if (setting.derived())
+      context->SetSettingValues(group, {setting.Derive(read)});
   }
 }
 
@@ -1397,7 +1400,18 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   };
 
   auto* config = schema_->config();
-  Context::SettingSelection proposed;
+  map<string, Context::SettingSelection> proposed;
+  auto swap_selections = [&] {
+    for (auto& [id, selection] : proposed)
+      context_->SwapSettingSelection(id, selection);
+  };
+  auto depends = [&](const Config::SettingReads& reads) {
+    for (const auto& entry : proposed) {
+      if (reads && reads->count(entry.first))
+        return true;
+    }
+    return false;
+  };
   std::optional<decltype(processors_)> processors;
   std::optional<decltype(segmentors_)> segmentors;
   std::optional<decltype(translators_)> translators;
@@ -1407,13 +1421,13 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   bool recompose = false;
   map<string, Config::SettingReads> list_reads;
   auto stage = [&](const string& type, const auto& current, auto& next) {
-    if (DependsOnSetting(component_list_setting_reads_.at(type), group)) {
+    if (depends(component_list_setting_reads_.at(type))) {
       next.emplace();
       return CreateComponentsFromList(this, config, type, *next,
                                       list_reads[type], true);
     }
     for (size_t i = 0; i < current.size(); ++i) {
-      if (!DependsOnSetting(current[i].setting_reads, group))
+      if (!depends(current[i].setting_reads))
         continue;
       if (!next)
         next = current;
@@ -1425,26 +1439,37 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   try {
     if (context_->setting_values(group) == values)
       return save();
+    proposed[group] = {values, found->second.MakeConfigItem(values, true)};
+    auto read = [&](const string& id) {
+      if (id == group)
+        return values.front();
+      return context_->setting_values(id).front();
+    };
+    for (const auto& [id, setting] : groups) {
+      if (!setting.derived())
+        continue;
+      vector<string> result{setting.Derive(read)};
+      if (result != context_->setting_values(id))
+        proposed[id] = {result, setting.MakeConfigItem(result, true)};
+    }
     for (const auto& entry : translators_) {
-      if (!entry.component->PrepareSetting(group, values))
-        return false;
+      for (const auto& [id, selection] : proposed) {
+        if (!entry.component->PrepareSetting(id, selection.values))
+          return false;
+      }
     }
     const bool replace_translators =
-        DependsOnSetting(component_list_setting_reads_.at("translator"), group);
+        depends(component_list_setting_reads_.at("translator"));
     for (const auto& entry : translators_) {
-      if ((replace_translators ||
-           DependsOnSetting(entry.setting_reads, group)) &&
+      if ((replace_translators || depends(entry.setting_reads)) &&
           !entry.component->PrepareForReload())
         return false;
     }
-    proposed = {values, found->second.MakeConfigItem(values, true)};
     {
       // Let new components read the proposed selection while the old
       // components and persisted settings still belong to the session.
-      context_->SwapSettingSelection(group, proposed);
-      BOOST_SCOPE_EXIT_ALL(&) {
-        context_->SwapSettingSelection(group, proposed);
-      };
+      swap_selections();
+      BOOST_SCOPE_EXIT_ALL(&) { swap_selections(); };
       if (!stage("processor", processors_, processors) ||
           !stage("segmentor", segmentors_, segmentors) ||
           !stage("translator", translators_, translators) ||
@@ -1489,7 +1514,7 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   }
   for (auto [previous, replacement] : retired_memories)
     previous->Retire(replacement);
-  context_->SwapSettingSelection(group, proposed);
+  swap_selections();
   if (processors)
     processors_ = std::move(*processors);
   if (segmentors)
@@ -1501,7 +1526,7 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
   for (auto& [type, reads] : list_reads)
     component_list_setting_reads_.at(type) = std::move(reads);
   try {
-    if (DependsOnSetting(schema_setting_reads_, group))
+    if (depends(schema_setting_reads_))
       ReadSchemaConfig(config);
     RefreshOptionComponents(context_.get(), recompose);
   } catch (const std::exception& e) {

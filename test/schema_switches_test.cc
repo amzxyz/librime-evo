@@ -129,6 +129,33 @@ runtime_settings:
   EXPECT_TRUE(groups.empty());
 }
 
+TEST(SchemaSwitchesTest, DerivedResourcesRequireCompleteLeafBindings) {
+  Config config;
+  std::istringstream yaml(R"(
+runtime_settings:
+  selector: {mode: boolean, default: true}
+  base: {mode: single, type: auxiliary, values: [{value: $demo}]}
+  table:
+    type: auxiliary
+    derive:
+      selector:
+        true: {from: base, suffix: _extra}
+        false: {from: base}
+)");
+  ASSERT_TRUE(config.LoadFromStream(yaml));
+  map<string, SettingGroupConfig> groups;
+  ASSERT_TRUE(SettingGroupConfig::LoadGroups(&config, &groups));
+  const auto& table = groups.at("table");
+  EXPECT_TRUE(table.fixed);
+  EXPECT_TRUE(table.Contains("demo"));
+  EXPECT_EQ("demo_extra", table.defaults.front());
+  const string path = "runtime_settings/table/derive/selector/true";
+  ASSERT_TRUE(config.SetString(path + "/from", "table"));
+  EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
+  ASSERT_TRUE(config.SetItem(path, nullptr));
+  EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
+}
+
 TEST(SchemaSwitchesTest, RejectsBrokenVisibilityDependencies) {
   Config config;
   std::istringstream yaml(R"(

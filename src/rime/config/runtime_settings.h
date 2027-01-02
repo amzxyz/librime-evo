@@ -47,7 +47,17 @@ struct SettingGroupConfig {
   string label;
   bool fixed = false;
   string visible_group;
-  string visible_value;
+  vector<string> visible_values;
+
+  struct Branch {
+    string from;
+    string value;
+  };
+  string selector;
+  map<string, Branch> branches;
+  bool derived() const { return !selector.empty(); }
+  using Read = function<string(const string&)>;
+  RIME_DLL string Derive(const Read& read) const;
 };
 
 }  // namespace rime
