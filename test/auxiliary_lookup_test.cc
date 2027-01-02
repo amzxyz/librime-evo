@@ -527,8 +527,7 @@ custom:
 )YAML");
   Config settings;
   ASSERT_TRUE(settings.LoadFromStream(yaml));
-  for (const string key :
-       {"engine", "speller", "runtime_settings", "custom"})
+  for (const string key : {"engine", "speller", "runtime_settings", "custom"})
     ASSERT_TRUE(config->SetItem(key, settings.GetItem(key)));
   the<Engine> engine(Engine::Create());
   engine->ApplySchema(new Schema(id, config.release()));

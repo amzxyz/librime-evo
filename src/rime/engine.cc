@@ -1469,7 +1469,9 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
       // Let new components read the proposed selection while the old
       // components and persisted settings still belong to the session.
       swap_selections();
-      BOOST_SCOPE_EXIT_ALL(&) { swap_selections(); };
+      BOOST_SCOPE_EXIT_ALL(&) {
+        swap_selections();
+      };
       if (!stage("processor", processors_, processors) ||
           !stage("segmentor", segmentors_, segmentors) ||
           !stage("translator", translators_, translators) ||
