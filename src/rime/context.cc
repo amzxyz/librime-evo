@@ -22,12 +22,14 @@ an<ConfigItem> Context::setting_item(const string& group) const {
   return found == settings_.end() ? nullptr : found->second.item;
 }
 
-void Context::SetSettingValues(const string& group, vector<string> values) {
+void Context::SetSettingValues(const string& group,
+                               vector<string> values,
+                               vector<string> choices) {
   auto found = setting_groups_.find(group);
   auto item = found != setting_groups_.end()
                   ? found->second.MakeConfigItem(values, true)
                   : nullptr;
-  settings_[group] = {std::move(values), std::move(item)};
+  settings_[group] = {std::move(values), std::move(item), std::move(choices)};
 }
 
 void Context::SwapSettingSelection(const string& group,

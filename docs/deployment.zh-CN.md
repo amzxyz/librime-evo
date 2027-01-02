@@ -197,16 +197,23 @@ patch:
 
 运行时设置可用 `visible_if` 指定一个父设置。条件可以是单值或列表，列表中任意一项命中即可显示。多选父项检查包含关系。上级隐藏时下级也隐藏，部署时拒绝无效引用和循环依赖。修改后前端重新调用 `get_settings` 枚举。隐藏保留用户选择，实际生效条件由组件负责。
 
-`derive` 把一个单选或布尔设置的每个值映射为常量，或从同类型的普通单选设置读取值并追加可选的 `suffix`。分支键用选项 ID，资源 ID 去掉前导 `$`。派生项不能依赖其他派生项，不出现在设置列表中，也不单独写入 user.yaml。部署会校验所有可选资源。运行时一起准备受影响的资源，准备失败则保留原选择。
+单选项的 `value` 可以引用另一个设置，内核沿选中的 `${变量}` 逐层解析。资源引用可以追加名称后缀，例如 `${aux_types}_indirect`。用 `id` 区分同源选项，默认值、可见条件、前端接口和 user.yaml 都使用选项 ID。省略 ID 时，引用选项以被引用的变量名作为 ID。部署会检查未选分支，拒绝循环、缺失引用、多选来源和资源类型不匹配。
 
-下面的例子要求 `build` 已声明 `$demo` 和 `$demo_indirect` 两张表。反引号筛选用 `auxiliary_suffix/aux` 指定原表，省略时跟随翻译器的 `aux`。
+当其他参数也需要跟随这一选择时，用 `select` 引用选择器，在 `values` 中按选项 ID 列出对应值。联动参数不单独显示或保存。运行时先准备所有受影响的资源，失败时保留原选择。
+
+下例要求 `build` 已声明 `$demo` 和 `$demo_indirect` 两张表。两种辅助方式共用一份选表记录，反引号筛选始终使用原表。关闭时通过 `direct_aux_mode` 停用辅助输入。
 
 ```yaml
 runtime_settings:
   aux_input:
+    label: 辅助方式
+    type: auxiliary
     mode: single
     default: off
-    values: [{value: direct}, {value: indirect}, {value: off}]
+    values:
+      - {id: direct, value: "${aux_types}", label: 直接辅助}
+      - {id: indirect, value: "${aux_types}_indirect", label: 间接辅助}
+      - {id: off, value: "${aux_types}", label: 关闭}
   aux_types:
     type: auxiliary
     mode: single
@@ -216,16 +223,9 @@ runtime_settings:
     mode: single
     values: [{value: char}, {value: word}]
     visible_if: {aux_input: direct}
-  aux_mode:
-    derive:
-      aux_input: {direct: {from: direct_aux_mode}, indirect: char, off: off}
-  aux_table:
-    type: auxiliary
-    derive:
-      aux_input:
-        direct: {from: aux_types}
-        indirect: {from: aux_types, suffix: _indirect}
-        off: {from: aux_types}
+  aux_scope:
+    select: ${aux_input}
+    values: {direct: "${direct_aux_mode}", indirect: char, off: off}
   enable_aux_yield:
     label: 出简让全
     mode: boolean
@@ -233,10 +233,10 @@ runtime_settings:
     default: false
 
 translator:
-  aux: ${aux_table}
+  aux: ${aux_input}
   auxiliary_suffix:
     aux: ${aux_types}
-  direct_aux_mode: ${aux_mode}
+  direct_aux_mode: ${aux_scope}
   enable_aux_yield: ${enable_aux_yield}
 ```
 

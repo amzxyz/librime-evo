@@ -1429,15 +1429,18 @@ Dictionary* DictionaryComponent::Create(const Ticket& ticket) {
         if (!values.empty())
           initial = values.front();
       } else {
-        SettingGroupConfig types;
-        if (!types.Load(config, group))
+        SettingGroupConfig::Groups groups;
+        if (!SettingGroupConfig::LoadGroups(config, &groups) ||
+            !groups.count(group))
           return nullptr;
         auto* component = Config::Require("user_config");
         the<Config> user(component ? component->Create("user") : nullptr);
-        const auto values =
-            types.RestoreValues(user.get(), ticket.schema->schema_id(), group);
-        if (!values.empty())
-          initial = values.front();
+        initial =
+            SettingGroupConfig::Resolve(groups, group, [&](const string& id) {
+              return groups.at(id)
+                  .RestoreValues(user.get(), ticket.schema->schema_id(), id)
+                  .front();
+            });
       }
       for (const auto& selection : prism_config.selections) {
         if (selection.option == initial)

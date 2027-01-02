@@ -69,7 +69,7 @@ translator:
 
 子设置可声明 `visible_if: {aux_input: [aux_direct, aux_indirect]}`，父设置命中任一值时显示。父项隐藏会连带隐藏子项，切换后重新调用 `get_settings`。隐藏保留原选择，生效条件由组件另行检查。
 
-一个选项要同时切换辅助表、逐字或词组模式、英文 Prism 时，在 `runtime_settings` 用 `derive` 声明只读派生项，保持一个脚本翻译器。分支须覆盖父项的所有值，可写常量或 `{from: aux_types, suffix: _indirect}`。来源限普通单选或布尔项。反引号原表可独立绑定 `auxiliary_suffix/aux`。各脚本翻译器从自身命名空间读取 `enable_aux_yield`。完整示例见 `docs/deployment.zh-CN.md`。
+单选项的 `value` 可以嵌套引用 `${变量}`，资源名可以加后缀。给引用同一码表的直接和间接辅助选项分别指定稳定的 `id`，例如 `aux_direct` 和 `aux_indirect`。前端和可见条件使用选项 ID，翻译器读取解析后的资源。辅助范围、英文 Prism 可用 `select: ${aux_input}` 跟随选择，在 `values` 中按 ID 完整列出各分支。反引号筛选独立绑定原表。保留单个脚本翻译器，在自身命名空间读取 `enable_aux_yield`。示例见 `docs/deployment.zh-CN.md`。
 
 普通 `switches` 使用 `get_option`、`set_option`、`select_switch`。有 `reset` 时初始化用它，无 `reset` 的主动选择按方案保存。`set_option` 是会话内改变。`runtime_settings` 使用 `get_settings`、`get_setting`、`select_setting`。具体绑定和刷新契约见 `docs/frontend-api.zh-CN.md`。
 

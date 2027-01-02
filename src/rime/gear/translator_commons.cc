@@ -223,7 +223,8 @@ bool TranslatorOptions::SelectPrism(Dictionary* dictionary,
     for (const auto& selection : prism_config_.selections) {
       const auto& group = prism_config_.setting;
       if (!prism_config_.setting.empty()
-              ? context->setting_selected(group, selection.option)
+              ? (!context->setting_values(group).empty() &&
+                 context->setting_values(group).front() == selection.option)
               : context->get_option(selection.option)) {
         selected = &selection;
         break;

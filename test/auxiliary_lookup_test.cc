@@ -149,10 +149,10 @@ sort: by_weight
           "aux_path_test.schema.yaml", "aux_path_test.table.bin",
           "aux_path_test.reverse.bin", "aux_path_test.pinyin.prism.bin",
           "aux_path_test.zrm.prism.bin", "aux_path_test.aux.bin",
-          "aux_path_other.aux.bin", "aux_path_reverse.dict.yaml",
-          "aux_path_reverse.table.bin", "aux_path_reverse.reverse.bin",
-          "aux_path_reverse.strokes.prism.bin", "auto.aux.bin",
-          "aux_path_user.txt"})
+          "aux_path_other.aux.bin", "aux_path_test_indirect.aux.bin",
+          "aux_path_reverse.dict.yaml", "aux_path_reverse.table.bin",
+          "aux_path_reverse.reverse.bin", "aux_path_reverse.strokes.prism.bin",
+          "auto.aux.bin", "aux_path_user.txt"})
       std::remove(file);
   }
 
@@ -506,20 +506,21 @@ indirect_rules:
 runtime_settings:
   input:
     mode: single
-    values: [{value: direct}, {value: indirect}, {value: disabled}]
-  aux_table:
     type: auxiliary
-    derive:
-      input:
-        direct: $aux_path_test
-        indirect: $aux_path_other
-        disabled: $aux_path_test
+    values:
+      - {id: direct, value: "${aux_types}"}
+      - {id: indirect, value: "${aux_types}_indirect"}
+      - {id: disabled, value: "${aux_types}"}
+  aux_types:
+    type: auxiliary
+    mode: single
+    values: [{value: $aux_path_test}]
   effective_mode:
-    derive:
-      input:
-        direct: {from: direct_aux_mode}
-        indirect: char
-        disabled: off
+    select: ${input}
+    values:
+      direct: ${direct_aux_mode}
+      indirect: char
+      disabled: off
   direct_aux_mode:
     mode: single
     default: char
@@ -531,7 +532,7 @@ custom:
   dictionary: aux_path_test
   prism: zrm
   user_dict_mode: off
-  aux: ${aux_table}
+  aux: ${input}
   direct_aux_mode: ${effective_mode}
   enable_aux_yield: ${enable_aux_yield}
   enable_completion: false
@@ -540,8 +541,9 @@ custom:
   ASSERT_TRUE(settings.LoadFromStream(yaml));
   for (const string key : {"engine", "speller", "runtime_settings", "custom"})
     ASSERT_TRUE(config->SetItem(key, settings.GetItem(key)));
-  ASSERT_TRUE(config->SetItem("build/$aux_path_test_aux/aux/$aux_path_other",
-                              settings.GetItem("indirect_rules")));
+  ASSERT_TRUE(
+      config->SetItem("build/$aux_path_test_aux/aux/$aux_path_test_indirect",
+                      settings.GetItem("indirect_rules")));
   ASSERT_TRUE(config->SaveToFile(path{"aux_path_test.schema.yaml"}));
   ASSERT_TRUE(
       DictCompiler::CompileAuxiliary(path{"aux_path_test.schema.yaml"}));
@@ -583,6 +585,8 @@ custom:
   EXPECT_EQ("收拾", at(0));
   EXPECT_FALSE(engine->SelectSetting("effective_mode", {"char"}));
   ASSERT_TRUE(engine->SelectSetting("input", {"indirect"}));
+  EXPECT_TRUE(ctx->setting_selected("input", "indirect"));
+  EXPECT_EQ("aux_path_test_indirect", ctx->setting_values("input").front());
   EXPECT_EQ("word", ctx->setting_values("direct_aux_mode").front());
   EXPECT_EQ("char", ctx->setting_values("effective_mode").front());
   ctx->Clear();
@@ -959,6 +963,10 @@ TEST_F(RimeAuxiliaryLookupTest, SwitchesPreloadedAuxiliaryGroups) {
   auto config = std::make_unique<Config>();
   ASSERT_TRUE(config->LoadFromFile(path{"aux_path_test.schema.yaml"}));
   std::istringstream settings(R"YAML(runtime_settings:
+  active:
+    type: auxiliary
+    mode: single
+    values: [{id: direct, value: "${aux_types}"}]
   aux_types:
     type: auxiliary
     mode: single
@@ -978,7 +986,7 @@ translator:
   dictionary: aux_path_test
   prism: zrm
   user_dict_mode: off
-  aux: ${aux_types}
+  aux: ${active}
   enable_completion: false
 rules:
   - "aux|^rx$|z|"
@@ -994,6 +1002,8 @@ rules:
   ASSERT_TRUE(config->SaveToFile(path{"aux_path_test.schema.yaml"}));
   ASSERT_TRUE(
       DictCompiler::CompileAuxiliary(path{"aux_path_test.schema.yaml"}));
+  ASSERT_TRUE(config->SetString("runtime_settings/aux_types/values/@next/value",
+                                "$missing_nested_table"));
   the<Engine> engine(Engine::Create());
   engine->ApplySchema(new Schema("aux_group_switch_test", config.release()));
   auto* context = engine->context();
@@ -1001,7 +1011,12 @@ rules:
   context->set_input("ni::z");
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("逆", context->GetSelectedCandidate()->text());
+  EXPECT_FALSE(engine->SelectSetting("aux_types", {"missing_nested_table"}));
+  EXPECT_TRUE(context->setting_selected("active", "direct"));
+  EXPECT_EQ("aux_path_test", context->setting_values("active").front());
+  EXPECT_EQ("aux_path_test", context->setting_values("aux_types").front());
   ASSERT_TRUE(engine->SelectSetting("aux_types", {"aux_path_other"}));
+  EXPECT_EQ("aux_path_other", context->setting_values("active").front());
   ASSERT_TRUE(context->GetSelectedCandidate());
   EXPECT_EQ("你", context->GetSelectedCandidate()->text());
   ASSERT_TRUE(engine->SelectSetting("aux_types", {"aux_path_test"}));

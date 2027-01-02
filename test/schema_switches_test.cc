@@ -129,31 +129,83 @@ runtime_settings:
   EXPECT_TRUE(groups.empty());
 }
 
-TEST(SchemaSwitchesTest, DerivedResourcesRequireCompleteLeafBindings) {
+TEST(SchemaSwitchesTest, NestedChoicesResolveResourcesAndKeepSelectionIds) {
   Config config;
   std::istringstream yaml(R"(
 runtime_settings:
-  selector: {mode: boolean, default: true}
-  base: {mode: single, type: auxiliary, values: [{value: $demo}]}
   table:
     type: auxiliary
-    derive:
-      selector:
-        true: {from: base, suffix: _extra}
-        false: {from: base}
+    mode: single
+    default: indirect
+    values:
+      - {id: direct, value: "${base}"}
+      - {id: indirect, value: "${alias}_indirect"}
+      - {id: off, value: "${base}"}
+  alias: {mode: single, type: auxiliary, values: [{value: "${base}"}]}
+  base: {mode: single, type: auxiliary, values: [{value: $demo}, {value: $other}]}
+  scope:
+    select: ${table}
+    values: {direct: "${range}", indirect: char, off: off}
+  range: {mode: single, values: [{value: char}, {value: word}]}
+  english:
+    type: prism
+    select: ${table}
+    values: {direct: $mixed, indirect: $mixed_indirect, off: $mixed}
 )");
   ASSERT_TRUE(config.LoadFromStream(yaml));
-  map<string, SettingGroupConfig> groups;
+  SettingGroupConfig::Groups groups;
   ASSERT_TRUE(SettingGroupConfig::LoadGroups(&config, &groups));
   const auto& table = groups.at("table");
-  EXPECT_TRUE(table.fixed);
-  EXPECT_TRUE(table.Contains("demo"));
-  EXPECT_EQ("demo_extra", table.defaults.front());
-  const string path = "runtime_settings/table/derive/selector/true";
-  ASSERT_TRUE(config.SetString(path + "/from", "table"));
+  EXPECT_EQ("indirect", table.defaults.front());
+  EXPECT_EQ("demo_indirect", table.output_default);
+  EXPECT_EQ(4u, table.PossibleValues().size());
+  EXPECT_TRUE(groups.at("scope").fixed);
+  EXPECT_EQ("mixed_indirect", groups.at("english").output_default);
+  map<string, string> choices{
+      {"table", "direct"}, {"base", "other"}, {"range", "word"}};
+  auto resolve = [&](const string& group) {
+    return SettingGroupConfig::Resolve(groups, group, [&](const string& id) {
+      return choices.count(id) ? choices.at(id)
+                               : groups.at(id).defaults.front();
+    });
+  };
+  EXPECT_EQ("other", resolve("table"));
+  EXPECT_EQ("word", resolve("scope"));
+  choices["table"] = "indirect";
+  EXPECT_EQ("other_indirect", resolve("table"));
+  EXPECT_EQ("char", resolve("scope"));
+  choices["base"] = "demo";
+  EXPECT_EQ("demo_indirect", resolve("table"));
+  choices["table"] = "off";
+  EXPECT_EQ("demo", resolve("table"));
+  EXPECT_EQ("off", resolve("scope"));
+  EXPECT_EQ("mixed", resolve("english"));
+  ASSERT_TRUE(config.SetItem("runtime_settings/scope/values/off", nullptr));
   EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
-  ASSERT_TRUE(config.SetItem(path, nullptr));
-  EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups));
+}
+
+TEST(SchemaSwitchesTest, RejectsBrokenNestedChoicesIncludingInactiveBranches) {
+  Config config;
+  std::istringstream yaml(R"(
+runtime_settings:
+  parent:
+    mode: single
+    type: auxiliary
+    values: [{value: $base}, {id: nested, value: "${child}"}]
+  child: {mode: single, type: auxiliary, values: [{value: $other}]}
+  layout: {mode: single, type: prism, values: [{value: $pinyin}]}
+  multi: {mode: multiple, values: [{value: first}]}
+)");
+  ASSERT_TRUE(config.LoadFromStream(yaml));
+  SettingGroupConfig::Groups groups;
+  ASSERT_TRUE(SettingGroupConfig::LoadGroups(&config, &groups));
+  const string path = "runtime_settings/child/values/@0/value";
+  for (const string value : {"${parent}", "${child}", "${missing}", "${layout}",
+                             "${multi}", "${child", "${parent}/bad"}) {
+    ASSERT_TRUE(config.SetString(path, value));
+    EXPECT_FALSE(SettingGroupConfig::LoadGroups(&config, &groups)) << value;
+    EXPECT_TRUE(groups.empty());
+  }
 }
 
 TEST(SchemaSwitchesTest, RejectsBrokenVisibilityDependencies) {

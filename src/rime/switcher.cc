@@ -155,7 +155,7 @@ void Switcher::RefreshSettingsMenu(string group,
           RefreshSettingsMenu(group, {}, index);
           return;
         }
-        auto values = engine_->context()->setting_values(group);
+        auto values = engine_->context()->setting_choices(group);
         if (mode == SettingGroupConfig::kMultiple) {
           auto it = std::find(values.begin(), values.end(), value);
           if (it == values.end())

@@ -1180,13 +1180,13 @@ static const SettingGroupConfig* FindRuntimeSetting(
     auto* setting = SettingGroupConfig::Find(
         nullptr, group, &session->engine()->context()->setting_groups(),
         nullptr);
-    return setting && !setting->derived() ? setting : nullptr;
+    return setting && !setting->linked() ? setting : nullptr;
   }
   if (!safe_path::ValidRelativeName(schema_id) ||
       !safe_path::ValidRelativeName(group))
     return nullptr;
   Schema schema(schema_id);
-  return fallback->Load(schema.config(), group) && !fallback->derived()
+  return fallback->Load(schema.config(), group) && !fallback->linked()
              ? fallback
              : nullptr;
 }
@@ -1196,7 +1196,7 @@ static vector<string> ResolveSettingValues(const an<Session>& session,
                                            const char* group,
                                            const SettingGroupConfig& setting) {
   if (session)
-    return session->engine()->context()->setting_values(group);
+    return session->engine()->context()->setting_choices(group);
   auto component = Config::Require("user_config");
   the<Config> user(component ? component->Create("user") : nullptr);
   return setting.RestoreValues(user.get(), schema_id, group);

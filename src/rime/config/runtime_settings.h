@@ -49,15 +49,27 @@ struct SettingGroupConfig {
   string visible_group;
   vector<string> visible_values;
 
-  struct Branch {
-    string from;
-    string value;
+  // Keep the option IDs used by the UI and user.yaml distinct from resources.
+  struct Expression {
+    string reference;
+    string literal;
   };
+  map<string, Expression> expressions;
   string selector;
-  map<string, Branch> branches;
-  bool derived() const { return !selector.empty(); }
+  bool linked() const { return !selector.empty(); }
+  vector<SettingChoice> outputs;
+  string output_default;
+  const vector<SettingChoice>& PossibleValues() const {
+    return expressions.empty() ? options : outputs;
+  }
+  using Groups = map<string, SettingGroupConfig>;
   using Read = function<string(const string&)>;
-  RIME_DLL string Derive(const Read& read) const;
+  RIME_DLL static string Resolve(const Groups& groups,
+                                 const string& group,
+                                 const Read& read);
+
+ private:
+  bool Parse(Config* config, const string& group);
 };
 
 }  // namespace rime

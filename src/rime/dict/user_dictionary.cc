@@ -1177,7 +1177,7 @@ bool UserDictionaryComponent::ResolveConfig(Config* config,
     if (!setting || setting->mode != SettingGroupConfig::kSingle ||
         !setting->resource_type.empty())
       return false;
-    for (const auto& choice : setting->options)
+    for (const auto& choice : setting->PossibleValues())
       if (choice.value != "auto" && choice.value != "manual" &&
           choice.value != "off")
         return false;
@@ -1185,16 +1185,19 @@ bool UserDictionaryComponent::ResolveConfig(Config* config,
       if (!config->GetString(mode_path, &resolved.mode))
         return false;
     } else {
-      const auto& selected =
-          context ? context->setting_values(group) : setting->defaults;
-      if (selected.size() != 1)
-        return false;
-      resolved.mode = selected.front();
+      if (context) {
+        const auto& selected = context->setting_values(group);
+        if (selected.size() != 1)
+          return false;
+        resolved.mode = selected.front();
+      } else {
+        resolved.mode = setting->output_default;
+      }
     }
     // Synchronization collects schema-declared databases, including ones
     // which can be enabled through a runtime variable.
     if (include_inactive && !setting->fixed && resolved.mode == "off") {
-      for (const auto& choice : setting->options) {
+      for (const auto& choice : setting->PossibleValues()) {
         if (choice.value != "off") {
           resolved.mode = choice.value;
           break;

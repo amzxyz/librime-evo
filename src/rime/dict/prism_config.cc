@@ -50,8 +50,8 @@ bool PrismConfig::Load(Config* schema,
       if (!types || types->mode != SettingGroupConfig::kSingle ||
           types->resource_type != "prism")
         return false;
-      for (size_t i = 0; i < types->options.size(); ++i) {
-        const auto& choice = types->options[i];
+      for (size_t i = 0; i < types->PossibleValues().size(); ++i) {
+        const auto& choice = types->PossibleValues()[i];
         string resource = "$" + choice.value;
         if (!ResolvePrismReference(schema, dictionary, &resource)) {
           LOG(ERROR) << "invalid binding " << name_space << "/prism: " << name
@@ -63,7 +63,7 @@ bool PrismConfig::Load(Config* schema,
         }
         selections.push_back({resource, choice.value, choice.label});
       }
-      default_selection = types->defaults.front();
+      default_selection = types->output_default;
       name.clear();
     } else if (!ResolvePrismReference(schema, dictionary, &name)) {
       return false;

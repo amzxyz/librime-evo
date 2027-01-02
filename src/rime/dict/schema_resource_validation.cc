@@ -40,7 +40,7 @@ bool ValidateStringBinding(const Settings& settings,
       (setting_type && !setting.resource_type.empty() &&
        setting.resource_type != *setting_type))
     return false;
-  for (const auto& choice : setting.options) {
+  for (const auto& choice : setting.PossibleValues()) {
     if (!validate(setting.resource_type.empty() ? choice.value
                                                 : "$" + choice.value))
       return false;
@@ -57,7 +57,7 @@ bool ValidateMode(const Settings& settings,
   if (!setting || setting->mode != SettingGroupConfig::kSingle ||
       !setting->resource_type.empty())
     return false;
-  for (const auto& choice : setting->options)
+  for (const auto& choice : setting->PossibleValues())
     if (!allowed.count(choice.value))
       return false;
   return true;
@@ -94,7 +94,7 @@ bool ValidateTranslator(Config* config,
       if (setting->mode != SettingGroupConfig::kSingle ||
           setting->resource_type != "auxiliary")
         return false;
-      for (const auto& choice : setting->options) {
+      for (const auto& choice : setting->PossibleValues()) {
         string name = "$" + choice.value;
         if (!ResolveResourceReference(config, "auxiliary", &name))
           return false;

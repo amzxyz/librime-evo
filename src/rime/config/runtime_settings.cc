@@ -141,17 +141,34 @@ const SettingGroupConfig* SettingGroupConfig::Find(
 
 bool SettingGroupConfig::Load(Config* config, const string& group) {
   *this = SettingGroupConfig();
+  if (!Parse(config, group))
+    return false;
+  if (expressions.empty()) {
+    if (mode == kSingle)
+      output_default = defaults.front();
+    return true;
+  }
+  Groups groups;
+  if (!LoadGroups(config, &groups) || !groups.count(group))
+    return false;
+  *this = std::move(groups.at(group));
+  return true;
+}
+
+bool SettingGroupConfig::Parse(Config* config, const string& group) {
   if (!config || !ValidSymbol(group))
     return false;
   auto definition = config->GetMap("runtime_settings/" + group);
   if (!definition)
     return false;
-  if (definition->Get("derive")) {
-    map<string, SettingGroupConfig> groups;
-    if (!LoadGroups(config, &groups))
+  if (definition->Get("derive"))
+    return false;
+  if (auto select = definition->GetValue("select")) {
+    if (!ParseSettingReference(select->str(), &selector) ||
+        definition->HasKey("mode") || definition->HasKey("default") ||
+        definition->HasKey("fixed") || definition->HasKey("visible_if"))
       return false;
-    *this = groups.at(group);
-    return true;
+    fixed = true;
   }
   if (auto condition = definition->Get("visible_if")) {
     auto pair = As<ConfigMap>(condition);
@@ -175,9 +192,11 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
     }
   }
   auto kind = definition->GetValue("mode");
-  if (!kind)
+  if (!kind && !linked())
     return false;
-  if (kind->str() == "boolean")
+  if (!kind)
+    mode = kSingle;
+  else if (kind->str() == "boolean")
     mode = kBoolean;
   else if (kind->str() == "multiple")
     mode = kMultiple;
@@ -202,25 +221,61 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
     return true;
   };
   set<string> names;
-  auto add_choice = [&](const string& raw, const string& title) {
-    string value;
-    if (!parse_value(raw, &value) || !names.insert(value).second)
+  auto add_choice = [&](const string& raw, const string& title, string id) {
+    Expression expr;
+    if (raw.compare(0, 2, "${") == 0) {
+      auto end = raw.find('}');
+      if (mode != kSingle || end == string::npos ||
+          !ParseSettingReference(raw.substr(0, end + 1), &expr.reference))
+        return false;
+      expr.literal = raw.substr(end + 1);
+      if (!expr.literal.empty() &&
+          (resource_type.empty() || !ValidSymbol(expr.literal)))
+        return false;
+      if (id.empty())
+        id = expr.reference;
+    } else {
+      if (!parse_value(raw, &expr.literal))
+        return false;
+      if (id.empty())
+        id = expr.literal;
+    }
+    if (id.empty() || id.front() == '$' || !names.insert(id).second)
       return false;
-    options.push_back({value, title.empty() ? value : title});
+    if (linked() || !expr.reference.empty() || id != expr.literal) {
+      if (mode != kSingle)
+        return false;
+      expressions.emplace(id, std::move(expr));
+    }
+    options.push_back({id, title.empty() ? id : title});
     return true;
   };
   auto choices = definition->Get("values");
+  if (linked()) {
+    auto cases = As<ConfigMap>(choices);
+    if (!cases || cases->empty())
+      return false;
+    for (const auto& [id, item] : *cases) {
+      auto value = As<ConfigValue>(item);
+      if (!value || !ValidSymbol(id) || !add_choice(value->str(), "", id))
+        return false;
+    }
+    return true;
+  }
   if (auto values = As<ConfigList>(choices)) {
     for (const auto& item : *values) {
       auto entry = As<ConfigMap>(item);
       auto value = entry ? entry->GetValue("value") : nullptr;
       auto title = entry ? entry->GetValue("label") : nullptr;
-      if (!value || !add_choice(value->str(), title ? title->str() : string()))
+      auto id = entry ? entry->GetValue("id") : nullptr;
+      if (!value || (id && !ValidSymbol(id->str())) ||
+          !add_choice(value->str(), title ? title->str() : string(),
+                      id ? id->str() : string()))
         return false;
     }
   } else if (mode == kBoolean && !choices) {
-    add_choice("false", "");
-    add_choice("true", "");
+    add_choice("false", "", "");
+    add_choice("true", "", "");
   } else {
     return false;
   }
@@ -234,8 +289,16 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
     auto append = [&](const an<ConfigItem>& node) {
       auto scalar = As<ConfigValue>(node);
       string value;
-      if (!scalar || !parse_value(scalar->str(), &value))
+      if (!scalar)
         return false;
+      if (expressions.count(scalar->str()))
+        value = scalar->str();
+      else if (ParseSettingReference(scalar->str(), &value)) {
+        if (!expressions.count(value))
+          return false;
+      } else if (!parse_value(scalar->str(), &value)) {
+        return false;
+      }
       values.push_back(std::move(value));
       return true;
     };
@@ -273,7 +336,7 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
 
 bool SettingGroupConfig::Visible(const map<string, SettingGroupConfig>& groups,
                                  const Selected& selected) const {
-  if (derived())
+  if (linked())
     return false;
   auto* current = this;
   for (size_t depth = 0; !current->visible_group.empty(); ++depth) {
@@ -289,118 +352,122 @@ bool SettingGroupConfig::Visible(const map<string, SettingGroupConfig>& groups,
   return true;
 }
 
-string SettingGroupConfig::Derive(const Read& read) const {
-  const auto& branch = branches.at(read(selector));
-  return branch.from.empty() ? branch.value : read(branch.from) + branch.value;
+// Only validated groups reach this path. Follow the selected branch, never
+// interpreting the resulting resource name as another setting.
+string SettingGroupConfig::Resolve(const Groups& groups,
+                                   const string& group,
+                                   const Read& read) {
+  const auto& setting = groups.at(group);
+  string id = read(setting.linked() ? setting.selector : group);
+  auto it = setting.expressions.find(id);
+  if (it == setting.expressions.end())
+    return id;
+  const auto& expr = it->second;
+  if (expr.reference.empty())
+    return expr.literal;
+  return Resolve(groups, expr.reference, read) + expr.literal;
 }
 
-// Enumerate every possible result at deployment so resource validation sees
-// all tables, including those not selected by default. Only leaf settings can
-// be inputs, keeping evaluation independent of declaration order.
-static bool LoadDerived(const an<ConfigMap>& definition,
-                        const map<string, SettingGroupConfig>& groups,
-                        SettingGroupConfig* out) {
-  auto rules = As<ConfigMap>(definition->Get("derive"));
-  if (!rules || rules->empty() || std::next(rules->begin()) != rules->end())
-    return false;
-  out->fixed = true;
-  out->selector = rules->begin()->first;
-  auto cases = As<ConfigMap>(rules->begin()->second);
-  auto input = groups.find(out->selector);
-  if (!cases || input == groups.end() || input->second.derived() ||
-      input->second.mode == SettingGroupConfig::kMultiple ||
-      size_t(std::distance(cases->begin(), cases->end())) !=
-          input->second.options.size())
-    return false;
-  if (auto type = definition->GetValue("type")) {
-    out->resource_type = type->str();
-    if (out->resource_type != "auxiliary" && out->resource_type != "prism" &&
-        out->resource_type != "dictionary")
-      return false;
-  }
-  auto add = [&](const string& value) {
-    if (!out->Contains(value))
-      out->options.push_back({value, value});
-  };
-  for (const auto& option : input->second.options) {
-    auto& branch = out->branches[option.value];
-    if (auto literal = cases->GetValue(option.value)) {
-      if (out->resource_type.empty()) {
-        branch.value = literal->str();
-        if (!ValidId(branch.value) || branch.value.front() == '$')
-          return false;
-      } else if (!ParseResourceSymbol(literal->str(), &branch.value)) {
-        return false;
-      }
-      add(branch.value);
-      continue;
-    }
-    auto rule = As<ConfigMap>(cases->Get(option.value));
-    auto from = rule ? rule->GetValue("from") : nullptr;
-    auto source = from ? groups.find(from->str()) : groups.end();
-    if (source == groups.end() || source->second.derived() ||
-        source->second.mode == SettingGroupConfig::kMultiple ||
-        source->second.resource_type != out->resource_type)
-      return false;
-    branch.from = source->first;
-    if (auto suffix = rule->GetValue("suffix"))
-      branch.value = suffix->str();
-    for (const auto& choice : source->second.options) {
-      auto value = choice.value + branch.value;
-      if (out->resource_type.empty() ? !ValidId(value) : !ValidSymbol(value))
-        return false;
-      add(value);
-    }
-  }
-  out->defaults = {out->Derive(
-      [&](const string& id) { return groups.at(id).defaults.front(); })};
-  return true;
-}
-
-bool SettingGroupConfig::LoadGroups(Config* config,
-                                    map<string, SettingGroupConfig>* groups) {
-  if (!config || !groups)
+bool SettingGroupConfig::LoadGroups(Config* config, Groups* groups) {
+  if (!groups)
     return false;
   groups->clear();
+  if (!config)
+    return false;
   if (config->IsNull("runtime_settings"))
     return true;
   auto definitions = config->GetMap("runtime_settings");
   if (!definitions)
     return false;
-  map<string, SettingGroupConfig> loaded;
+  Groups loaded;
   for (const auto& entry : *definitions) {
-    auto definition = As<ConfigMap>(entry.second);
-    if (definition && definition->Get("derive"))
-      continue;
-    SettingGroupConfig setting;
-    if (!setting.Load(config, entry.first)) {
+    if (!loaded[entry.first].Parse(config, entry.first)) {
       LOG(ERROR) << "invalid runtime setting: " << entry.first;
       return false;
     }
-    loaded.emplace(entry.first, std::move(setting));
   }
-  for (const auto& [name, setting] : loaded) {
+  for (auto& [name, setting] : loaded) {
+    if (setting.linked()) {
+      auto parent = loaded.find(setting.selector);
+      if (parent == loaded.end() || parent->second.linked() ||
+          parent->second.mode == kMultiple ||
+          parent->second.options.size() != setting.options.size())
+        return false;
+      for (const auto& choice : parent->second.options)
+        if (!setting.Contains(choice.value))
+          return false;
+      setting.defaults = parent->second.defaults;
+    }
     auto parent = loaded.find(setting.visible_group);
     for (const auto& value : setting.visible_values) {
-      if (parent == loaded.end() || !parent->second.Contains(value))
+      if (parent == loaded.end() || parent->second.linked() ||
+          !parent->second.Contains(value))
         return false;
     }
-    if (!setting.Visible(loaded,
-                         [](const auto&, const auto&) { return true; })) {
-      LOG(ERROR) << "invalid or cyclic visible_if for " << name;
+    if (!setting.linked() &&
+        !setting.Visible(loaded, [](const auto&, const auto&) { return true; }))
       return false;
-    }
   }
-  for (const auto& [name, item] : *definitions) {
-    if (loaded.count(name))
-      continue;
-    SettingGroupConfig setting;
-    if (!ValidSymbol(name) ||
-        !LoadDerived(As<ConfigMap>(item), loaded, &setting)) {
-      LOG(ERROR) << "invalid derived runtime setting: " << name;
+
+  // Validate even inactive branches and collect all possible resources once.
+  // A zero depth marks an unfinished node, so back edges fail before
+  // evaluation.
+  map<string, size_t> depths;
+  constexpr size_t kMaxDepth = 64;
+  function<bool(const string&, size_t)> visit = [&](const string& name,
+                                                    size_t level) {
+    if (level > kMaxDepth)
+      return false;
+    auto [it, fresh] = depths.emplace(name, 0);
+    if (!fresh)
+      return it->second != 0;
+    auto& setting = loaded.at(name);
+    size_t depth = 1;
+    set<string> seen;
+    auto add = [&](const string& value) {
+      if (seen.insert(value).second)
+        setting.outputs.push_back({value, value});
+    };
+    if (!setting.expressions.empty()) {
+      for (const auto& option : setting.options) {
+        auto branch = setting.expressions.find(option.value);
+        if (branch == setting.expressions.end()) {
+          add(option.value);
+          continue;
+        }
+        const auto& expr = branch->second;
+        if (expr.reference.empty()) {
+          add(expr.literal);
+          continue;
+        }
+        auto source = loaded.find(expr.reference);
+        if (source == loaded.end() || source->second.mode == kMultiple ||
+            source->second.resource_type != setting.resource_type ||
+            !visit(expr.reference, level + 1))
+          return false;
+        depth = std::max(depth, depths.at(expr.reference) + 1);
+        if (depth > kMaxDepth)
+          return false;
+        for (const auto& choice : source->second.PossibleValues()) {
+          add(choice.value + expr.literal);
+          // Bound combinatorial growth when many branches append suffixes.
+          if (seen.size() > 4096)
+            return false;
+        }
+      }
+    }
+    it->second = depth;
+    return true;
+  };
+  for (auto& [name, setting] : loaded) {
+    if (!visit(name, 1)) {
+      LOG(ERROR) << "invalid or cyclic runtime reference: " << name;
       return false;
     }
-    loaded.emplace(name, std::move(setting));
+    if (setting.mode == kSingle)
+      setting.output_default = Resolve(loaded, name, [&](const string& id) {
+        return loaded.at(id).defaults.front();
+      });
   }
   *groups = std::move(loaded);
   return true;

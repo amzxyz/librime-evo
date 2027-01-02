@@ -386,17 +386,21 @@ static void RestoreRuntimeSettings(Config* config,
   if (!SettingGroupConfig::LoadGroups(config, &groups))
     return;
   context->SetSettingGroups(std::move(groups));
-  for (const auto& [group, setting] : context->setting_groups()) {
-    if (!setting.derived())
+  const auto& settings = context->setting_groups();
+  for (const auto& [group, setting] : settings) {
+    if (!setting.linked())
       context->SetSettingValues(group,
                                 setting.RestoreValues(user, schema_id, group));
   }
   auto read = [&](const string& id) {
-    return context->setting_values(id).front();
+    return context->setting_choices(id).front();
   };
-  for (const auto& [group, setting] : context->setting_groups()) {
-    if (setting.derived())
-      context->SetSettingValues(group, {setting.Derive(read)});
+  for (const auto& [group, setting] : settings) {
+    if (!setting.expressions.empty()) {
+      auto result = SettingGroupConfig::Resolve(settings, group, read);
+      context->SetSettingValues(group, {result},
+                                context->setting_choices(group));
+    }
   }
 }
 
@@ -1437,20 +1441,27 @@ bool ConcreteEngine::SelectConfiguredSetting(const string& group,
     return true;
   };
   try {
-    if (context_->setting_values(group) == values)
+    if (context_->setting_choices(group) == values)
       return save();
-    proposed[group] = {values, found->second.MakeConfigItem(values, true)};
     auto read = [&](const string& id) {
-      if (id == group)
-        return values.front();
-      return context_->setting_values(id).front();
+      return id == group ? values.front()
+                         : context_->setting_choices(id).front();
     };
     for (const auto& [id, setting] : groups) {
-      if (!setting.derived())
+      if (setting.expressions.empty()) {
+        if (id == group)
+          proposed[id] = {values, setting.MakeConfigItem(values, true), {}};
         continue;
-      vector<string> result{setting.Derive(read)};
-      if (result != context_->setting_values(id))
-        proposed[id] = {result, setting.MakeConfigItem(result, true)};
+      }
+      vector<string> result{SettingGroupConfig::Resolve(groups, id, read)};
+      if (id != group && result == context_->setting_values(id))
+        continue;
+      auto& selection = proposed[id];
+      selection.values = result;
+      selection.item = setting.MakeConfigItem(result, true);
+      if (!setting.linked())
+        selection.choices =
+            id == group ? values : context_->setting_choices(id);
     }
     for (const auto& entry : translators_) {
       for (const auto& [id, selection] : proposed) {

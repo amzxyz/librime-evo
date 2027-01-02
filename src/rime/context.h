@@ -105,21 +105,31 @@ class RIME_DLL Context {
   struct SettingSelection {
     vector<string> values;
     an<ConfigItem> item;
+    // Present only when the selected option itself references another setting.
+    vector<string> choices;
   };
   const vector<string>& setting_values(const string& group) const {
     static const vector<string> empty;
     auto found = settings_.find(group);
     return found == settings_.end() ? empty : found->second.values;
   }
+  const vector<string>& setting_choices(const string& group) const {
+    auto found = settings_.find(group);
+    if (found != settings_.end() && !found->second.choices.empty())
+      return found->second.choices;
+    return setting_values(group);
+  }
   an<ConfigItem> setting_item(const string& group) const;
   bool setting_selected(const string& group, const string& value) const {
-    for (const auto& selected : setting_values(group)) {
+    for (const auto& selected : setting_choices(group)) {
       if (selected == value)
         return true;
     }
     return false;
   }
-  void SetSettingValues(const string& group, vector<string> values);
+  void SetSettingValues(const string& group,
+                        vector<string> values,
+                        vector<string> choices = {});
   void SwapSettingSelection(const string& group, SettingSelection& selection);
   void ClearSettings() {
     settings_.clear();
