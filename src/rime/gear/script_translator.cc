@@ -632,8 +632,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
           // Keep it available without displacing a Chinese reading.
           const bool weak_english =
               head && HasAdjacentShortEnglishWords(*first, input);
+          // A capital can belong to an AUX code (niR) rather than mark a
+          // language switch (ni + R). Only an exact reading that needs AUX
+          // can preempt that inferred split. Keep the split as an alternative.
+          const bool marked_auxiliary =
+              uppercase && first->explicit_english() && use_direct_char_aux &&
+              full_coverage && !full_spelling &&
+              result->syllable_graph().has_auxiliary &&
+              !IsCorrectionCandidate(head) &&
+              result->HasUncorrectedFullSpelling(*phrase, true);
           auto filtered = candidates;
-          if (filtered && !weak_english) {
+          if (filtered && !weak_english && !marked_auxiliary) {
             filtered = New<ChineseSentenceFilter>(
                 candidates, result, CompositionEvidence(*first, input), *poet_);
           }
@@ -662,13 +671,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
                   head ? std::max(initial_quality_, head->quality())
                        : initial_quality_);
             }
-            if (sentences.size() == 1) {
+            if (sentences.size() == 1 && !marked_auxiliary) {
               candidates = InsertEnglishCandidate(
                   std::move(filtered), first,
                   prefer_english ||
                       !(keep_chinese || full_auxiliary || weak_english));
             } else {
               auto marked = New<FifoTranslation>();
+              if (marked_auxiliary) {
+                marked->Append(head);
+                filtered->Next();
+              }
               for (const auto& sentence : sentences)
                 marked->Append(sentence);
               candidates = New<DistinctTranslation>(marked + filtered);

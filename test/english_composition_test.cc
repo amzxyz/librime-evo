@@ -928,6 +928,39 @@ TEST_F(RimeEnglishCompositionTest, DirectAuxiliaryPrecedesShortEnglishWord) {
   EXPECT_EQ("english", candidates.front()->type());
 }
 
+TEST_F(RimeEnglishCompositionTest, UppercaseAuxiliaryKeepsEnglishAlternatives) {
+  std::ofstream("composition_latin.dict.yaml", std::ios::app)
+      << "R\tr\t100\nRE\tre\t100\n";
+  std::ofstream("composition_aux.yaml") << "你\tR\n你\tRE\n好\tN\n";
+  auto config = ReadConfig();
+  ASSERT_NO_FATAL_FAILURE(ConfigureWordSources(config.get()));
+  ASSERT_TRUE(DictCompiler::CompileAuxiliary(
+      path{"composition_mixed_test.schema.yaml"}));
+  ASSERT_TRUE(config->SetString("translator/aux", "composition_aux"));
+  ASSERT_TRUE(config->SetString("translator/direct_aux_mode", "char"));
+  the<Engine> engine(Engine::Create());
+  engine->ApplySchema(new Schema("composition_mixed_test", config.release()));
+  engine->context()->set_option("english", true);
+
+  for (const string suffix : {"R", "RE"}) {
+    SCOPED_TRACE(suffix);
+    auto candidates = Query(*engine, "ni" + suffix);
+    ASSERT_GE(candidates.size(), 2);
+    EXPECT_EQ("你", candidates.front()->text());
+    EXPECT_EQ(2 + suffix.size(), candidates.front()->end());
+    EXPECT_TRUE(Contains(candidates, "你" + suffix));
+    EXPECT_EQ(1, std::count_if(candidates.begin(), candidates.end(),
+                               [](const auto& c) { return c->text() == "你"; }));
+  }
+  auto sentence = Query(*engine, "niRhkN");
+  ASSERT_FALSE(sentence.empty());
+  EXPECT_EQ("你好", sentence.front()->text());
+  // The same English word still wins when it is not an AUX code for 我.
+  auto mixed = Query(*engine, "woR");
+  ASSERT_FALSE(mixed.empty());
+  EXPECT_EQ("我R", mixed.front()->text());
+}
+
 TEST_F(RimeEnglishCompositionTest, SharesLearnedCodesAcrossKeyLayouts) {
   ASSERT_NO_FATAL_FAILURE(CompileLetterCodes());
   auto config = ReadConfig();
