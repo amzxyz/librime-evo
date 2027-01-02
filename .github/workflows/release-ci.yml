@@ -26,6 +26,10 @@ jobs:
   release:
     if: ${{ github.ref_type == 'tag' || (github.repository == 'amzxyz/librime-evo' && github.ref == 'refs/heads/main') }}
     needs: [macos, windows]
+    # Builds can finish out of order. Serialize only the publication step.
+    concurrency:
+      group: evo-release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,20 +58,46 @@ jobs:
           path: artifact
           merge-multiple: true
 
-      - name: Remove previous nightly release
+      - name: Check main and the SDK archives before replacing latest
+        id: nightly
         if: ${{ github.ref_type == 'branch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping superseded nightly $GITHUB_SHA (main is $head)"
+            exit 0
+          fi
+          for sdk in Windows-msvc-x64.7z Windows-msvc-x86.7z macOS-universal.tar.bz2; do
+            for prefix in rime rime-deps; do
+              file="artifact/$prefix-${GITHUB_SHA:0:7}-$sdk"
+              [[ -s "$file" ]] || { echo "::error::Missing SDK archive $file"; exit 1; }
+            done
+          done
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Remove previous nightly release
+        if: steps.nightly.outputs.publish == 'true'
         continue-on-error: true
         run: |
           gh release delete --yes --cleanup-tag latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Pin the tag even if main moves between the check and release creation.
+      - name: Tag the exact SDK commit
+        if: steps.nightly.outputs.publish == 'true'
+        run: git push origin "$GITHUB_SHA:refs/tags/latest"
+
       - name: Create Nightly release
-        if: ${{ github.ref_type == 'branch' }}
+        if: steps.nightly.outputs.publish == 'true'
         uses: softprops/action-gh-release@v3
         with:
           name: "Nightly Build"
           tag_name: latest
+          target_commitish: main
           prerelease: true
           files: |
             artifact/*
