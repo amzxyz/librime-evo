@@ -67,7 +67,9 @@ translator:
 
 `boolean` 用 YAML 布尔值，`single` 取一个值，`multiple` 取值列表。选择顺序为有效 `fixed`、合法用户选择、`default`。可在个人补丁写 `runtime_settings/input_method/fixed: $compact`。固定值暂停用户切换，解除固定后可恢复保存的选择。变量名由方案定义，值用稳定 ID，显示名只用于 UI。部署检查每个可选资源及兼容组合，运行时切换保留原码和已确认部分。
 
-子设置可声明 `visible_if: {direct_aux_mode: char}`，例如将布尔项 `enable_aux_yield` 绑定到主翻译器的 `enable_aux_yield: ${enable_aux_yield}`。条件键必须是父设置 ID。单选和布尔比较取值，多选检查包含关系。父项隐藏会连带隐藏子项，切换后重新调用 `get_settings`。隐藏保留原选择，生效条件由组件另行检查。
+子设置可声明 `visible_if: {aux_input: [aux_direct, aux_indirect]}`，父设置命中任一值时显示。父项隐藏会连带隐藏子项，切换后重新调用 `get_settings`。隐藏保留原选择，生效条件由组件另行检查。
+
+一个选项要同时切换辅助表、逐字或词组模式、英文 Prism 时，在 `runtime_settings` 用 `derive` 声明只读派生项，保持一个脚本翻译器。分支须覆盖父项的所有值，可写常量或 `{from: aux_types, suffix: _indirect}`。来源限普通单选或布尔项。反引号原表可独立绑定 `auxiliary_suffix/aux`。各脚本翻译器从自身命名空间读取 `enable_aux_yield`。完整示例见 `docs/deployment.zh-CN.md`。
 
 普通 `switches` 使用 `get_option`、`set_option`、`select_switch`。有 `reset` 时初始化用它，无 `reset` 的主动选择按方案保存。`set_option` 是会话内改变。`runtime_settings` 使用 `get_settings`、`get_setting`、`select_setting`。具体绑定和刷新契约见 `docs/frontend-api.zh-CN.md`。
 

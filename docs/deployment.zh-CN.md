@@ -195,26 +195,52 @@ patch:
 
 变量支持 boolean、single、multiple。分组使用映射，值域使用 value/label 列表并保留声明顺序。type 声明资源类型，不改变选项字段名。有效值优先级为 fixed、user.yaml 中合法的用户选择、default。fixed 禁止运行时修改，但不删除已经保存的用户选择。接口 get_settings/get_setting/select_setting 用于枚举和修改变量；get_setting_info 返回显示名称及 fixed 状态。普通 switches 和 option 不受影响。
 
-运行时设置可用 `visible_if` 声明一个父设置及其选中值。单选、布尔值按相等判断，多选按是否包含判断。资源选项沿用 `$name`。上级隐藏时下级也隐藏，部署时拒绝无效引用和循环依赖。前端修改选项后应重新调用 `get_settings` 枚举该方案。隐藏只影响枚举和状态面板，不删除用户选择，实际生效条件由组件负责。
+运行时设置可用 `visible_if` 指定一个父设置。条件可以是单值或列表，列表中任意一项命中即可显示。多选父项检查包含关系。上级隐藏时下级也隐藏，部署时拒绝无效引用和循环依赖。修改后前端重新调用 `get_settings` 枚举。隐藏保留用户选择，实际生效条件由组件负责。
+
+`derive` 把一个单选或布尔设置的每个值映射为常量，或从同类型的普通单选设置读取值并追加可选的 `suffix`。分支键用选项 ID，资源 ID 去掉前导 `$`。派生项不能依赖其他派生项，不出现在设置列表中，也不单独写入 user.yaml。部署会校验所有可选资源。运行时一起准备受影响的资源，准备失败则保留原选择。
+
+下面的例子要求 `build` 已声明 `$demo` 和 `$demo_indirect` 两张表。反引号筛选用 `auxiliary_suffix/aux` 指定原表，省略时跟随翻译器的 `aux`。
 
 ```yaml
 runtime_settings:
-  direct_aux_mode:
+  aux_input:
     mode: single
     default: off
-    values: [{value: off}, {value: char}, {value: word}]
+    values: [{value: direct}, {value: indirect}, {value: off}]
+  aux_types:
+    type: auxiliary
+    mode: single
+    values: [{value: $demo}]
+    visible_if: {aux_input: [direct, indirect]}
+  direct_aux_mode:
+    mode: single
+    values: [{value: char}, {value: word}]
+    visible_if: {aux_input: direct}
+  aux_mode:
+    derive:
+      aux_input: {direct: {from: direct_aux_mode}, indirect: char, off: off}
+  aux_table:
+    type: auxiliary
+    derive:
+      aux_input:
+        direct: {from: aux_types}
+        indirect: {from: aux_types, suffix: _indirect}
+        off: {from: aux_types}
   enable_aux_yield:
     label: 出简让全
     mode: boolean
-    visible_if: {direct_aux_mode: char}
+    visible_if: {aux_input: [direct, indirect]}
     default: false
 
 translator:
-  direct_aux_mode: ${direct_aux_mode}
+  aux: ${aux_table}
+  auxiliary_suffix:
+    aux: ${aux_types}
+  direct_aux_mode: ${aux_mode}
   enable_aux_yield: ${enable_aux_yield}
 ```
 
-主翻译器的「出简让全」默认关闭。逐字辅模式下，末尾追加一个辅助码字母，若新旧首选文字相同，且新列表前两项都是覆盖完整输入的不同字词，则交换这两项。按新列表确定次选，不调整组句、预测和前缀候选，也不写入手排记录。
+每个脚本翻译器从自己的命名空间读取「出简让全」，默认关闭。逐字辅模式下，末尾追加一个辅助码字母，若新旧首选文字相同，且新列表前两项都是覆盖完整输入的不同字词，则交换这两项。按新列表确定次选，不调整组句、预测和前缀候选，也不写入手排记录。
 
 模糊音变量是普通多选值域。仅在使用它的翻译器中声明 `fuzzy: ${fuzzy_types}`；编译时从转写规则自动提取条件 ID，运行时按当前 Prism 应用选择掩码。直接辅助模式可通过 `direct_aux_mode: ${direct_aux_mode}` 引用单选变量，允许 off、char、word 三个值。未引用变量的普通静态设置保持原行为。
 

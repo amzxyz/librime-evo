@@ -487,7 +487,7 @@ TEST_F(RimeAuxiliaryLookupTest, DirectAuxKeepsPhraseOnlyReading) {
   EXPECT_EQ(Position(explicit_tone, "收拾"), explicit_tone.size());
 }
 
-TEST_F(RimeAuxiliaryLookupTest, YieldOnlyRepeatedDirectCharAuxHead) {
+TEST_F(RimeAuxiliaryLookupTest, YieldOnlyRepeatedCharAuxHead) {
   the<Config> user(Config::Require("user_config")->Create("user"));
   const string id = "aux_yield_test";
   ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
@@ -498,11 +498,22 @@ TEST_F(RimeAuxiliaryLookupTest, YieldOnlyRepeatedDirectCharAuxHead) {
   translators: [script_translator@custom]
   filters: [uniquifier]
 speller:
-  alphabet: abcdefghijklmnopqrstuvwxyz
+  alphabet: abcdefghijklmnopqrstuvwxyz/
+  initials: abcdefghijklmnopqrstuvwxyz
+indirect_rules:
+  - "aux|^f[kl]$|/f|"
+  - "aux|^f[kl]$|/fk|display"
 runtime_settings:
   input:
     mode: single
     values: [{value: direct}, {value: indirect}, {value: disabled}]
+  aux_table:
+    type: auxiliary
+    derive:
+      input:
+        direct: $aux_path_test
+        indirect: $aux_path_other
+        disabled: $aux_path_test
   effective_mode:
     derive:
       input:
@@ -512,7 +523,7 @@ runtime_settings:
   direct_aux_mode:
     mode: single
     default: char
-    values: [{value: char}, {value: word}, {value: off}]
+    values: [{value: char}, {value: word}]
   enable_aux_yield:
     mode: boolean
     visible_if: {input: [direct, indirect]}
@@ -520,7 +531,7 @@ custom:
   dictionary: aux_path_test
   prism: zrm
   user_dict_mode: off
-  aux: aux_path_test
+  aux: ${aux_table}
   direct_aux_mode: ${effective_mode}
   enable_aux_yield: ${enable_aux_yield}
   enable_completion: false
@@ -529,6 +540,11 @@ custom:
   ASSERT_TRUE(settings.LoadFromStream(yaml));
   for (const string key : {"engine", "speller", "runtime_settings", "custom"})
     ASSERT_TRUE(config->SetItem(key, settings.GetItem(key)));
+  ASSERT_TRUE(config->SetItem("build/$aux_path_test_aux/aux/$aux_path_other",
+                              settings.GetItem("indirect_rules")));
+  ASSERT_TRUE(config->SaveToFile(path{"aux_path_test.schema.yaml"}));
+  ASSERT_TRUE(
+      DictCompiler::CompileAuxiliary(path{"aux_path_test.schema.yaml"}));
   the<Engine> engine(Engine::Create());
   engine->ApplySchema(new Schema(id, config.release()));
   auto* ctx = engine->context();
@@ -569,10 +585,14 @@ custom:
   ASSERT_TRUE(engine->SelectSetting("input", {"indirect"}));
   EXPECT_EQ("word", ctx->setting_values("direct_aux_mode").front());
   EXPECT_EQ("char", ctx->setting_values("effective_mode").front());
-  ctx->PopInput(1);
+  ctx->Clear();
+  ctx->set_input("ubui/f");
   EXPECT_EQ("收拾", at(0));
-  ctx->PushInput('f');
+  ctx->PushInput('k');
   EXPECT_EQ("收势", at(0));
+  EXPECT_EQ("收拾", at(1));
+  ctx->Clear();
+  ctx->set_input("ubuif");
   ASSERT_TRUE(engine->SelectSetting("input", {"disabled"}));
   EXPECT_EQ("off", ctx->setting_values("effective_mode").front());
   ASSERT_TRUE(engine->SelectSetting("input", {"direct"}));
