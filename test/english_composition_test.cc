@@ -949,8 +949,9 @@ TEST_F(RimeEnglishCompositionTest, UppercaseAuxiliaryKeepsEnglishAlternatives) {
     EXPECT_EQ("你", candidates.front()->text());
     EXPECT_EQ(2 + suffix.size(), candidates.front()->end());
     EXPECT_TRUE(Contains(candidates, "你" + suffix));
-    EXPECT_EQ(1, std::count_if(candidates.begin(), candidates.end(),
-                               [](const auto& c) { return c->text() == "你"; }));
+    EXPECT_EQ(1,
+              std::count_if(candidates.begin(), candidates.end(),
+                            [](const auto& c) { return c->text() == "你"; }));
   }
   auto sentence = Query(*engine, "niRhkN");
   ASSERT_FALSE(sentence.empty());
