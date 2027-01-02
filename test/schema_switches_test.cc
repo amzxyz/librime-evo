@@ -208,6 +208,64 @@ runtime_settings:
   }
 }
 
+TEST(SchemaSwitchesTest, RenamedSelectionPreservesIdsAndFixedPatches) {
+  Config config;
+  std::istringstream yaml(R"(
+runtime_settings:
+  aux_mode:
+    mode: single
+    type: auxiliary
+    migrate_from: aux_input
+    default: off
+    values:
+      - {id: aux_direct, value: "${base}"}
+      - {id: aux_indirect, value: "${base}_indirect"}
+      - {id: off, value: "${base}"}
+  base: {mode: single, type: auxiliary, values: [{value: $demo}]}
+  direct_aux_mode: {fixed: word}
+  aux_scope:
+    mode: single
+    migrate_from: direct_aux_mode
+    values: [{value: char}, {value: word}]
+)");
+  ASSERT_TRUE(config.LoadFromStream(yaml));
+  SettingGroupConfig::Groups groups;
+  ASSERT_TRUE(SettingGroupConfig::LoadGroups(&config, &groups));
+  EXPECT_FALSE(groups.count("aux_input"));
+  EXPECT_FALSE(groups.count("direct_aux_mode"));
+  const auto& mode = groups.at("aux_mode");
+  const auto& scope = groups.at("aux_scope");
+  ASSERT_TRUE(scope.fixed);
+  const string id = "nested_migration_test";
+  const string root = "var/type_groups/" + id + "/";
+  the<Config> user(Config::Require("user_config")->Create("user"));
+  ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
+  ASSERT_TRUE(user->SetString(root + "aux_input", "aux_indirect"));
+  ASSERT_TRUE(user->SetString(root + "direct_aux_mode", "char"));
+  EXPECT_EQ(vector<string>{"aux_indirect"},
+            mode.RestoreValues(user.get(), id, "aux_mode"));
+  EXPECT_EQ(vector<string>{"word"},
+            scope.RestoreValues(user.get(), id, "aux_scope"));
+  EXPECT_TRUE(user->IsNull(root + "aux_input"));
+  EXPECT_TRUE(user->IsNull(root + "direct_aux_mode"));
+  string saved;
+  ASSERT_TRUE(user->GetString(root + "aux_scope", &saved));
+  EXPECT_EQ("char", saved);
+  ASSERT_TRUE(user->SetString(root + "aux_input", "aux_direct"));
+  EXPECT_EQ(vector<string>{"aux_indirect"},
+            mode.RestoreValues(user.get(), id, "aux_mode"));
+  EXPECT_TRUE(user->IsNull(root + "aux_input"));
+  ASSERT_TRUE(user->SetItem("var/type_groups/" + id, nullptr));
+  EXPECT_TRUE(user->Save());
+
+  Config unsaved;
+  ASSERT_TRUE(unsaved.SetString(root + "aux_input", "aux_direct"));
+  EXPECT_EQ(vector<string>{"aux_direct"},
+            mode.RestoreValues(&unsaved, id, "aux_mode"));
+  EXPECT_FALSE(unsaved.IsNull(root + "aux_input"));
+  EXPECT_TRUE(unsaved.IsNull(root + "aux_mode"));
+}
+
 TEST(SchemaSwitchesTest, RejectsBrokenVisibilityDependencies) {
   Config config;
   std::istringstream yaml(R"(

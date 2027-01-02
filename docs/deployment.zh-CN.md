@@ -195,6 +195,8 @@ patch:
 
 变量支持 boolean、single、multiple。分组使用映射，值域使用 value/label 列表并保留声明顺序。type 声明资源类型，不改变选项字段名。有效值优先级为 fixed、user.yaml 中合法的用户选择、default。fixed 禁止运行时修改，但不删除已经保存的用户选择。接口 get_settings/get_setting/select_setting 用于枚举和修改变量；get_setting_info 返回显示名称及 fixed 状态。普通 switches 和 option 不受影响。
 
+单选设置改名时可指定 `migrate_from: 旧名称`。首次恢复时只迁移同一方案中仍有效的选项 ID，已有合法新值优先。旧名称下的 `fixed` 和 `default` 补丁仍可用于部署，原始 custom 文件保持不变。
+
 运行时设置可用 `visible_if` 指定一个父设置。条件可以是单值或列表，列表中任意一项命中即可显示。多选父项检查包含关系。上级隐藏时下级也隐藏，部署时拒绝无效引用和循环依赖。修改后前端重新调用 `get_settings` 枚举。隐藏保留用户选择，实际生效条件由组件负责。
 
 单选项的 `value` 可以引用另一个设置，内核沿选中的 `${变量}` 逐层解析。资源引用可以追加名称后缀，例如 `${aux_types}_indirect`。用 `id` 区分同源选项，默认值、可见条件、前端接口和 user.yaml 都使用选项 ID。省略 ID 时，引用选项以被引用的变量名作为 ID。部署会检查未选分支，拒绝循环、缺失引用、多选来源和资源类型不匹配。
@@ -205,7 +207,7 @@ patch:
 
 ```yaml
 runtime_settings:
-  aux_input:
+  aux_mode:
     label: 辅助方式
     type: auxiliary
     mode: single
@@ -218,30 +220,30 @@ runtime_settings:
     type: auxiliary
     mode: single
     values: [{value: $demo}]
-    visible_if: {aux_input: [direct, indirect]}
-  direct_aux_mode:
+    visible_if: {aux_mode: [direct, indirect]}
+  aux_scope:
     mode: single
     values: [{value: char}, {value: word}]
-    visible_if: {aux_input: direct}
-  aux_scope:
-    select: ${aux_input}
-    values: {direct: "${direct_aux_mode}", indirect: char, off: off}
+    visible_if: {aux_mode: direct}
+  effective_aux_scope:
+    select: ${aux_mode}
+    values: {direct: "${aux_scope}", indirect: char, off: off}
   enable_aux_yield:
     label: 出简让全
     mode: boolean
-    visible_if: {aux_input: [direct, indirect]}
+    visible_if: {aux_mode: [direct, indirect]}
     default: false
 
 translator:
-  aux: ${aux_input}
+  aux: ${aux_mode}
   auxiliary_suffix:
     aux: ${aux_types}
-  direct_aux_mode: ${aux_scope}
+  direct_aux_mode: ${effective_aux_scope}
   enable_aux_yield: ${enable_aux_yield}
 ```
 
 每个脚本翻译器从自己的命名空间读取「出简让全」，默认关闭。逐字辅模式下，末尾追加一个辅助码字母，若新旧首选文字相同，且新列表前两项都是覆盖完整输入的不同字词，则交换这两项。按新列表确定次选，不调整组句、预测和前缀候选，也不写入手排记录。
 
-模糊音变量是普通多选值域。仅在使用它的翻译器中声明 `fuzzy: ${fuzzy_types}`；编译时从转写规则自动提取条件 ID，运行时按当前 Prism 应用选择掩码。直接辅助模式可通过 `direct_aux_mode: ${direct_aux_mode}` 引用单选变量，允许 off、char、word 三个值。未引用变量的普通静态设置保持原行为。
+模糊音变量是普通多选值域。仅在使用它的翻译器中声明 `fuzzy: ${fuzzy_types}`；编译时从转写规则自动提取条件 ID，运行时按当前 Prism 应用选择掩码。直接辅助模式可通过 `direct_aux_mode: ${aux_scope}` 引用单选变量，允许 off、char、word 三个值。未引用变量的普通静态设置保持原行为。
 
 用户词学习模式可通过 `user_dict_mode: ${learning}` 引用值域为 auto、manual、off 的单选变量。切换前结束待提交的学习事务，再重建相关翻译器并刷新候选，保留原始输入及光标，不重新部署。

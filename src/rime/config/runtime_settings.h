@@ -46,6 +46,7 @@ struct SettingGroupConfig {
   string resource_type;
   string label;
   bool fixed = false;
+  string migrate_from;
   string visible_group;
   vector<string> visible_values;
 

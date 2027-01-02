@@ -64,9 +64,29 @@ an<ConfigItem> SettingGroupConfig::MakeConfigItem(
 vector<string> SettingGroupConfig::RestoreValues(Config* user,
                                                  const string& schema,
                                                  const string& group) const {
-  if (fixed || !user)
+  if (!user)
     return defaults;
   const string path = ChoicePath(schema, group);
+  if (!migrate_from.empty() && ValidId(schema) && ValidSymbol(group)) {
+    const string old_path = ChoicePath(schema, migrate_from);
+    auto old = user->GetValue(old_path);
+    if (old && Contains(old->str())) {
+      auto current = user->GetItem(path);
+      auto value = As<ConfigValue>(current);
+      bool keep = value && Contains(value->str());
+      // Save the move as one edit. A failed write must not lose the choice
+      // or change which option the user sees in this session.
+      if ((!keep && !user->SetItem(path, old)) ||
+          !user->SetItem(old_path, nullptr) || !user->Save()) {
+        user->SetItem(path, current);
+        user->SetItem(old_path, old);
+        if (!fixed && !keep)
+          return {old->str()};
+      }
+    }
+  }
+  if (fixed)
+    return defaults;
   vector<string> values;
   if (mode == kMultiple) {
     auto list = user->GetList(path);
@@ -143,7 +163,7 @@ bool SettingGroupConfig::Load(Config* config, const string& group) {
   *this = SettingGroupConfig();
   if (!Parse(config, group))
     return false;
-  if (expressions.empty()) {
+  if (expressions.empty() && migrate_from.empty()) {
     if (mode == kSingle)
       output_default = defaults.front();
     return true;
@@ -318,7 +338,23 @@ bool SettingGroupConfig::Parse(Config* config, const string& group) {
     return true;
   };
 
-  if (auto item = definition->Get("default")) {
+  an<ConfigMap> previous;
+  if (definition->HasKey("migrate_from")) {
+    auto old = definition->GetValue("migrate_from");
+    if (!old || !ValidSymbol(old->str()) || group == old->str() ||
+        mode != kSingle)
+      return false;
+    migrate_from = old->str();
+    previous = config->GetMap("runtime_settings/" + migrate_from);
+  }
+  // An old custom patch can leave a partial group after a schema update.
+  auto selection = [&](const string& key) {
+    auto item = definition->Get(key);
+    if (previous && (!item || key == "default") && previous->Get(key))
+      return previous->Get(key);
+    return item;
+  };
+  if (auto item = selection("default")) {
     if (!read_selection(item))
       return false;
   } else if (mode == kBoolean) {
@@ -326,7 +362,7 @@ bool SettingGroupConfig::Parse(Config* config, const string& group) {
   } else if (mode == kSingle) {
     defaults.push_back(options.front().value);
   }
-  if (auto item = definition->Get("fixed")) {
+  if (auto item = selection("fixed")) {
     fixed = true;
     if (!read_selection(item))
       return false;
@@ -379,8 +415,27 @@ bool SettingGroupConfig::LoadGroups(Config* config, Groups* groups) {
   auto definitions = config->GetMap("runtime_settings");
   if (!definitions)
     return false;
+  set<string> renamed;
+  for (const auto& [name, item] : *definitions) {
+    auto def = As<ConfigMap>(item);
+    if (!def || !def->HasKey("migrate_from"))
+      continue;
+    auto old = def->GetValue("migrate_from");
+    if (!old || def->HasKey("select") || !renamed.insert(old->str()).second)
+      return false;
+    if (definitions->HasKey(old->str())) {
+      auto patch = As<ConfigMap>(definitions->Get(old->str()));
+      if (!patch)
+        return false;
+      for (const auto& field : *patch)
+        if (field.first != "fixed" && field.first != "default")
+          return false;
+    }
+  }
   Groups loaded;
   for (const auto& entry : *definitions) {
+    if (renamed.count(entry.first))
+      continue;
     if (!loaded[entry.first].Parse(config, entry.first)) {
       LOG(ERROR) << "invalid runtime setting: " << entry.first;
       return false;
